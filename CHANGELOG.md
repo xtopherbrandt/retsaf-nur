@@ -26,9 +26,12 @@ F035: you can now record each time training broke down, so a later model can tel
 - **Suggestions.** `runcoach episodes suggest [--since YYYY-MM-DD]` lists spans that look like a
   breakdown, for you to confirm: a run note that mentions an injury, pain or illness word (calf,
   sore, knee, flu, physio, first run and the like), and a gap of 14 days or more between two run
-  days. Notes and gaps within 14 days of each other are one suggestion. A suggestion within 14 days
-  of an episode you have entered is not shown, and `--since` shows only those that end on or after
-  that day. The notes come from your Strava runs (name, description and private note), stored by
+  days. Notes and gaps within 14 days of each other are one suggestion. A suggestion that touches
+  the days from 14 days before an episode's first day to 14 days after its back-to-normal day is not
+  shown. While the back-to-normal day is empty, the rebuild start counts in its place (or the first
+  day, if that is empty too), so an episode `runcoach episodes list` shows as `open` stops hiding
+  suggestions 14 days after that day; enter a back-to-normal day to hide the whole break. `--since`
+  shows only suggestions that end on or after that day. The notes come from your Strava runs (name, description and private note), stored by
   `runcoach import` of the Strava export; with no Strava export imported, only run gaps are
   suggested and the command says so. A suggestion is not an episode: nothing counts until you enter
   it.
@@ -39,7 +42,8 @@ F035: you can now record each time training broke down, so a later model can tel
 
 - **A damaged saved load now says how to repair it.** When a run's saved training load cannot be
   read, `GET /sessions/{id}/load` answers 409 saying so and naming the repair,
-  `POST /sessions/{id}/load/recompute`, instead of a bare 500. Reading it changes nothing. To
+  `POST /sessions/{id}/load/recompute`, instead of a bare 500 (or, for an empty saved body, a 404
+  saying there was no saved load). Reading it changes nothing. To
   repair it, run `runcoach loads recompute`, which recomputes and replaces the saved load of every
   running session through that route, or call the route for the one run.
 
