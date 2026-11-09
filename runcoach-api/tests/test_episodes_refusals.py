@@ -213,6 +213,21 @@ def test_put_refusals_leave_the_stored_episode_unchanged(client: TestClient, clo
     assert client.get(COLLECTION).json()["episodes"] == [stored]
 
 
+def test_put_to_an_unknown_id_with_refused_dates_is_422_before_404(client: TestClient) -> None:
+    """A put to an episode_id no row has, with dates out of order or after today, is the 422 (as a
+    schema-refused body is: the body is judged before the id is looked up), and changes nothing; the
+    same id with a valid body is the 404."""
+    stored = _post(client, STORED_BODY)
+    unknown = ITEM.format(episode_id=stored["episode_id"] + 1)
+    before = _table()
+    for name, body, loc in _REFUSALS:
+        response = client.put(unknown, json=body)
+        assert response.status_code == 422, name
+        assert _locs(response) == [loc], name
+    assert client.put(unknown, json=STORED_BODY).status_code == 404
+    assert _table() == before
+
+
 def test_the_first_refusal_in_table_order_is_served(client: TestClient) -> None:
     """When several order or future-date refusals apply, only the first in reference section 2's
     order is served: order rows before future-date rows, and among future dates ``first_day``,

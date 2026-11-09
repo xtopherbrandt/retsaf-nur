@@ -1422,16 +1422,16 @@ paths:
       operationId: createEpisode
       summary: Record a breakdown episode
       description: >
-        F035 reference sections 1 and 2. {first_day, rebuild_start,
-        back_to_normal, cause, body_site, onset, dates_from, note}: first_day
-        and cause are required; an absent or null optional field is stored
-        null and an absent or null note as "". 201 with the stored episode,
-        its new episode_id (never one handed out before, even after a delete)
-        and created_at and updated_at now. 422, with nothing stored, for an
-        enum value outside its list, a date that is not a YYYY-MM-DD calendar
-        date (an integer included), a note over 2000 characters or any other
-        key. Overlap with another episode is allowed. As-built errors are
-        FastAPI {detail}.
+        F035 reference sections 1 and 2. {first_day, rebuild_start, back_to_normal, cause,
+        body_site, onset, dates_from, note}: first_day and cause are required; an absent or null
+        optional field is stored null and an absent or null note as "". 201 with the stored
+        episode, its new episode_id (never one handed out before, even after a delete) and
+        created_at and updated_at now. 422, with nothing stored, for an enum value outside its list,
+        a date that is not a YYYY-MM-DD calendar date (an integer included), a note over 2000
+        characters or any other key; then, on that field and the first in this order, for
+        rebuild_start before first_day, back_to_normal before rebuild_start (or before first_day
+        when rebuild_start is null), or a date after today in athlete_timezone (today and equal
+        dates are accepted). Overlap with another episode is allowed. As-built errors are FastAPI {detail}.
       x-readiness: implemented
       x-owner-spec: "runcoach-api F035"
       requestBody:
@@ -1477,8 +1477,8 @@ paths:
         entered field is replaced, an absent or null optional field is stored
         null and the note "", created_at is kept and updated_at set to now.
         200 with the stored episode. 404 for an unknown episode_id, with
-        nothing changed; 422, with nothing changed, for a refused body. Two
-        edits at once: the last write wins.
+        nothing changed; 422, with nothing changed, for a refused body, an unknown
+        episode_id included. Two edits at once: the last write wins.
       x-readiness: implemented
       x-owner-spec: "runcoach-api F035"
       parameters:
