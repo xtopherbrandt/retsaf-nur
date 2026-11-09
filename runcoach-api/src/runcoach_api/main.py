@@ -2573,6 +2573,43 @@ def _episode_fields(body: EpisodeInput) -> dict:
     return body.model_dump(mode="json")
 
 
+def _refuse_episode_dates(body: EpisodeInput) -> None:
+    """Raise a 422 when the body's dates are out of order or after today (F035 reference section
+    2), after the schema checks and before any write. Today is ``_utcnow`` in ``athlete_timezone``.
+    When several apply, the first in the table's order is served: ``rebuild_start`` before
+    ``first_day``; ``back_to_normal`` before ``rebuild_start`` (or before ``first_day`` when
+    ``rebuild_start`` is null); then a date after today, ``first_day``, ``rebuild_start``,
+    ``back_to_normal`` in that order."""
+    first_day = datetime.date.fromisoformat(body.first_day)
+    rebuild_start = None if body.rebuild_start is None else datetime.date.fromisoformat(body.rebuild_start)
+    back_to_normal = None if body.back_to_normal is None else datetime.date.fromisoformat(body.back_to_normal)
+    if rebuild_start is not None and rebuild_start < first_day:
+        raise _body_validation_error(
+            ("rebuild_start",),
+            f"rebuild_start {rebuild_start.isoformat()} is before first_day {first_day.isoformat()}",
+            body.rebuild_start,
+        )
+    if back_to_normal is not None:
+        earlier_name, earlier = ("rebuild_start", rebuild_start) if rebuild_start is not None else ("first_day", first_day)
+        if back_to_normal < earlier:
+            raise _body_validation_error(
+                ("back_to_normal",),
+                f"back_to_normal {back_to_normal.isoformat()} is before {earlier_name} {earlier.isoformat()}",
+                body.back_to_normal,
+            )
+    zone = ZoneInfo(db._load_config_cached().athlete_timezone)
+    today = _utcnow().astimezone(zone).date()
+    for field, day, value in (
+        ("first_day", first_day, body.first_day),
+        ("rebuild_start", rebuild_start, body.rebuild_start),
+        ("back_to_normal", back_to_normal, body.back_to_normal),
+    ):
+        if day is not None and day > today:
+            raise _body_validation_error(
+                (field,), f"{field} {day.isoformat()} is after today {today.isoformat()} in {zone.key}", value
+            )
+
+
 @app.get("/episodes", response_model=EpisodeList, operation_id="listEpisodes", tags=["Episodes"])
 def list_episodes() -> EpisodeList:
     """Every episode, by ``first_day``, then ``episode_id``. Nothing is written."""
@@ -2586,7 +2623,9 @@ def list_episodes() -> EpisodeList:
 @app.post("/episodes", response_model=Episode, status_code=201, operation_id="createEpisode", tags=["Episodes"])
 def create_episode(body: EpisodeInput) -> Episode:
     """Store one episode (201) with ``created_at`` and ``updated_at`` now; an absent optional field
-    is stored null and an absent note "". A body the schema refuses is a 422 and nothing is stored."""
+    is stored null and an absent note "". A body the schema refuses, or whose dates are out of order
+    or after today, is a 422 and nothing is stored."""
+    _refuse_episode_dates(body)
     now = _utcnow().isoformat()
     conn = db.get_connection()
     try:
@@ -2632,7 +2671,9 @@ def get_episode(episode_id: int) -> Episode:
 def replace_episode(episode_id: int, body: EpisodeInput) -> Episode:
     """Replace every entered field of one episode (a full replace: an absent or null optional field
     is stored null, the note ""), keeping ``created_at`` and setting ``updated_at`` to now. An
-    unknown ``episode_id`` is a 404 and nothing is changed."""
+    unknown ``episode_id`` is a 404 and nothing is changed; dates out of order or after today are a
+    422, checked before the id is looked up, and nothing is changed."""
+    _refuse_episode_dates(body)
     row = None
     if _episode_id_storable(episode_id):
         now = _utcnow().isoformat()
