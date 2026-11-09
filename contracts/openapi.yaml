@@ -795,6 +795,21 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SessionLoad" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: >
+            The saved load cannot be read (not JSON, not an object, not a load,
+            or JSON null); recomputeSessionLoad (POST
+            /sessions/{session_id}/load/recompute) replaces it. The read writes
+            nothing.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail:
+                    type: string
+                    example: "session abc's saved load cannot be read; POST /sessions/abc/load/recompute replaces it"
 
   /sessions/{session_id}/load/recompute:
     post:

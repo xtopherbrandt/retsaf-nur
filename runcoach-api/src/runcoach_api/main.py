@@ -1068,6 +1068,7 @@ from runcoach_api.schemas import SessionLoad
     response_model=SessionLoad,
     operation_id="getSessionLoad",
     tags=["Sessions"],
+    responses={409: {"description": "The saved load cannot be read; POST /sessions/{id}/load/recompute replaces it"}},
 )
 def get_session_load(session_id: str) -> SessionLoad:
     """The session's training load, HR-TRIMP first, as its upload or last recompute saved it (F017).
@@ -1088,18 +1089,38 @@ def get_session_load(session_id: str) -> SessionLoad:
     a pre-F017 server wrote to an upgraded store, until the next startup's
     fill has run) is also a 404, whose detail says so instead:
     ``session {id} has no saved load``.
+
+    A saved load that cannot be read (text that is not JSON, JSON that is
+    not an object, an object ``SessionLoad`` does not read, or JSON ``null``,
+    told apart from a missing row by ``db.session_load_row_exists``) is a 409
+    naming the repair: ``session {id}'s saved load cannot be read; POST
+    /sessions/{id}/load/recompute replaces it``. The read writes nothing.
     """
+    from pydantic import ValidationError
+
+    unreadable = HTTPException(
+        409, f"session {session_id}'s saved load cannot be read; POST /sessions/{session_id}/load/recompute replaces it"
+    )
     conn = db.get_connection()
     try:
-        body = db.read_session_load_body(conn, session_id)
+        try:
+            body = db.read_session_load_body(conn, session_id)
+        except ValueError as exc:  # json.JSONDecodeError is a ValueError
+            raise unreadable from exc
+        damaged = body is None and db.session_load_row_exists(conn, session_id)
         stored = body is not None or db.session_exists(conn, session_id)
     finally:
         conn.close()
 
+    if damaged:
+        raise unreadable
     if body is None:
         missing = "has no saved load" if stored else "not found"
         raise HTTPException(404, f"session {session_id} {missing}")
-    return SessionLoad(**body)
+    try:
+        return SessionLoad(**body)
+    except (TypeError, ValidationError) as exc:
+        raise unreadable from exc
 
 
 # ---------------------------------------------------------------------------

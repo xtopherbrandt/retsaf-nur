@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixes
+
+- **A damaged saved load now says how to repair it.** When a run's saved training load cannot be
+  read, `GET /sessions/{id}/load` answers 409 saying so and naming the repair,
+  `POST /sessions/{id}/load/recompute`, which recomputes and replaces it, instead of a bare 500.
+  Reading it changes nothing.
+
 ## 2026-11-05 through 2026-11-06 — Sprint 026: The Strava archive, its non-runs out of load, and critical speed held without a short race
 
 ### Critical speed

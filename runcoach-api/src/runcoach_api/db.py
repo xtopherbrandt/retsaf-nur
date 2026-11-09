@@ -1714,6 +1714,16 @@ def session_exists(conn: sqlite3.Connection, session_id: str) -> bool:
     return conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone() is not None
 
 
+def session_load_row_exists(conn: sqlite3.Connection, session_id: str) -> bool:
+    """Whether ``SESSION_LOADS_TABLE`` holds a row for ``session_id``, whatever its body: one SELECT, no
+    ``BEGIN``, nothing else read. Tells a saved body of JSON ``null`` (which ``read_session_load_body``
+    reads as ``None``) from no saved load at all."""
+    return (
+        conn.execute(f"SELECT 1 FROM {SESSION_LOADS_TABLE} WHERE session_id = ?", (session_id,)).fetchone()
+        is not None
+    )
+
+
 # ---------------------------------------------------------------------------
 # F019: the session list
 #

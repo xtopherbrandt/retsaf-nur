@@ -205,6 +205,110 @@ def test_a_stored_session_without_a_saved_load_is_a_named_404() -> None:
     assert load.json() == {"detail": f"session {session_id} has no saved load"}
 
 
+# Saved bodies the route cannot read, each written straight into ``session_loads.body``: text that
+# is not JSON (``read_session_load_body`` raises ``ValueError``), JSON that is not an object
+# (``SessionLoad(**body)`` raises ``TypeError``), an object that is not a load (``ValidationError``),
+# and JSON ``null``, which ``read_session_load_body`` reads as ``None`` just as it reads a missing row.
+UNREADABLE_BODIES = {
+    "not_json": "{not json",
+    "json_not_an_object": "[]",
+    "object_not_a_load": '{"session_id": "x", "sport": "running"}',
+    "json_null": "null",
+}
+
+
+def _unreadable_detail(session_id: str) -> dict:
+    return {
+        "detail": f"session {session_id}'s saved load cannot be read; "
+        f"POST /sessions/{session_id}/load/recompute replaces it"
+    }
+
+
+def _overwrite_body(session_id: str, text: str) -> None:
+    with _connection() as conn, conn:
+        updated = conn.execute(
+            f"UPDATE {db_module.SESSION_LOADS_TABLE} SET body = ? WHERE session_id = ?", (text, session_id)
+        ).rowcount
+    assert updated == 1, f"no saved load row for {session_id}"
+
+
+def _row_bytes(session_id: str) -> tuple | None:
+    """The whole ``session_loads`` row, the body's stored type and bytes included, read outside the app."""
+    with _connection() as conn:
+        row = conn.execute(
+            f"SELECT *, typeof(body), CAST(body AS BLOB) FROM {db_module.SESSION_LOADS_TABLE} WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+    return None if row is None else tuple(row)
+
+
+@pytest.mark.parametrize("text", list(UNREADABLE_BODIES.values()), ids=list(UNREADABLE_BODIES))
+def test_an_unreadable_saved_load_is_a_409_naming_the_recompute(text: str) -> None:
+    """A saved body the route cannot read is a 409 whose detail names the repair, not a 500, and
+    a ``null`` body is told apart from a missing row by the row's presence: it is damaged, not absent."""
+    with TestClient(app, raise_server_exceptions=False) as client:
+        session_id = _upload(client, RUN_FIXTURE)
+        _overwrite_body(session_id, text)
+        load = client.get(f"/sessions/{session_id}/load")
+        detail = client.get(f"/sessions/{session_id}")
+    print(f"  body {text!r}: /load {load.status_code} {load.text}")
+    assert detail.status_code == 200, detail.text
+    assert load.status_code == 409, load.text
+    assert load.json() == _unreadable_detail(session_id)
+
+
+def test_a_session_with_no_load_row_is_still_the_named_404() -> None:
+    """With the row gone (not a ``null`` body in it), the stored session is still the 404 that says
+    it has no saved load, and an unknown id is still the plain not-found 404."""
+    with TestClient(app, raise_server_exceptions=False) as client:
+        session_id = _upload(client, RUN_FIXTURE)
+        with _connection() as conn, conn:
+            conn.execute(f"DELETE FROM {db_module.SESSION_LOADS_TABLE} WHERE session_id = ?", (session_id,))
+        assert _row_bytes(session_id) is None
+        load = client.get(f"/sessions/{session_id}/load")
+        unknown = client.get("/sessions/nope/load")
+    assert load.status_code == 404, load.text
+    assert load.json() == {"detail": f"session {session_id} has no saved load"}
+    assert unknown.status_code == 404, unknown.text
+    assert unknown.json() == {"detail": "session nope not found"}
+
+
+def test_the_409_read_writes_nothing() -> None:
+    """The 409 read leaves the damaged row byte for byte as it was, and the schema and every row count unchanged."""
+    with TestClient(app, raise_server_exceptions=False) as client:
+        session_id = _upload(client, RUN_FIXTURE)
+        _overwrite_body(session_id, UNREADABLE_BODIES["not_json"])
+        row_before = _row_bytes(session_id)
+        before = _schema_and_counts()
+        load = client.get(f"/sessions/{session_id}/load")
+        row_after = _row_bytes(session_id)
+        after = _schema_and_counts()
+    print(f"  /load {load.status_code}; row {row_after}")
+    assert load.status_code == 409, load.text
+    assert row_after == row_before
+    assert after == before
+
+
+def test_recompute_then_get_serves_the_new_body() -> None:
+    """The repair the 409 names works: after ``POST /sessions/{id}/load/recompute`` the read is a
+    200 serving the body the recompute saved."""
+    with TestClient(app, raise_server_exceptions=False) as client:
+        session_id = _upload(client, RUN_FIXTURE)
+        original = _saved_body(session_id)
+        _overwrite_body(session_id, UNREADABLE_BODIES["not_json"])
+        assert client.get(f"/sessions/{session_id}/load").status_code == 409
+        recomputed = client.post(f"/sessions/{session_id}/load/recompute")
+        load = client.get(f"/sessions/{session_id}/load")
+    assert recomputed.status_code == 200, recomputed.text
+    assert recomputed.json()["changed"] is True
+    assert load.status_code == 200, load.text
+    saved = _saved_body(session_id)
+    print(f"  recomputed load {saved['session_load']['value']:.4f}; upload load {original['session_load']['value']:.4f}")
+    assert load.json() == saved
+    assert {k: v for k, v in recomputed.json().items() if k != "changed"} == saved
+    assert saved["session_load"] == original["session_load"]
+
+
 def test_the_route_reads_no_anchor() -> None:
     """After the upload the HR anchor version log is corrupted so that it no longer holds a
     served value: ``db.read_hr_anchors`` raises on it and ``GET /me`` is the named 500. The
@@ -274,7 +378,9 @@ def test_the_contract_operation_matches_the_served_route() -> None:
         "$ref": "#/components/schemas/SessionLoad"
     }
     assert op["responses"]["404"] == {"$ref": "#/components/responses/NotFound"}
-    assert set(op["responses"]) == {"200", "404"}
+    assert set(op["responses"]) == {"200", "404", "409"}
+    assert "recompute" in op["responses"]["409"]["description"]
+    assert "409" in built_op["responses"], "the served route declares its 409"
     # The path sits inside paths:, right after the features path.
     paths = list(contract["paths"])
     assert paths.index(LOAD_PATH) == paths.index("/sessions/{session_id}/features") + 1
