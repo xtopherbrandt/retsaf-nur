@@ -352,6 +352,19 @@ _SCHEMA_DDL = """
       slot INTEGER PRIMARY KEY CHECK (slot = 1), athlete_id TEXT NOT NULL,
       import_id TEXT, recorded_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS episodes (
+      -- F035: the athlete's breakdown episodes, one row each. AUTOINCREMENT,
+      -- so a deleted id is never handed out again. Dates are YYYY-MM-DD text
+      -- in athlete_timezone; the enums are their strings; note is '' when the
+      -- athlete gave none. created_at and updated_at are UTC ISO-8601 text the
+      -- route passes in. It names no session, so _child_tables does not list
+      -- it and delete_session leaves it alone.
+      episode_id INTEGER PRIMARY KEY AUTOINCREMENT, first_day TEXT NOT NULL,
+      rebuild_start TEXT, back_to_normal TEXT, cause TEXT NOT NULL,
+      body_site TEXT, onset TEXT, dates_from TEXT,
+      note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
 """
 
 # The entered-values table's name, for callers and tests that address it.
@@ -3275,3 +3288,114 @@ def _old_session_load_body(conn: sqlite3.Connection, session_id: str) -> dict | 
     except ValueError:  # json.JSONDecodeError is a ValueError
         return None
     return body if isinstance(body, dict) else None
+
+
+# ---------------------------------------------------------------------------
+# F035: breakdown episodes (the episodes table)
+#
+# Appended at the end so the lines cited above stay in place. Each write is one
+# short BEGIN IMMEDIATE transaction; the route passes ``now`` and screens the
+# values, and nothing here reads the clock.
+# ---------------------------------------------------------------------------
+
+EPISODES_TABLE = "episodes"
+
+# The fields the athlete enters, in the table's column order.
+EPISODE_INPUT_FIELDS = (
+    "first_day",
+    "rebuild_start",
+    "back_to_normal",
+    "cause",
+    "body_site",
+    "onset",
+    "dates_from",
+    "note",
+)
+_EPISODE_COLUMNS = ("episode_id", *EPISODE_INPUT_FIELDS, "created_at", "updated_at")
+
+
+def _episode_row(row: sqlite3.Row) -> dict:
+    return {column: row[column] for column in _EPISODE_COLUMNS}
+
+
+def _episode_values(values: Mapping[str, object]) -> tuple:
+    """The entered fields in column order; an absent one is null and an absent or null note ""."""
+    return tuple(
+        (values.get(field) or "") if field == "note" else values.get(field) for field in EPISODE_INPUT_FIELDS
+    )
+
+
+def create_episode(conn: sqlite3.Connection, values: Mapping[str, object], *, now: str) -> dict:
+    """Store a new episode and return its row (F035 reference section 1).
+
+    ``values`` maps the entered fields (``EPISODE_INPUT_FIELDS``) to their stored text; an absent
+    field is stored null, an absent or null ``note`` as "". ``created_at`` and ``updated_at`` are
+    ``now``, the caller's UTC instant as ISO-8601 text. One ``BEGIN IMMEDIATE`` transaction inserts
+    and reads the row back; any exception rolls it back and propagates. The id comes from the
+    table's AUTOINCREMENT counter, so it is higher than every id ever handed out."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        columns = ", ".join(EPISODE_INPUT_FIELDS)
+        episode_id = conn.execute(
+            f"INSERT INTO {EPISODES_TABLE} ({columns}, created_at, updated_at)"
+            f" VALUES ({', '.join('?' for _ in EPISODE_INPUT_FIELDS)}, ?, ?)",
+            (*_episode_values(values), now, now),
+        ).lastrowid
+        row = conn.execute(f"SELECT * FROM {EPISODES_TABLE} WHERE episode_id = ?", (episode_id,)).fetchone()
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return _episode_row(row)
+
+
+def read_episode(conn: sqlite3.Connection, episode_id: int) -> dict | None:
+    """The episode with ``episode_id`` as ``create_episode`` returns it, or None. Read-only."""
+    row = conn.execute(f"SELECT * FROM {EPISODES_TABLE} WHERE episode_id = ?", (episode_id,)).fetchone()
+    return None if row is None else _episode_row(row)
+
+
+def list_episodes(conn: sqlite3.Connection) -> list[dict]:
+    """Every episode, by ``first_day``, then ``episode_id``. Read-only."""
+    rows = conn.execute(f"SELECT * FROM {EPISODES_TABLE} ORDER BY first_day, episode_id")
+    return [_episode_row(row) for row in rows]
+
+
+def replace_episode(
+    conn: sqlite3.Connection, episode_id: int, values: Mapping[str, object], *, now: str
+) -> dict | None:
+    """Replace every entered field of one episode and return its row, or None when no episode has
+    ``episode_id`` (nothing is written then).
+
+    A full replace: an absent field is stored null and an absent or null ``note`` "", as on create.
+    ``created_at`` is kept and ``updated_at`` set to ``now``. One ``BEGIN IMMEDIATE`` transaction;
+    any exception rolls it back and propagates."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        assignments = ", ".join(f"{field} = ?" for field in EPISODE_INPUT_FIELDS)
+        changed = conn.execute(
+            f"UPDATE {EPISODES_TABLE} SET {assignments}, updated_at = ? WHERE episode_id = ?",
+            (*_episode_values(values), now, episode_id),
+        ).rowcount
+        row = conn.execute(f"SELECT * FROM {EPISODES_TABLE} WHERE episode_id = ?", (episode_id,)).fetchone()
+    except BaseException:
+        conn.rollback()
+        raise
+    if not changed:
+        conn.rollback()
+        return None
+    conn.commit()
+    return _episode_row(row)
+
+
+def delete_episode(conn: sqlite3.Connection, episode_id: int) -> bool:
+    """Remove one episode in one ``BEGIN IMMEDIATE`` transaction; False when no episode has
+    ``episode_id`` (nothing is written then). The id is never handed out again."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        removed = conn.execute(f"DELETE FROM {EPISODES_TABLE} WHERE episode_id = ?", (episode_id,)).rowcount
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return bool(removed)

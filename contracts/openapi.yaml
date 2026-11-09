@@ -80,6 +80,8 @@ tags:
     description: "Decision log (explainability) + apply-and-notify change feed. x-readiness: planned. Owner: spec/09, spec/06 §6.8."
   - name: Coach
     description: "Conversational I/O layer (explain + translate). x-readiness: planned. Owner: spec/08."
+  - name: Episodes
+    description: "The athlete's breakdown episodes: each breakdown's first day, rebuild start, back-to-normal day, cause, body site and onset. x-readiness: implemented for listEpisodes, createEpisode, getEpisode, replaceEpisode and deleteEpisode; each operation's own x-readiness is authoritative. Owner: runcoach-api F035."
 
 security:
   - bearerAuth: []
@@ -1397,6 +1399,120 @@ paths:
               schema: { $ref: "#/components/schemas/LapCandidatesResult" }
         "422": { $ref: "#/components/responses/RequestValidationError" }
 
+  # --------------------------------------------------------------- Episodes
+  /episodes:
+    get:
+      tags: [Episodes]
+      operationId: listEpisodes
+      summary: Every breakdown episode
+      description: >
+        F035. {episodes: [...]}, every stored episode ordered by first_day,
+        then episode_id; an empty array when there is none. Nothing is
+        written.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F035"
+      responses:
+        "200":
+          description: Every episode
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EpisodeList" }
+    post:
+      tags: [Episodes]
+      operationId: createEpisode
+      summary: Record a breakdown episode
+      description: >
+        F035 reference sections 1 and 2. {first_day, rebuild_start,
+        back_to_normal, cause, body_site, onset, dates_from, note}: first_day
+        and cause are required; an absent or null optional field is stored
+        null and an absent or null note as "". 201 with the stored episode,
+        its new episode_id (never one handed out before, even after a delete)
+        and created_at and updated_at now. 422, with nothing stored, for an
+        enum value outside its list, a date that is not a YYYY-MM-DD calendar
+        date (an integer included), a note over 2000 characters or any other
+        key. Overlap with another episode is allowed. As-built errors are
+        FastAPI {detail}.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F035"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EpisodeInput" }
+      responses:
+        "201":
+          description: Episode stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Episode" }
+        "422": { $ref: "#/components/responses/RequestValidationError" }
+
+  /episodes/{episode_id}:
+    get:
+      tags: [Episodes]
+      operationId: getEpisode
+      summary: One breakdown episode
+      description: >
+        F035. The stored episode; 404 for an unknown episode_id (an id outside
+        the 64-bit range included); 422 for one that is not an integer.
+        Nothing is written.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F035"
+      parameters:
+        - $ref: "#/components/parameters/EpisodeId"
+      responses:
+        "200":
+          description: The episode
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Episode" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/RequestValidationError" }
+    put:
+      tags: [Episodes]
+      operationId: replaceEpisode
+      summary: Replace a breakdown episode
+      description: >
+        F035. A full replace with createEpisode's body and refusals: every
+        entered field is replaced, an absent or null optional field is stored
+        null and the note "", created_at is kept and updated_at set to now.
+        200 with the stored episode. 404 for an unknown episode_id, with
+        nothing changed; 422, with nothing changed, for a refused body. Two
+        edits at once: the last write wins.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F035"
+      parameters:
+        - $ref: "#/components/parameters/EpisodeId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EpisodeInput" }
+      responses:
+        "200":
+          description: Episode replaced
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Episode" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/RequestValidationError" }
+    delete:
+      tags: [Episodes]
+      operationId: deleteEpisode
+      summary: Remove a breakdown episode
+      description: >
+        F035. 204 with no body; 404 for an unknown episode_id; 422 for one
+        that is not an integer. A deleted episode_id is never handed out
+        again.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F035"
+      parameters:
+        - $ref: "#/components/parameters/EpisodeId"
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/RequestValidationError" }
+
 components:
 
   securitySchemes:
@@ -1439,6 +1555,11 @@ components:
       in: query
       required: false
       schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    EpisodeId:
+      name: episode_id
+      in: path
+      required: true
+      schema: { type: integer }
 
   responses:
     Unauthorized:
@@ -1457,7 +1578,8 @@ components:
       description: >
         Request failed validation, as served: FastAPI's {detail}, one entry per refused input,
         naming where it is (loc), why (msg) and the error type. Nothing is written. getState,
-        setRaceTags, matchLapCandidates, attachSessionLaps, getGoal, setGoal and previewGoal reference it.
+        setRaceTags, matchLapCandidates, attachSessionLaps, getGoal, setGoal, previewGoal,
+        createEpisode, getEpisode, replaceEpisode and deleteEpisode reference it.
       content:
         application/json:
           schema:
@@ -4008,6 +4130,44 @@ components:
             `active_time_below_minimum`: the counted reps sum to under 590 s); or, when a stored
             value it needs does not read, `summary_unreadable` (races only),
             `quality_flags_unreadable`, `features_unavailable` or `laps_unreadable` (workouts only).
+    EpisodeInput:
+      type: object
+      description: "createEpisode's and replaceEpisode's body (F035 reference section 1). first_day and cause are required; an absent or null optional field is stored null, and note as \"\". Any other key is a 422."
+      required: [first_day, cause]
+      additionalProperties: false
+      properties:
+        first_day: { type: string, format: date, description: "The YYYY-MM-DD day it broke down: training stopped or was cut back." }
+        rebuild_start: { type: string, format: date, nullable: true, description: "The first walk-run or deliberately reduced run." }
+        back_to_normal: { type: string, format: date, nullable: true, description: "The day normal training resumed; may stay empty." }
+        cause: { type: string, enum: [load_injury, existing_condition, illness, accident] }
+        body_site: { type: string, nullable: true, enum: [calf_achilles, plantar_foot, hamstring, knee, hip_pelvis, back_nerve, ankle, other] }
+        onset: { type: string, nullable: true, enum: [stopped, cut_back], description: "stopped: no running from first_day; cut_back: running reduced." }
+        dates_from: { type: string, nullable: true, enum: [notes, memory], description: "Where the dates came from: run notes or memory." }
+        note: { type: string, nullable: true, maxLength: 2000, description: "Free text, at most 2000 characters." }
+    Episode:
+      type: object
+      description: "One stored breakdown episode (F035 reference section 1)."
+      required: [episode_id, first_day, rebuild_start, back_to_normal, cause, body_site, onset, dates_from, note, created_at, updated_at]
+      properties:
+        episode_id: { type: integer, description: "Assigned on create and never reused, even after a delete." }
+        first_day: { type: string, format: date }
+        rebuild_start: { type: string, format: date, nullable: true }
+        back_to_normal: { type: string, format: date, nullable: true }
+        cause: { type: string, enum: [load_injury, existing_condition, illness, accident] }
+        body_site: { type: string, nullable: true, enum: [calf_achilles, plantar_foot, hamstring, knee, hip_pelvis, back_nerve, ankle, other] }
+        onset: { type: string, nullable: true, enum: [stopped, cut_back] }
+        dates_from: { type: string, nullable: true, enum: [notes, memory] }
+        note: { type: string, description: "\"\" when the athlete gave none." }
+        created_at: { type: string, format: date-time, description: "The UTC instant the episode was created." }
+        updated_at: { type: string, format: date-time, description: "The UTC instant of the last create or replace." }
+    EpisodeList:
+      type: object
+      description: "listEpisodes 200: every episode, by first_day, then episode_id."
+      required: [episodes]
+      properties:
+        episodes:
+          type: array
+          items: { $ref: "#/components/schemas/Episode" }
     ThresholdPaceParameters:
       type: object
       description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4), so it can be redone by hand."

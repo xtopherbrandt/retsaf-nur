@@ -2618,6 +2618,109 @@ class GoalContract(BaseModel):
     target: PaceTarget = Field(description="The projection at the instant used (`as_of`, else now); not stored.")
 
 
+# ---------------------------------------------------------------------------
+# /episodes (F035)
+#
+# The athlete's breakdown episodes (F035 reference section 1). Placed above
+# StateModel so that model stays the last block of the file. Dates are checked
+# as HrHistoryEntryCreate checks effective_from: the YYYY-MM-DD pattern, then
+# date.fromisoformat.
+# ---------------------------------------------------------------------------
+
+_EPISODE_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+
+
+class EpisodeCause(str, Enum):
+    """Why the episode happened; only `load_injury` is read as a capacity ceiling."""
+
+    LOAD_INJURY = "load_injury"
+    EXISTING_CONDITION = "existing_condition"
+    ILLNESS = "illness"
+    ACCIDENT = "accident"
+
+
+class EpisodeBodySite(str, Enum):
+    """Where the breakdown was."""
+
+    CALF_ACHILLES = "calf_achilles"
+    PLANTAR_FOOT = "plantar_foot"
+    HAMSTRING = "hamstring"
+    KNEE = "knee"
+    HIP_PELVIS = "hip_pelvis"
+    BACK_NERVE = "back_nerve"
+    ANKLE = "ankle"
+    OTHER = "other"
+
+
+class EpisodeOnset(str, Enum):
+    """`stopped`: no running from `first_day`; `cut_back`: running reduced."""
+
+    STOPPED = "stopped"
+    CUT_BACK = "cut_back"
+
+
+class EpisodeDatesFrom(str, Enum):
+    """Where the dates came from: run notes or memory."""
+
+    NOTES = "notes"
+    MEMORY = "memory"
+
+
+def _episode_date(description: str, *, required: bool):
+    return Field(
+        ... if required else None,
+        pattern=_EPISODE_DATE_PATTERN,
+        json_schema_extra={"format": "date"},
+        description=description,
+    )
+
+
+class EpisodeInput(BaseModel):
+    """The body of `POST /episodes` and `PUT /episodes/{episode_id}`. A put is a full replace: an
+    optional field that is absent or null is stored null, and `note` "". Any other key is a 422."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    first_day: str = _episode_date("The `YYYY-MM-DD` day it broke down: training stopped or was cut back.", required=True)
+    rebuild_start: str | None = _episode_date("The first walk-run or deliberately reduced run, or null.", required=False)
+    back_to_normal: str | None = _episode_date("The day normal training resumed, or null.", required=False)
+    cause: EpisodeCause
+    body_site: EpisodeBodySite | None = None
+    onset: EpisodeOnset | None = None
+    dates_from: EpisodeDatesFrom | None = None
+    note: str | None = Field(None, max_length=2000, description="Free text, at most 2000 characters.")
+
+    @field_validator("first_day", "rebuild_start", "back_to_normal")
+    @classmethod
+    def _a_calendar_date(cls, value: str | None) -> str | None:
+        """The pattern admits ``2021-02-30``; ``date.fromisoformat`` refuses it."""
+        if value is not None:
+            datetime.date.fromisoformat(value)
+        return value
+
+
+class Episode(BaseModel):
+    """One stored breakdown episode (F035 reference section 1)."""
+
+    episode_id: int = Field(description="Assigned on create and never reused, even after a delete.")
+    first_day: str = Field(json_schema_extra={"format": "date"})
+    rebuild_start: str | None = Field(json_schema_extra={"format": "date"})
+    back_to_normal: str | None = Field(json_schema_extra={"format": "date"})
+    cause: EpisodeCause
+    body_site: EpisodeBodySite | None
+    onset: EpisodeOnset | None
+    dates_from: EpisodeDatesFrom | None
+    note: str = Field(description='"" when the athlete gave none.')
+    created_at: datetime.datetime = Field(description="The UTC instant the episode was created.")
+    updated_at: datetime.datetime = Field(description="The UTC instant of the last create or replace.")
+
+
+class EpisodeList(BaseModel):
+    """`GET /episodes` 200: every episode, by `first_day`, then `episode_id`."""
+
+    episodes: list[Episode]
+
+
 class StateModel(BaseModel):
     """``GET /state``: the determinant profile, computed on read from the tagged races, the threshold
     workouts and the best stretches of the last 90 days of runs; nothing is stored."""

@@ -2548,3 +2548,121 @@ def _cs_determinant(result: critical_speed.CriticalSpeedEstimate) -> CriticalSpe
         excluded=excluded,
         parameters=dict(result.parameters),
     )
+
+
+# ---------------------------------------------------------------------------
+# /episodes (F035)
+#
+# The athlete's breakdown episodes: create, read, list, replace and delete
+# (F035 reference sections 1 and 3). Each write is db's own short BEGIN
+# IMMEDIATE with now from _utcnow. An id no row can have (outside SQLite's
+# 64-bit range) is a 404 before the store is read, as on the hr-history delete.
+# ---------------------------------------------------------------------------
+from runcoach_api.schemas import Episode, EpisodeInput, EpisodeList
+
+_EPISODE_NOT_FOUND = {404: {"description": "No episode has that episode_id; nothing is changed"}}
+
+
+def _episode_id_storable(episode_id: int) -> bool:
+    """Whether ``episode_id`` fits SQLite's 64-bit integer; no row has an id outside it."""
+    return -(2**63) <= episode_id < 2**63
+
+
+def _episode_fields(body: EpisodeInput) -> dict:
+    """The body's entered fields as stored text: enums as their strings, absent fields null."""
+    return body.model_dump(mode="json")
+
+
+@app.get("/episodes", response_model=EpisodeList, operation_id="listEpisodes", tags=["Episodes"])
+def list_episodes() -> EpisodeList:
+    """Every episode, by ``first_day``, then ``episode_id``. Nothing is written."""
+    conn = db.get_connection()
+    try:
+        return EpisodeList(episodes=[Episode(**row) for row in db.list_episodes(conn)])
+    finally:
+        conn.close()
+
+
+@app.post("/episodes", response_model=Episode, status_code=201, operation_id="createEpisode", tags=["Episodes"])
+def create_episode(body: EpisodeInput) -> Episode:
+    """Store one episode (201) with ``created_at`` and ``updated_at`` now; an absent optional field
+    is stored null and an absent note "". A body the schema refuses is a 422 and nothing is stored."""
+    now = _utcnow().isoformat()
+    conn = db.get_connection()
+    try:
+        row = db.create_episode(conn, _episode_fields(body), now=now)
+    finally:
+        conn.close()
+    return Episode(**row)
+
+
+# The route that reads suggestions under this resource goes here, above the
+# {episode_id} routes: Starlette matches routes in registration order, and a
+# literal segment registered after {episode_id} would be parsed as an id (422).
+
+
+@app.get(
+    "/episodes/{episode_id}",
+    response_model=Episode,
+    operation_id="getEpisode",
+    tags=["Episodes"],
+    responses=_EPISODE_NOT_FOUND,
+)
+def get_episode(episode_id: int) -> Episode:
+    """One episode; an unknown ``episode_id`` is a 404. Nothing is written."""
+    row = None
+    if _episode_id_storable(episode_id):
+        conn = db.get_connection()
+        try:
+            row = db.read_episode(conn, episode_id)
+        finally:
+            conn.close()
+    if row is None:
+        raise HTTPException(404, f"episode {episode_id} not found")
+    return Episode(**row)
+
+
+@app.put(
+    "/episodes/{episode_id}",
+    response_model=Episode,
+    operation_id="replaceEpisode",
+    tags=["Episodes"],
+    responses=_EPISODE_NOT_FOUND,
+)
+def replace_episode(episode_id: int, body: EpisodeInput) -> Episode:
+    """Replace every entered field of one episode (a full replace: an absent or null optional field
+    is stored null, the note ""), keeping ``created_at`` and setting ``updated_at`` to now. An
+    unknown ``episode_id`` is a 404 and nothing is changed."""
+    row = None
+    if _episode_id_storable(episode_id):
+        now = _utcnow().isoformat()
+        conn = db.get_connection()
+        try:
+            row = db.replace_episode(conn, episode_id, _episode_fields(body), now=now)
+        finally:
+            conn.close()
+    if row is None:
+        raise HTTPException(404, f"episode {episode_id} not found")
+    return Episode(**row)
+
+
+@app.delete(
+    "/episodes/{episode_id}",
+    status_code=204,
+    response_class=Response,
+    operation_id="deleteEpisode",
+    tags=["Episodes"],
+    responses=_EPISODE_NOT_FOUND,
+)
+def delete_episode(episode_id: int) -> Response:
+    """Remove one episode (204); an unknown ``episode_id`` is a 404. Its id is never reused."""
+    removed = False
+    if _episode_id_storable(episode_id):
+        conn = db.get_connection()
+        try:
+            removed = db.delete_episode(conn, episode_id)
+        finally:
+            conn.close()
+    if not removed:
+        raise HTTPException(404, f"episode {episode_id} not found")
+    return Response(status_code=204)
