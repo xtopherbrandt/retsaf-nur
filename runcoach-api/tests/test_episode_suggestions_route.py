@@ -24,12 +24,13 @@ the route reads after the store has them, driven through the route.
 | no Strava row at all | ``strava_rows`` 0, ``notes_read`` false | fixture C |
 | a running session saved as ``strava_not_running``, ``sport_not_running`` or ``declared_capture`` | no run day | ``test_strava_not_running_and_sport_not_running_sessions_make_no_run_day``, fixture A |
 | a session whose sport is not ``running`` | not read | ``test_strava_not_running_and_sport_not_running_sessions_make_no_run_day`` |
-| a running session with no saved load row | a run day | ``test_a_running_session_with_no_saved_load_is_a_run_day`` |
+| a running session with no saved load row | a run day; read with null load columns | ``test_a_running_session_with_no_saved_load_is_a_run_day``, ``test_the_reader_returns_a_running_session_with_no_saved_load_with_null_load_columns`` |
 """
 
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import sqlite3
 import sys
 from collections.abc import Iterator
@@ -258,19 +259,59 @@ def test_strava_not_running_and_sport_not_running_sessions_make_no_run_day(use_s
     }
 
 
+def _seed_two_runs_and_a_middle_one() -> str:
+    """Runs on 2026-01-01 and 2026-01-20 (19 days apart) and one on 2026-01-10; returns the middle
+    session's id."""
+    with _connection() as conn:
+        fixtures.add_sessions(conn, ["2026-01-01", "2026-01-20"])
+        return fixtures.add_session(conn, "2026-01-10")
+
+
+def _delete_saved_load(session_id: str) -> None:
+    with _connection() as conn, conn:
+        conn.execute(f"DELETE FROM {db_module.SESSION_LOADS_TABLE} WHERE session_id = ?", (session_id,))
+
+
 def test_a_running_session_with_no_saved_load_is_a_run_day(use_store) -> None:
     """A running session with no ``session_loads`` row is still read (a left join) and counts as a
-    run day, so it splits the 19 days between the two counted runs into 9 and 10: no run gap."""
+    run day, so it splits the 19 days between the two counted runs into 9 and 10: no run gap.
+
+    The saved load is deleted after the app's startup, because startup's ``init_schema`` fills a
+    missing saved load back in; deleted before it, the route would read a filled row."""
     use_store()
+    middle = _seed_two_runs_and_a_middle_one()
+    with TestClient(app) as client:
+        _delete_saved_load(middle)
+        with _connection() as conn:
+            assert conn.execute(
+                f"SELECT COUNT(*) FROM {db_module.SESSION_LOADS_TABLE} WHERE session_id = ?", (middle,)
+            ).fetchone()[0] == 0
+        response = client.get(PATH)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"candidates": [], "strava_rows": 0, "notes_read": False}
 
-    def seed(conn: sqlite3.Connection) -> None:
-        fixtures.add_sessions(conn, ["2026-01-01", "2026-01-20"])
-        middle = fixtures.add_session(conn, "2026-01-10")
-        with conn:
-            conn.execute(f"DELETE FROM {db_module.SESSION_LOADS_TABLE} WHERE session_id = ?", (middle,))
 
-    _seed(seed)
-    assert _suggest() == {"candidates": [], "strava_rows": 0, "notes_read": False}
+def test_the_reader_returns_a_running_session_with_no_saved_load_with_null_load_columns(use_store) -> None:
+    """``db.read_episode_suggestion_inputs`` called on the store directly, with the middle run's
+    saved load deleted after ``init_schema``: the run is still in ``run_rows`` (a left join), its
+    ``load_value`` and ``load_reason`` both null."""
+    use_store()
+    middle = _seed_two_runs_and_a_middle_one()
+    _delete_saved_load(middle)
+    with _connection() as conn:
+        inputs = db_module.read_episode_suggestion_inputs(conn)
+    rows = {row["session_id"]: (row["load_value"], row["load_reason"]) for row in inputs.run_rows}
+    assert len(rows) == 3
+    assert rows[middle] == (None, None)
+    assert all(value is not None for sid, (value, _) in rows.items() if sid != middle)
+
+
+def test_the_reader_selects_running_through_the_one_shared_rule() -> None:
+    """The reader picks running sessions with ``db._SPORT_IS_RUNNING``, the one copy of the rule
+    the other store readers use, not a predicate of its own."""
+    source = inspect.getsource(db_module.read_episode_suggestion_inputs)
+    assert "WHERE s.{_SPORT_IS_RUNNING}" in source
+    assert "s.sport" not in source
 
 
 def test_a_null_start_time_strava_row_is_counted_and_not_read(use_store) -> None:
