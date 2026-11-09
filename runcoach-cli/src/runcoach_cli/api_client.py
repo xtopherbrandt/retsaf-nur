@@ -228,6 +228,63 @@ def delete_hr_history_entry(base_url: str, entry_id: int) -> httpx.Response:
         raise ApiUnreachableError(base_url) from exc
 
 
+def create_episode(base_url: str, body: dict) -> httpx.Response:
+    """POST {base_url}/episodes with ``body`` and return the raw response (201, or 422 refused).
+
+    The body is sent as given; the API validates it. Only network-layer failures are translated
+    into ApiUnreachableError.
+    """
+    try:
+        return client.post(f"{base_url}/episodes", json=body)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def list_episodes(base_url: str) -> httpx.Response:
+    """Call GET {base_url}/episodes (every episode, by first day) and return the raw response.
+
+    Only network-layer failures are translated into ApiUnreachableError.
+    """
+    try:
+        return client.get(f"{base_url}/episodes")
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def get_episode(base_url: str, episode_id: int) -> httpx.Response:
+    """Call GET {base_url}/episodes/{episode_id} and return the raw response (200, or 404).
+
+    Only network-layer failures are translated into ApiUnreachableError.
+    """
+    try:
+        return client.get(f"{base_url}/episodes/{episode_id}")
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def replace_episode(base_url: str, episode_id: int, body: dict) -> httpx.Response:
+    """PUT {base_url}/episodes/{episode_id} with ``body`` (a full replace) and return the raw
+    response (200, 404, or 422 refused).
+
+    Only network-layer failures are translated into ApiUnreachableError.
+    """
+    try:
+        return client.put(f"{base_url}/episodes/{episode_id}", json=body)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def delete_episode(base_url: str, episode_id: int) -> httpx.Response:
+    """Call DELETE {base_url}/episodes/{episode_id} and return the raw response (204, or 404).
+
+    Only network-layer failures are translated into ApiUnreachableError.
+    """
+    try:
+        return client.delete(f"{base_url}/episodes/{episode_id}")
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
 # A recompute reads the session's records and every stored file's HR values, then writes the load in
 # one transaction, so it gets more than the shared client's 5 s (as the list call does).
 RECOMPUTE_TIMEOUT = 30.0
