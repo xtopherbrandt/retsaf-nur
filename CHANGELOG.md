@@ -2,12 +2,51 @@
 
 ## Unreleased
 
+### Breakdown episodes
+
+F035: you can now record each time training broke down, so a later model can tell a load injury
+(a sign of how much load you can absorb) from illness, an accident or an existing condition.
+
+- **What an episode records.** The first day it broke down (training stopped or was cut back),
+  the day the rebuild began (the first walk-run or deliberately reduced run), the day training was
+  normal again, the cause (`load_injury`, `existing_condition`, `illness` or `accident`), the body
+  site (`calf_achilles`, `plantar_foot`, `hamstring`, `knee`, `hip_pelvis`, `back_nerve`, `ankle`
+  or `other`), the onset (`stopped` or `cut_back`), where the dates came from (`notes` or
+  `memory`) and a note of up to 2000 characters. Only the first day and the cause are required;
+  the rebuild and back-to-normal days can stay empty. Episodes may overlap. A date after today, or
+  dates out of order (a rebuild before the first day, back to normal before the rebuild), are
+  refused with the reason.
+- **Entering them.** `runcoach episodes add --first-day 2021-09-18 --rebuild-start 2021-11-06
+  --cause load_injury --site calf_achilles --onset stopped --dates-from notes --note calf` stores
+  one; `runcoach episodes list` shows every episode by first day, an empty back-to-normal day as
+  `open`; `runcoach episodes edit <id> --back-to-normal 2021-12-19` changes only the options given,
+  and each `--clear-*` flag (`--clear-rebuild-start`, `--clear-back-to-normal`, `--clear-site`,
+  `--clear-onset`, `--clear-dates-from`, `--clear-note`) empties one field; `runcoach episodes
+  delete <id>` removes one. The API serves the same through `/episodes`.
+- **Suggestions.** `runcoach episodes suggest [--since YYYY-MM-DD]` lists spans that look like a
+  breakdown, for you to confirm: a run note that mentions an injury, pain or illness word (calf,
+  sore, knee, flu, physio, first run and the like), and a gap of 14 days or more between two run
+  days. Notes and gaps within 14 days of each other are one suggestion. A suggestion within 14 days
+  of an episode you have entered is not shown, and `--since` shows only those that end on or after
+  that day. The notes come from your Strava runs (name, description and private note), stored by
+  `runcoach import` of the Strava export; with no Strava export imported, only run gaps are
+  suggested and the command says so. A suggestion is not an episode: nothing counts until you enter
+  it.
+- **Nothing else reads episodes yet.** State, the load chart, saved loads and the goal serve the
+  same bodies before and after episodes are entered.
+
 ### Fixes
 
 - **A damaged saved load now says how to repair it.** When a run's saved training load cannot be
   read, `GET /sessions/{id}/load` answers 409 saying so and naming the repair,
-  `POST /sessions/{id}/load/recompute`, which recomputes and replaces it, instead of a bare 500.
-  Reading it changes nothing.
+  `POST /sessions/{id}/load/recompute`, instead of a bare 500. Reading it changes nothing. To
+  repair it, run `runcoach loads recompute`, which recomputes and replaces the saved load of every
+  running session through that route, or call the route for the one run.
+
+### Migration required
+
+None to run: the API adds the `episodes` table at its first start; `info.version` stays
+`0.6.0-draft`.
 
 ## 2026-11-05 through 2026-11-06 — Sprint 026: The Strava archive, its non-runs out of load, and critical speed held without a short race
 
