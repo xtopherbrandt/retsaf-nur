@@ -81,7 +81,7 @@ tags:
   - name: Coach
     description: "Conversational I/O layer (explain + translate). x-readiness: planned. Owner: spec/08."
   - name: Episodes
-    description: "The athlete's breakdown episodes: each breakdown's first day, rebuild start, back-to-normal day, cause, body site and onset. x-readiness: implemented for listEpisodes, createEpisode, getEpisode, replaceEpisode and deleteEpisode; each operation's own x-readiness is authoritative. Owner: runcoach-api F035."
+    description: "The athlete's breakdown episodes: each breakdown's first day, rebuild start, back-to-normal day, cause, body site and onset. x-readiness: implemented for listEpisodes, createEpisode, getEpisode, replaceEpisode, deleteEpisode and suggestEpisodes; each operation's own x-readiness is authoritative. Owner: runcoach-api F035."
 
 security:
   - bearerAuth: []
@@ -1462,6 +1462,38 @@ paths:
               schema: { $ref: "#/components/schemas/Episode" }
         "422": { $ref: "#/components/responses/RequestValidationError" }
 
+  /episodes/suggestions:
+    get:
+      tags: [Episodes]
+      operationId: suggestEpisodes
+      summary: Suggested breakdown spans from run notes and run gaps
+      description: >
+        F035 reference section 4. {candidates, strava_rows, notes_read}, computed on read in
+        athlete_timezone from the stored Strava rows, running sessions and episodes; nothing is
+        written. A note hit is a Run, Trail Run or Virtual Run row, not deleted in Strava, whose
+        name, description or private note matches the word pattern. A run gap is two consecutive
+        run days 14 or more days apart (a session whose saved load reason is sport_not_running,
+        declared_capture or strava_not_running is no run day). Hits and gaps within 14 days of a
+        group's last day form one candidate. A candidate within 14 days of an episode's span is
+        hidden, and with since only those whose last_day is on or after it are served. A
+        suggestion is not an episode. 422 on ["query", "since"] for a since that is not a
+        YYYY-MM-DD calendar date.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F035"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: string, format: date }
+          description: "YYYY-MM-DD: serve only the candidates whose last_day is on or after it."
+      responses:
+        "200":
+          description: The candidates
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EpisodeSuggestions" }
+        "422": { $ref: "#/components/responses/RequestValidationError" }
+
   /episodes/{episode_id}:
     get:
       tags: [Episodes]
@@ -1594,7 +1626,7 @@ components:
         Request failed validation, as served: FastAPI's {detail}, one entry per refused input,
         naming where it is (loc), why (msg) and the error type. Nothing is written. getState,
         setRaceTags, matchLapCandidates, attachSessionLaps, getGoal, setGoal, previewGoal,
-        createEpisode, getEpisode, replaceEpisode and deleteEpisode reference it.
+        createEpisode, getEpisode, replaceEpisode, deleteEpisode and suggestEpisodes reference it.
       content:
         application/json:
           schema:
@@ -4183,6 +4215,49 @@ components:
         episodes:
           type: array
           items: { $ref: "#/components/schemas/Episode" }
+    EpisodeSuggestions:
+      type: object
+      description: "suggestEpisodes 200 (F035 reference section 4); computed on read, nothing stored."
+      required: [candidates, strava_rows, notes_read]
+      properties:
+        candidates:
+          type: array
+          description: "By first_day; hidden when within 14 days of an episode's span, and only those whose last_day is on or after since when it is given."
+          items: { $ref: "#/components/schemas/EpisodeCandidate" }
+        strava_rows: { type: integer, description: "Every stored Strava row, of any type." }
+        notes_read: { type: boolean, description: "True when strava_rows is above 0." }
+    EpisodeCandidate:
+      type: object
+      description: "One suggested breakdown span: note hits and run gaps grouped when each starts within 14 days of the group's last day. Nothing counts until the athlete enters an episode."
+      required: [first_day, last_day, notes, run_gaps]
+      properties:
+        first_day: { type: string, format: date }
+        last_day: { type: string, format: date }
+        notes:
+          type: array
+          description: "By date, then activity_id."
+          items: { $ref: "#/components/schemas/EpisodeNoteHit" }
+        run_gaps:
+          type: array
+          description: "By first_day."
+          items: { $ref: "#/components/schemas/RunGap" }
+    EpisodeNoteHit:
+      type: object
+      description: "A Strava run note matching the word pattern (F035 reference section 4); it spans one day."
+      required: [date, activity_id, matched, excerpt]
+      properties:
+        date: { type: string, format: date, description: "The local date of the activity's start in athlete_timezone." }
+        activity_id: { type: integer, description: "The Strava activity's id." }
+        matched: { type: array, items: { type: string }, description: "Each match's text, lowercased, duplicates removed, in first-occurrence order." }
+        excerpt: { type: string, description: "The first 120 characters of name, description and private note joined by \" | \"." }
+    RunGap:
+      type: object
+      description: "Two consecutive run days 14 or more days apart: the earlier day to the later."
+      required: [first_day, last_day, days]
+      properties:
+        first_day: { type: string, format: date }
+        last_day: { type: string, format: date }
+        days: { type: integer, description: "The days from first_day to last_day." }
     ThresholdPaceParameters:
       type: object
       description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4), so it can be redone by hand."

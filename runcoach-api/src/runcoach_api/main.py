@@ -2656,9 +2656,60 @@ def create_episode(body: EpisodeInput) -> Episode:
     return Episode(**row)
 
 
-# The route that reads suggestions under this resource goes here, above the
-# {episode_id} routes: Starlette matches routes in registration order, and a
-# literal segment registered after {episode_id} would be parsed as an id (422).
+# GET /episodes/suggestions is registered above the {episode_id} routes:
+# Starlette matches routes in registration order, and a literal segment
+# registered after {episode_id} would be parsed as an id (422).
+from runcoach_api.metrics import episode_suggestions as _episode_suggestions
+from runcoach_api.schemas import EpisodeSuggestions
+
+_SINCE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _query_since(since: str | None) -> datetime.date | None:
+    """``since`` as a date: a ``YYYY-MM-DD`` calendar date, else a ``RequestValidationError`` on
+    ``("query", "since")``. A string, not a ``datetime.date`` parameter, because pydantic reads
+    ``20210901`` as a Unix time."""
+    if since is None:
+        return None
+    try:
+        if not _SINCE_DATE.fullmatch(since):
+            raise ValueError(f"{since!r} is not a YYYY-MM-DD date")
+        return datetime.date.fromisoformat(since)
+    except ValueError as exc:
+        raise RequestValidationError(
+            [{"type": "value_error", "loc": ("query", "since"), "msg": f"Value error, {exc}", "input": since}]
+        ) from exc
+
+
+@app.get(
+    "/episodes/suggestions",
+    response_model=EpisodeSuggestions,
+    operation_id="suggestEpisodes",
+    tags=["Episodes"],
+)
+def suggest_episodes(
+    since: str | None = Query(
+        None,
+        description="YYYY-MM-DD: serve only the candidates whose last_day is on or after it.",
+        json_schema_extra={"format": "date"},
+    ),
+) -> EpisodeSuggestions:
+    """The candidate breakdown spans from the stored Strava run notes and the gaps between run
+    days (F035 reference section 4), in ``athlete_timezone``; a candidate near a stored episode is
+    hidden. Computed on read from one snapshot of the store; nothing is written."""
+    since_day = _query_since(since)
+    zone = ZoneInfo(db._load_config_cached().athlete_timezone)
+    conn = db.get_connection()
+    try:
+        inputs = db.read_episode_suggestion_inputs(conn)
+    finally:
+        conn.close()
+    result = _episode_suggestions.suggest(inputs.strava_rows, inputs.run_rows, inputs.episodes, zone, since_day)
+    return EpisodeSuggestions(
+        candidates=[dataclasses.asdict(candidate) for candidate in result.candidates],
+        strava_rows=result.strava_rows,
+        notes_read=result.notes_read,
+    )
 
 
 @app.get(

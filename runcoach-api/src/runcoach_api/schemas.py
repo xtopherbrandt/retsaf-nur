@@ -2721,6 +2721,44 @@ class EpisodeList(BaseModel):
     episodes: list[Episode]
 
 
+class EpisodeNoteHit(BaseModel):
+    """A Strava run note matching the word pattern (F035 reference section 4); it spans one day."""
+
+    date: datetime.date = Field(description="The local date of the activity's start in `athlete_timezone`.")
+    activity_id: int = Field(description="The Strava activity's id.")
+    matched: list[str] = Field(description="Each match's text, lowercased, duplicates removed, in first-occurrence order.")
+    excerpt: str = Field(description='The first 120 characters of name, description and private note joined by " | ".')
+
+
+class RunGap(BaseModel):
+    """Two consecutive run days 14 or more days apart: the earlier day to the later."""
+
+    first_day: datetime.date
+    last_day: datetime.date
+    days: int = Field(description="The days from `first_day` to `last_day`.")
+
+
+class EpisodeCandidate(BaseModel):
+    """One suggested breakdown span: note hits and run gaps grouped when each starts within 14 days
+    of the group's last day. Nothing counts until the athlete enters an episode."""
+
+    first_day: datetime.date
+    last_day: datetime.date
+    notes: list[EpisodeNoteHit] = Field(description="By date, then `activity_id`.")
+    run_gaps: list[RunGap] = Field(description="By `first_day`.")
+
+
+class EpisodeSuggestions(BaseModel):
+    """`GET /episodes/suggestions` 200 (F035 reference section 4); computed on read, nothing stored."""
+
+    candidates: list[EpisodeCandidate] = Field(
+        description="By `first_day`; hidden when within 14 days of an episode's span, and only those "
+        "whose `last_day` is on or after `since` when it is given."
+    )
+    strava_rows: int = Field(description="Every stored Strava row, of any type.")
+    notes_read: bool = Field(description="True when `strava_rows` is above 0.")
+
+
 class StateModel(BaseModel):
     """``GET /state``: the determinant profile, computed on read from the tagged races, the threshold
     workouts and the best stretches of the last 90 days of runs; nothing is stored."""

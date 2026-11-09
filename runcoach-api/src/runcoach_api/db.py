@@ -3409,3 +3409,53 @@ def delete_episode(conn: sqlite3.Connection, episode_id: int) -> bool:
         raise
     conn.commit()
     return bool(removed)
+
+
+@dataclasses.dataclass(frozen=True)
+class EpisodeSuggestionInputs:
+    """What ``GET /episodes/suggestions`` reads, as one snapshot of the store.
+
+    ``strava_rows``: every ``strava_activities`` row of any type, deleted ones and null start times
+    included (the suggestion rule counts them all), with ``activity_id``, ``start_time``,
+    ``activity_type``, ``name``, ``description``, ``private_note`` and ``deleted_in_strava``, by
+    ``activity_id``. ``run_rows``: every running session with ``session_id``, ``start_time`` and
+    its saved ``load_value`` and ``load_reason`` (both null when it has no saved load), by
+    ``start_time`` then ``session_id``. ``episodes``: as ``list_episodes`` returns them."""
+
+    strava_rows: list[sqlite3.Row]
+    run_rows: list[sqlite3.Row]
+    episodes: list[dict]
+
+
+# The seven Strava columns the suggestion rule reads; never ``columns``, the row's full JSON.
+_EPISODE_STRAVA_COLUMNS = (
+    "activity_id, start_time, activity_type, name, description, private_note, deleted_in_strava"
+)
+
+
+def read_episode_suggestion_inputs(conn: sqlite3.Connection) -> EpisodeSuggestionInputs:
+    """The Strava rows, running sessions and episodes the suggestions are computed from (F035
+    reference section 4), read in one ``BEGIN`` ... ``COMMIT`` so the three reads are one snapshot.
+    Read-only: nothing is written. A running session is ``sport`` ``running``
+    (``_SPORT_IS_RUNNING``); the saved load is a LEFT JOIN, so a session with no saved row is still
+    read, with null load columns."""
+    conn.execute("BEGIN")
+    try:
+        strava_rows = _strava_cursor(conn).execute(
+            f"SELECT {_EPISODE_STRAVA_COLUMNS} FROM {STRAVA_ACTIVITIES_TABLE} ORDER BY activity_id"
+        ).fetchall()
+        run_rows = _strava_cursor(conn).execute(
+            f"""
+            SELECT s.session_id, s.start_time, l.load_value, l.load_reason
+            FROM sessions s
+            LEFT JOIN {SESSION_LOADS_TABLE} l USING (session_id)
+            WHERE s.{_SPORT_IS_RUNNING}
+            ORDER BY s.start_time, s.session_id
+            """
+        ).fetchall()
+        episodes = list_episodes(conn)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return EpisodeSuggestionInputs(strava_rows=strava_rows, run_rows=run_rows, episodes=episodes)
