@@ -1,0 +1,355 @@
+"""``metrics/episode_suggestions.py``: the breakdown-episode suggestion rule (F035 reference section 4).
+
+Pure unit tests over hand-built row dicts and a ``ZoneInfo``: the module imports neither
+``config`` nor ``db`` nor ``sqlite3``, so no database is needed here. The fixtures are F035
+reference section 6's A, B and C, built as rows in ``America/Vancouver`` with every start time at
+17:00 local, which is the next UTC day in both PDT and PST: a rule that dated by the UTC day would
+put every hit and run one day late and fail the literal dates asserted below.
+
+The expected values are written by hand from the reference, never computed with the module.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
+
+from runcoach_api.metrics import episode_suggestions as es
+from runcoach_api.metrics.load_chart import EXCLUSION_REASONS
+
+ZONE = ZoneInfo("America/Vancouver")
+UTC = ZoneInfo("UTC")
+
+
+def utc_at(day: str, hour: int = 17, minute: int = 0) -> str:
+    """The stored (aware UTC) ``start_time`` of a local wall-clock time on ``day`` in ``ZONE``."""
+    local = datetime.combine(date.fromisoformat(day), time(hour, minute), tzinfo=ZONE)
+    return local.astimezone(UTC).isoformat()
+
+
+def strava(
+    activity_id, day, activity_type, name, description=None, private_note=None, deleted=False, start_time=...
+):
+    return {
+        "activity_id": activity_id,
+        "start_time": utc_at(day) if start_time is ... else start_time,
+        "activity_type": activity_type,
+        "name": name,
+        "description": description,
+        "private_note": private_note,
+        "deleted_in_strava": deleted,
+    }
+
+
+def run(session_id, day, load_value=50.0, load_reason=None, start_time=...):
+    return {
+        "session_id": session_id,
+        "start_time": utc_at(day) if start_time is ... else start_time,
+        "load_value": load_value,
+        "load_reason": load_reason,
+    }
+
+
+def episode(first_day, rebuild_start=None, back_to_normal=None):
+    return {"first_day": first_day, "rebuild_start": rebuild_start, "back_to_normal": back_to_normal}
+
+
+D = date.fromisoformat
+
+
+# --- Fixture A (reference section 6) -------------------------------------------------------------
+
+A_RUN_DAYS = [
+    "2021-09-01",
+    "2021-09-05",
+    "2021-09-09",
+    "2021-09-13",
+    "2021-09-18",
+    "2021-09-22",
+    "2021-10-01",
+    "2021-11-06",
+    "2021-11-13",
+    "2021-11-20",
+    "2021-11-27",
+    "2021-12-04",
+]
+
+
+def fixture_a_runs(capture_reason="declared_capture", capture_load=None):
+    rows = [run(f"s{i:02d}", d) for i, d in enumerate(A_RUN_DAYS, start=1)]
+    rows.append(run("cap", "2021-10-20", load_value=capture_load, load_reason=capture_reason))
+    return rows
+
+
+def fixture_a_strava():
+    return [
+        strava(101, "2021-08-01", "Virtual Run", "Still getting over the flu"),
+        strava(102, "2021-09-18", "Run", "Morning Run", description="Cut short by tight calf"),
+        strava(103, "2021-09-22", "Run", "Morning Run", private_note="Calf still way too tight"),
+        strava(104, "2021-10-01", "Run", "Calf is still tight and sore"),
+        strava(105, "2021-10-15", "Alpine Ski", "sore knees"),
+        strava(106, "2021-11-06", "Run", "Walk Run #2, calf tightened up"),
+        strava(107, "2021-11-27", "Run", "Calf tightened up half way"),
+        strava(108, "2021-12-04", "Trail Run", "Callaghan has a sore paw"),
+        strava(109, "2021-12-30", "Run", "injured", deleted=True),
+    ]
+
+
+def a_episode():
+    return episode("2021-09-18", rebuild_start="2021-11-06")
+
+
+def spans(result):
+    return [(c.first_day, c.last_day) for c in result.candidates]
+
+
+def hit_days(result):
+    return [h.date for c in result.candidates for h in c.notes]
+
+
+def test_fixture_a_serves_three_candidates():
+    result = es.suggest(fixture_a_strava(), fixture_a_runs(), [], ZONE, None)
+
+    assert result.strava_rows == 9
+    assert result.notes_read is True
+    assert len(result.candidates) == 3
+    first, second, third = result.candidates
+
+    assert (first.first_day, first.last_day) == (D("2021-08-01"), D("2021-08-01"))
+    assert [(h.date, h.activity_id, h.matched, h.excerpt) for h in first.notes] == [
+        (D("2021-08-01"), 101, ("flu",), "Still getting over the flu |  | "),
+    ]
+    assert first.run_gaps == ()
+
+    assert (second.first_day, second.last_day) == (D("2021-09-18"), D("2021-11-06"))
+    assert [(h.date, h.activity_id, h.matched, h.excerpt) for h in second.notes] == [
+        (D("2021-09-18"), 102, ("calf",), "Morning Run | Cut short by tight calf | "),
+        (D("2021-09-22"), 103, ("calf",), "Morning Run |  | Calf still way too tight"),
+        (D("2021-10-01"), 104, ("calf", "sore"), "Calf is still tight and sore |  | "),
+        (D("2021-11-06"), 106, ("calf",), "Walk Run #2, calf tightened up |  | "),
+    ]
+    assert [(g.first_day, g.last_day, g.days) for g in second.run_gaps] == [
+        (D("2021-10-01"), D("2021-11-06"), 36),
+    ]
+
+    assert (third.first_day, third.last_day) == (D("2021-11-27"), D("2021-12-04"))
+    assert [(h.date, h.activity_id, h.matched, h.excerpt) for h in third.notes] == [
+        (D("2021-11-27"), 107, ("calf",), "Calf tightened up half way |  | "),
+        (D("2021-12-04"), 108, ("sore",), "Callaghan has a sore paw |  | "),
+    ]
+    assert third.run_gaps == ()
+
+
+def test_fixture_a_reads_no_ski_or_deleted_row():
+    result = es.suggest(fixture_a_strava(), fixture_a_runs(), [], ZONE, None)
+    read_ids = {h.activity_id for c in result.candidates for h in c.notes}
+    assert 105 not in read_ids and 109 not in read_ids
+    assert D("2021-10-15") not in hit_days(result) and D("2021-12-30") not in hit_days(result)
+    # Both rows still count as stored Strava rows.
+    assert result.strava_rows == 9
+
+    # The same two rows, typed Run and not deleted, are read: the type and the flag are what drop them.
+    rows = fixture_a_strava()
+    rows[4] = strava(105, "2021-10-15", "Run", "sore knees")
+    rows[8] = strava(109, "2021-12-30", "Run", "injured", deleted=False)
+    flipped = es.suggest(rows, fixture_a_runs(), [], ZONE, None)
+    flipped_ids = {h.activity_id for c in flipped.candidates for h in c.notes}
+    assert {105, 109} <= flipped_ids
+
+    # A row with no start_time (a failed row can carry one) is counted but never dated or read.
+    rows = fixture_a_strava() + [strava(110, "2021-12-30", "Run", "injured", start_time=None)]
+    with_null = es.suggest(rows, fixture_a_runs(), [], ZONE, None)
+    assert with_null.strava_rows == 10
+    assert 110 not in {h.activity_id for c in with_null.candidates for h in c.notes}
+
+
+def test_a_declared_capture_does_not_end_a_run_gap():
+    for reason in sorted(EXCLUSION_REASONS):
+        result = es.suggest(fixture_a_strava(), fixture_a_runs(capture_reason=reason), [], ZONE, None)
+        gaps = [(g.first_day, g.last_day, g.days) for c in result.candidates for g in c.run_gaps]
+        assert gaps == [(D("2021-10-01"), D("2021-11-06"), 36)], reason
+
+    # The same session counted in load is a run day and splits the gap into 19 + 17 days.
+    counted = es.suggest(
+        fixture_a_strava(), fixture_a_runs(capture_reason=None, capture_load=40.0), [], ZONE, None
+    )
+    gaps = [(g.first_day, g.last_day, g.days) for c in counted.candidates for g in c.run_gaps]
+    assert gaps == [(D("2021-10-01"), D("2021-10-20"), 19), (D("2021-10-20"), D("2021-11-06"), 17)]
+
+    # A running session the load computation could not price (another reason) is a run day too.
+    unpriced = es.suggest(fixture_a_strava(), fixture_a_runs(capture_reason="no_hr"), [], ZONE, None)
+    assert len([g for c in unpriced.candidates for g in c.run_gaps]) == 2
+
+
+def test_fixture_a_episode_hides_the_september_candidate():
+    result = es.suggest(fixture_a_strava(), fixture_a_runs(), [a_episode()], ZONE, None)
+    assert spans(result) == [(D("2021-08-01"), D("2021-08-01")), (D("2021-11-27"), D("2021-12-04"))]
+    assert result.strava_rows == 9 and result.notes_read is True
+
+    # Episodes given as dates, not strings, hide the same candidate.
+    as_dates = episode(D("2021-09-18"), rebuild_start=D("2021-11-06"))
+    assert spans(es.suggest(fixture_a_strava(), fixture_a_runs(), [as_dates], ZONE, None)) == spans(result)
+
+    # back_to_normal, when present, ends the covered span instead of rebuild_start (11-13 + 14 = 11-27).
+    longer = episode("2021-09-18", rebuild_start="2021-11-06", back_to_normal="2021-11-13")
+    assert spans(es.suggest(fixture_a_strava(), fixture_a_runs(), [longer], ZONE, None)) == [
+        (D("2021-08-01"), D("2021-08-01")),
+    ]
+
+
+def test_since_keeps_candidates_whose_last_day_is_on_or_after_it():
+    episodes = [a_episode()]
+    on_last = es.suggest(fixture_a_strava(), fixture_a_runs(), episodes, ZONE, D("2021-12-04"))
+    assert spans(on_last) == [(D("2021-11-27"), D("2021-12-04"))]
+
+    after_last = es.suggest(fixture_a_strava(), fixture_a_runs(), episodes, ZONE, D("2021-12-05"))
+    assert spans(after_last) == []
+    assert after_last.strava_rows == 9 and after_last.notes_read is True
+
+    # A candidate that starts before since but ends on or after it is kept whole.
+    straddling = es.suggest(fixture_a_strava(), fixture_a_runs(), [], ZONE, D("2021-11-06"))
+    assert spans(straddling) == [(D("2021-09-18"), D("2021-11-06")), (D("2021-11-27"), D("2021-12-04"))]
+    assert len(straddling.candidates[0].notes) == 4
+
+    assert spans(es.suggest(fixture_a_strava(), fixture_a_runs(), [], ZONE, D("2021-11-07"))) == [
+        (D("2021-11-27"), D("2021-12-04")),
+    ]
+
+
+# --- Fixture B (reference section 6, edges) ------------------------------------------------------
+
+
+def test_fourteen_days_group_fifteen_do_not():
+    rows = [
+        strava(201, "2022-01-01", "Run", "knee niggle"),
+        strava(202, "2022-01-15", "Run", "knee again"),
+        strava(203, "2022-03-01", "Run", "sore legs"),
+        strava(204, "2022-03-16", "Run", "sore again"),
+    ]
+    result = es.suggest(rows, [], [], ZONE, None)
+    assert spans(result) == [
+        (D("2022-01-01"), D("2022-01-15")),
+        (D("2022-03-01"), D("2022-03-01")),
+        (D("2022-03-16"), D("2022-03-16")),
+    ]
+    assert [h.activity_id for h in result.candidates[0].notes] == [201, 202]
+    assert all(c.run_gaps == () for c in result.candidates)
+
+    # A run gap joins on the same 14-day link: its first day 14 days after a hit groups, 15 does not.
+    runs = [run("r1", "2022-01-29"), run("r2", "2022-02-14")]
+    linked = es.suggest(rows[:2], runs, [], ZONE, None)
+    assert spans(linked) == [(D("2022-01-01"), D("2022-02-14"))]
+    unlinked = es.suggest(rows[:2], [run("r1", "2022-01-30"), run("r2", "2022-02-14")], [], ZONE, None)
+    assert spans(unlinked) == [(D("2022-01-01"), D("2022-01-15")), (D("2022-01-30"), D("2022-02-14"))]
+
+    # A hit inside a longer run gap joins it and leaves the group's last day at the gap's end.
+    inside = es.suggest(
+        [strava(205, "2022-01-05", "Run", "knee")],
+        [run("g1", "2022-01-01"), run("g2", "2022-02-15")],
+        [],
+        ZONE,
+        None,
+    )
+    assert spans(inside) == [(D("2022-01-01"), D("2022-02-15"))]
+
+
+def test_covered_span_edge_hides_day_15_serves_day_16():
+    episodes = [episode("2022-06-01")]  # covered 2022-05-18 to 2022-06-15
+    hidden = es.suggest([strava(301, "2022-06-15", "Run", "calf tight")], [], episodes, ZONE, None)
+    assert spans(hidden) == []
+    served = es.suggest([strava(302, "2022-06-16", "Run", "calf tight")], [], episodes, ZONE, None)
+    assert spans(served) == [(D("2022-06-16"), D("2022-06-16"))]
+
+    # The lower edge is inclusive too: 05-18 hidden, 05-17 served.
+    assert spans(es.suggest([strava(303, "2022-05-18", "Run", "calf")], [], episodes, ZONE, None)) == []
+    assert spans(es.suggest([strava(304, "2022-05-17", "Run", "calf")], [], episodes, ZONE, None)) == [
+        (D("2022-05-17"), D("2022-05-17")),
+    ]
+
+
+# --- Fixture C (reference section 6) -------------------------------------------------------------
+
+
+def test_fixture_c_one_gap_of_31_days():
+    runs = [run("c1", "2026-01-18"), run("c2", "2026-02-18")]
+    result = es.suggest([], runs, [], ZONE, None)
+    assert result.strava_rows == 0
+    assert result.notes_read is False
+    assert len(result.candidates) == 1
+    (candidate,) = result.candidates
+    assert (candidate.first_day, candidate.last_day) == (D("2026-01-18"), D("2026-02-18"))
+    assert candidate.notes == ()
+    assert [(g.first_day, g.last_day, g.days) for g in candidate.run_gaps] == [
+        (D("2026-01-18"), D("2026-02-18"), 31),
+    ]
+
+    # 13 days apart is no gap; 14 is.
+    assert es.suggest([], [run("c1", "2026-01-18"), run("c2", "2026-01-31")], [], ZONE, None).candidates == ()
+    fourteen = es.suggest([], [run("c1", "2026-01-18"), run("c2", "2026-02-01")], [], ZONE, None)
+    assert [g.days for c in fourteen.candidates for g in c.run_gaps] == [14]
+
+
+# --- Rule details ---------------------------------------------------------------------------------
+
+
+def test_hits_are_dated_in_the_athlete_timezone():
+    # 23:30 local on 2021-09-17 is 06:30 UTC on 09-18; 00:30 local on 09-18 is 07:30 UTC on 09-18.
+    late = strava(401, "2021-09-17", "Run", "calf", start_time=utc_at("2021-09-17", 23, 30))
+    early = strava(402, "2021-09-18", "Run", "calf", start_time=utc_at("2021-09-18", 0, 30))
+    assert late["start_time"].startswith("2021-09-18T06:30")
+    result = es.suggest([late, early], [], [], ZONE, None)
+    assert [(h.activity_id, h.date) for h in result.candidates[0].notes] == [
+        (401, D("2021-09-17")),
+        (402, D("2021-09-18")),
+    ]
+
+    # Run days too: a run at 23:30 local closes a gap on its local day, not the UTC day after.
+    runs = [run("t1", "2021-01-01"), run("t2", "2021-01-14", start_time=utc_at("2021-01-14", 23, 30))]
+    assert es.suggest([], runs, [], ZONE, None).candidates == ()  # 13 local days, no gap
+
+    # The same hit in another zone falls on the UTC day.
+    utc_result = es.suggest([late], [], [], UTC, None)
+    assert utc_result.candidates[0].notes[0].date == D("2021-09-18")
+
+
+def test_matched_words_are_lowercased_deduplicated_in_order():
+    row = strava(
+        501,
+        "2021-05-01",
+        "Run",
+        "Calf SORE",
+        description="calf pain, sore Knee",
+        private_note="PHYSIO said calf",
+    )
+    (candidate,) = es.suggest([row], [], [], ZONE, None).candidates
+    (hit,) = candidate.notes
+    assert hit.matched == ("calf", "sore", "pain", "knee", "physio")
+    assert hit.excerpt == "Calf SORE | calf pain, sore Knee | PHYSIO said calf"
+
+    # The excerpt is the first 120 characters of the joined text.
+    long_row = strava(502, "2021-05-01", "Run", "x" * 100, description="calf " + "y" * 50)
+    (long_candidate,) = es.suggest([long_row], [], [], ZONE, None).candidates
+    assert long_candidate.notes[0].excerpt == ("x" * 100 + " | calf " + "y" * 50)[:120]
+    assert len(long_candidate.notes[0].excerpt) == 120
+
+    # Word boundaries: "hip" and "ill" need a trailing boundary, stems do not.
+    stems = strava(503, "2021-05-01", "Run", "Hips, chilly, skill; injured achilles, back at it, first run")
+    (stem_candidate,) = es.suggest([stems], [], [], ZONE, None).candidates
+    assert stem_candidate.notes[0].matched == ("injur", "achill", "back at it", "first run")
+    no_hit = strava(504, "2021-05-01", "Run", "Easy run, felt great")
+    assert es.suggest([no_hit], [], [], ZONE, None).candidates == ()
+
+
+def test_a_running_session_with_no_saved_load_counts_as_a_run_day():
+    with_middle = [
+        run("n1", "2021-03-01"),
+        run("n2", "2021-03-10", load_value=None, load_reason=None),
+        run("n3", "2021-03-20"),
+    ]
+    assert es.suggest([], with_middle, [], ZONE, None).candidates == ()
+
+    without_middle = [with_middle[0], with_middle[2]]
+    result = es.suggest([], without_middle, [], ZONE, None)
+    assert [(g.first_day, g.last_day, g.days) for c in result.candidates for g in c.run_gaps] == [
+        (D("2021-03-01"), D("2021-03-20"), 19),
+    ]
