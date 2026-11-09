@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
+import pytest
 from runcoach_api.metrics import episode_suggestions as es
 from runcoach_api.metrics.load_chart import EXCLUSION_REASONS
 
@@ -267,6 +268,17 @@ def test_covered_span_edge_hides_day_15_serves_day_16():
     ]
 
 
+def test_rebuild_start_ends_the_covered_span_when_back_to_normal_is_null():
+    # No back_to_normal: the covered span runs to rebuild_start + 14 (07-15), not first_day + 14 (06-15).
+    episodes = [episode("2022-06-01", rebuild_start="2022-07-01")]
+    past_first_day = es.suggest([strava(311, "2022-06-20", "Run", "calf tight")], [], episodes, ZONE, None)
+    assert spans(past_first_day) == []
+    on_edge = es.suggest([strava(312, "2022-07-15", "Run", "calf tight")], [], episodes, ZONE, None)
+    assert spans(on_edge) == []
+    one_past = es.suggest([strava(313, "2022-07-16", "Run", "calf tight")], [], episodes, ZONE, None)
+    assert spans(one_past) == [(D("2022-07-16"), D("2022-07-16"))]
+
+
 # --- Fixture C (reference section 6) -------------------------------------------------------------
 
 
@@ -353,3 +365,32 @@ def test_a_running_session_with_no_saved_load_counts_as_a_run_day():
     assert [(g.first_day, g.last_day, g.days) for c in result.candidates for g in c.run_gaps] == [
         (D("2021-03-01"), D("2021-03-20"), 19),
     ]
+
+
+# Every stem the reference pattern closes with a trailing \b: a longer word that begins with the
+# stem is no hit, and the bare word is.
+@pytest.mark.parametrize(
+    ("stem", "longer", "bare"),
+    [
+        ("hip", "Hipster loop", "Tight hip"),
+        ("tear", "Teardrop trail", "Small tear"),
+        ("ill", "Illness gone", "Felt ill"),
+        ("ill", "Illinois loop", "Still ill"),
+        ("flu", "Fluent stride", "Got the flu"),
+        ("fell", "Fellow runners", "Fell on ice"),
+    ],
+)
+def test_a_stem_with_a_trailing_boundary_does_not_hit_a_longer_word(stem, longer, bare):
+    longer_row = strava(601, "2021-05-01", "Run", longer)
+    assert es.suggest([longer_row], [], [], ZONE, None).candidates == ()
+
+    bare_row = strava(602, "2021-05-01", "Run", bare)
+    (candidate,) = es.suggest([bare_row], [], [], ZONE, None).candidates
+    assert candidate.notes[0].matched == (stem,)
+
+
+def test_one_stored_strava_row_of_any_type_means_notes_were_read():
+    result = es.suggest([strava(701, "2021-05-01", "Alpine Ski", "Powder day")], [], [], ZONE, None)
+    assert result.strava_rows == 1
+    assert result.notes_read is True
+    assert result.candidates == ()

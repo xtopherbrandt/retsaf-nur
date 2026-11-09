@@ -171,9 +171,16 @@ def test_put_replaces_every_field_and_keeps_created_at(client: TestClient, clock
     assert client.get(url).json() == served
     assert client.get(COLLECTION).json() == {"episodes": [served]}
     # null is the same as absent: every optional field is stored null and the note ""
+    # A second put, one second later again, still keeps the first post's created_at: the earlier
+    # put's updated_at (NOW + 1 s) never moves into created_at.
+    clock.now = NOW + datetime.timedelta(seconds=2)
     nulls = {**AC1_BODY, "rebuild_start": None, "body_site": None, "onset": None, "dates_from": None, "note": None}
     again = client.put(url, json=nulls).json()
     assert [again[k] for k in ("rebuild_start", "body_site", "onset", "dates_from", "note")] == [None] * 4 + [""]
+    assert again["created_at"] == created["created_at"]
+    assert _instant(again["created_at"]) == NOW
+    assert _instant(again["updated_at"]) == NOW + datetime.timedelta(seconds=2)
+    assert client.get(url).json() == again
 
 
 def test_delete_empties_the_list_and_ids_are_never_reused(client: TestClient) -> None:
