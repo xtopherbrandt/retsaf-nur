@@ -1,4 +1,5 @@
-"""``runcoach episodes add|list|edit|delete`` -- enter, list, change and remove breakdown episodes.
+"""``runcoach episodes add|list|edit|delete|suggest`` -- enter, list, change and remove breakdown
+episodes, and print the spans the run notes and run gaps suggest.
 
 An episode is one breakdown: the day it happened, the day the rebuild began, the day training was
 normal again, its cause, body site and onset, and where the dates came from (``/episodes``).
@@ -12,6 +13,11 @@ normal again, its cause, body site and onset, and where the dates came from (``/
   or no option at all, is refused before any call (exit 2). It prints each changed field as
   ``old -> new``, then the stored episode.
 - ``delete <id>`` reads the episode, deletes it (``DELETE``) and prints what was removed.
+- ``suggest [--since YYYY-MM-DD]`` reads ``GET /episodes/suggestions`` and prints one block per
+  candidate span: its first and last day, then each run-note hit (date, activity, matched words,
+  excerpt) and each run gap (first day, last day, days). When no Strava row is stored
+  (``notes_read`` false) it first prints one line saying run notes come from ``runcoach import`` of
+  the Strava export; with no candidate it prints ``No suggested episodes.``
 
 The API owns validation: values go as given, and a refused input (422) or an unknown id (404)
 prints the API's ``detail`` and exits 1, as any other non-2xx does.
@@ -32,10 +38,11 @@ from runcoach_cli.api_client import (
     get_episode,
     list_episodes,
     replace_episode,
+    suggest_episodes,
 )
 from runcoach_cli.commands.profile import _detail, _fail, _send
 
-episodes_app = typer.Typer(no_args_is_help=True, help="Add, list, edit or delete breakdown episodes.")
+episodes_app = typer.Typer(no_args_is_help=True, help="Add, list, edit, delete or suggest breakdown episodes.")
 
 # The fields ``POST`` and ``PUT /episodes`` accept; a put sends exactly these.
 INPUT_FIELDS: tuple[str, ...] = (
@@ -212,7 +219,66 @@ def delete(
     typer.echo(f"Removed episode {_episode_line(read)}")
 
 
+NOTES_NOT_READ = (
+    "Run notes not read: no Strava rows are stored. Run notes come from `runcoach import` "
+    "of the Strava export."
+)
+
+
+def _object(value: Any, what: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise TypeError(f"{what} is not a JSON object")
+    return value
+
+
+def _list(value: Any, what: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise TypeError(f"{what} is not a JSON list")
+    return value
+
+
+def _candidate_lines(candidate: Any) -> list[str]:
+    """One candidate as its ``Candidate <first> to <last>`` line, then a ``note`` line per hit and
+    a ``run gap`` line per gap, or raise ``KeyError``/``TypeError``."""
+    candidate = _object(candidate, "a candidate")
+    lines = [f"Candidate {candidate['first_day']} to {candidate['last_day']}"]
+    for note in _list(candidate["notes"], "a candidate's notes"):
+        note = _object(note, "a note hit")
+        matched = ", ".join(str(word) for word in _list(note["matched"], "a note's matched words"))
+        excerpt = json.dumps(note["excerpt"], ensure_ascii=False)
+        lines.append(f"  note {note['date']} (activity {note['activity_id']}): {matched}; {excerpt}")
+    for gap in _list(candidate["run_gaps"], "a candidate's run gaps"):
+        gap = _object(gap, "a run gap")
+        lines.append(f"  run gap {gap['first_day']} to {gap['last_day']}: {gap['days']} days")
+    return lines
+
+
+def suggest(
+    since: str | None = typer.Option(
+        None, "--since", help="YYYY-MM-DD: only the candidates whose last day is on or after it."
+    ),
+) -> None:
+    """Print the suggested breakdown spans from GET /episodes/suggestions: run-note hits and run gaps."""
+    cfg = config.load_config()
+    resp = _send(cfg.api_url, lambda: suggest_episodes(cfg.api_url, since), describe=_detail)
+    try:
+        body = _object(resp.json(), "the response")
+        notes_read = body["notes_read"]
+        if not isinstance(notes_read, bool):
+            raise TypeError("notes_read is not true or false")
+        lines = [] if notes_read else [NOTES_NOT_READ]
+        candidates = _list(body["candidates"], "the candidates")
+        for candidate in candidates:
+            lines.extend(_candidate_lines(candidate))
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise _unparseable(exc) from None
+    if not candidates:
+        lines.append("No suggested episodes.")
+    typer.echo("\n".join(lines))
+
+
 episodes_app.command(name="add")(add)
 episodes_app.command(name="list")(list_)
 episodes_app.command(name="edit")(edit)
 episodes_app.command(name="delete")(delete)
+episodes_app.command(name="suggest")(suggest)

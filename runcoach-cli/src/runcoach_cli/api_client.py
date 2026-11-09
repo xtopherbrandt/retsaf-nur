@@ -285,6 +285,20 @@ def delete_episode(base_url: str, episode_id: int) -> httpx.Response:
         raise ApiUnreachableError(base_url) from exc
 
 
+def suggest_episodes(base_url: str, since: str | None) -> httpx.Response:
+    """Call GET {base_url}/episodes/suggestions, with ``since`` as the query parameter when given,
+    and return the raw response (200, or 422 on a malformed ``since``).
+
+    ``since`` is sent as given; the API validates it. Only network-layer failures are translated
+    into ApiUnreachableError.
+    """
+    params = {"since": since} if since is not None else None
+    try:
+        return client.get(f"{base_url}/episodes/suggestions", params=params)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
 # A recompute reads the session's records and every stored file's HR values, then writes the load in
 # one transaction, so it gets more than the shared client's 5 s (as the list call does).
 RECOMPUTE_TIMEOUT = 30.0

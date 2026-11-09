@@ -1,5 +1,5 @@
-"""``runcoach episodes add|list|edit|delete`` against the served app (F035 AC9, the against-the-app
-half).
+"""``runcoach episodes add|list|edit|delete|suggest`` against the served app (F035 AC8 and AC9, the
+against-the-app half).
 
 The commands run through Typer's ``CliRunner`` on the harness in ``tests/support/against_app.py``:
 ``runcoach_cli.api_client.client`` is a ``TestClient(app)``, so the ``/episodes`` routes answer on
@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from runcoach_api import db
 from runcoach_api import main as main_module
+from runcoach_api.config import AppConfig
 
 HERE = Path(__file__).parent
 
@@ -171,3 +173,88 @@ def test_add_list_edit_clear_delete_against_the_app(cli_against_app) -> None:
     empty = _run("episodes", "list")
     assert empty.exit_code == 0, empty.output
     assert empty.output.strip() == "No episodes."
+
+
+# --- suggest: reference section 6's fixtures, seeded through ``tests/support/episode_fixtures.py``
+
+episode_fixtures = _load_by_path("episode_fixtures", HERE / "support" / "episode_fixtures.py")
+
+IMPORT_LINE = (
+    "Run notes not read: no Strava rows are stored. Run notes come from `runcoach import` "
+    "of the Strava export."
+)
+
+
+@pytest.fixture
+def fixture_zone(isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The isolated store's config with the fixtures' ``athlete_timezone`` (America/Vancouver):
+    every fixture start is 17:00 local, the next UTC day, so a UTC zone would date each one late."""
+    zoned = AppConfig(
+        host="127.0.0.1",
+        port=8000,
+        data_dir=isolated_data_dir,
+        resting_hrv_profile_names=[],
+        threshold_workout_names=[],
+        athlete_timezone=episode_fixtures.ZONE_NAME,
+    )
+    monkeypatch.setattr(db.config_module, "load_config", lambda *a, **k: zoned)
+    db._load_config_cached.cache_clear()
+
+
+def _seed(seeder) -> None:
+    conn = db.get_connection()
+    try:
+        seeder(conn)
+    finally:
+        conn.close()
+
+
+def test_suggest_since_2021_01_01_against_the_app(fixture_zone, cli_against_app) -> None:
+    """AC9's ``suggest --since 2021-01-01`` on fixture A: the three candidates of AC6 with their
+    hits, matched words, excerpts and the 36-day run gap, and no import line (9 Strava rows)."""
+    _seed(episode_fixtures.fixture_a)
+
+    result = _run("episodes", "suggest", "--since", "2021-01-01")
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        "Candidate 2021-08-01 to 2021-08-01",
+        '  note 2021-08-01 (activity 101): flu; "Still getting over the flu |  | "',
+        "Candidate 2021-09-18 to 2021-11-06",
+        '  note 2021-09-18 (activity 102): calf; "Morning Run | Cut short by tight calf | "',
+        '  note 2021-09-22 (activity 103): calf; "Morning Run |  | Calf still way too tight"',
+        '  note 2021-10-01 (activity 104): calf, sore; "Calf is still tight and sore |  | "',
+        '  note 2021-11-06 (activity 106): calf; "Walk Run #2, calf tightened up |  | "',
+        "  run gap 2021-10-01 to 2021-11-06: 36 days",
+        "Candidate 2021-11-27 to 2021-12-04",
+        '  note 2021-11-27 (activity 107): calf; "Calf tightened up half way |  | "',
+        '  note 2021-12-04 (activity 108): sore; "Callaghan has a sore paw |  | "',
+    ]
+
+    later = _run("episodes", "suggest", "--since", "2021-12-05")
+    assert later.exit_code == 0, later.output
+    assert later.output.strip() == "No suggested episodes."
+
+    refused = _run("episodes", "suggest", "--since", "2021-9-1")
+    assert refused.exit_code == 1, refused.output
+    assert "API returned 422: query.since: " in refused.output
+    assert "Candidate" not in refused.output
+
+
+def test_suggest_against_the_app_with_no_strava_rows(fixture_zone, cli_against_app) -> None:
+    """AC8 on fixture C: one candidate with the 31-day run gap, and exactly one line saying run
+    notes come from ``runcoach import`` of the Strava export."""
+    _seed(episode_fixtures.fixture_c)
+    served = cli_against_app.get("/episodes/suggestions").json()
+    assert (served["strava_rows"], served["notes_read"]) == (0, False)
+
+    result = _run("episodes", "suggest")
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines == [
+        IMPORT_LINE,
+        "Candidate 2026-01-18 to 2026-02-18",
+        "  run gap 2026-01-18 to 2026-02-18: 31 days",
+    ]
+    assert sum("runcoach import" in line for line in lines) == 1

@@ -1,9 +1,11 @@
-"""Tests for ``runcoach episodes add|list|edit|delete`` (F035 AC9, against a mocked API).
+"""Tests for ``runcoach episodes add|list|edit|delete|suggest`` (F035 AC8 and AC9, against a mocked
+API).
 
 The API is an ``httpx.MockTransport`` serving bodies shaped as the served ``/episodes`` routes:
 ``POST`` answers 201 with the stored ``Episode``, ``GET /episodes`` the list, ``GET`` and ``PUT``
 ``/episodes/{id}`` the episode, ``DELETE`` 204, an unknown id 404 with ``episode {id} not found``,
-and a refused body 422 with FastAPI's ``detail`` list.
+``GET /episodes/suggestions`` an ``EpisodeSuggestions`` body, and a refused body or a malformed
+``since`` 422 with FastAPI's ``detail`` list.
 """
 
 from __future__ import annotations
@@ -357,6 +359,150 @@ def test_a_malformed_episode_body_is_reported_not_raised(serve) -> None:
     serve(lambda request: httpx.Response(201, json={"episode_id": 3}))
 
     result = runner.invoke(app, ["episodes", "add", "--first-day", "2025-10-20", "--cause", "illness"])
+
+    assert result.exit_code == 1, result.output
+    assert "could not be understood" in result.output
+
+
+# --- suggest ---------------------------------------------------------------------------------------
+
+IMPORT_LINE = (
+    "Run notes not read: no Strava rows are stored. Run notes come from `runcoach import` "
+    "of the Strava export."
+)
+
+
+def _hit(day: str, activity_id: int, matched: list[str], excerpt: str) -> dict[str, Any]:
+    return {"date": day, "activity_id": activity_id, "matched": matched, "excerpt": excerpt}
+
+
+def _gap(first_day: str, last_day: str, days: int) -> dict[str, Any]:
+    return {"first_day": first_day, "last_day": last_day, "days": days}
+
+
+def _candidate(first_day: str, last_day: str, notes=(), run_gaps=()) -> dict[str, Any]:
+    return {"first_day": first_day, "last_day": last_day, "notes": list(notes), "run_gaps": list(run_gaps)}
+
+
+def _suggestions(candidates: list[dict[str, Any]], strava_rows: int = 9) -> dict[str, Any]:
+    return {"candidates": candidates, "strava_rows": strava_rows, "notes_read": strava_rows > 0}
+
+
+def test_suggest_prints_each_candidate_with_hits_and_gaps(serve) -> None:
+    body = _suggestions(
+        [
+            _candidate("2021-08-01", "2021-08-01", [_hit("2021-08-01", 101, ["flu"], "Still getting over the flu |  | ")]),
+            _candidate(
+                "2021-09-18",
+                "2021-11-06",
+                [
+                    _hit("2021-09-18", 102, ["calf"], "Morning Run | Cut short by tight calf | "),
+                    _hit("2021-10-01", 104, ["calf", "sore"], 'Calf is "still" tight |  | '),
+                ],
+                [_gap("2021-10-01", "2021-11-06", 36), _gap("2021-11-06", "2021-11-20", 14)],
+            ),
+        ]
+    )
+    api = serve(lambda request: httpx.Response(200, json=body))
+
+    result = runner.invoke(app, ["episodes", "suggest"])
+
+    assert result.exit_code == 0, result.output
+    [request] = api.requests
+    assert (request.method, str(request.url)) == ("GET", "http://example.test/episodes/suggestions")
+    assert result.output.splitlines() == [
+        "Candidate 2021-08-01 to 2021-08-01",
+        '  note 2021-08-01 (activity 101): flu; "Still getting over the flu |  | "',
+        "Candidate 2021-09-18 to 2021-11-06",
+        '  note 2021-09-18 (activity 102): calf; "Morning Run | Cut short by tight calf | "',
+        '  note 2021-10-01 (activity 104): calf, sore; "Calf is \\"still\\" tight |  | "',
+        "  run gap 2021-10-01 to 2021-11-06: 36 days",
+        "  run gap 2021-11-06 to 2021-11-20: 14 days",
+    ]
+
+
+def test_suggest_since_is_passed_to_the_api(serve) -> None:
+    api = serve(lambda request: httpx.Response(200, json=_suggestions([])))
+
+    result = runner.invoke(app, ["episodes", "suggest", "--since", "2021-01-01"])
+
+    assert result.exit_code == 0, result.output
+    [request] = api.requests
+    assert request.method == "GET"
+    assert request.url.path == "/episodes/suggestions"
+    assert dict(request.url.params) == {"since": "2021-01-01"}
+    assert result.output.strip() == "No suggested episodes."
+
+
+def test_suggest_with_no_strava_rows_prints_one_import_line(serve) -> None:
+    body = _suggestions([_candidate("2026-01-18", "2026-02-18", run_gaps=[_gap("2026-01-18", "2026-02-18", 31)])], 0)
+    serve(lambda request: httpx.Response(200, json=body))
+
+    result = runner.invoke(app, ["episodes", "suggest"])
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines == [
+        IMPORT_LINE,
+        "Candidate 2026-01-18 to 2026-02-18",
+        "  run gap 2026-01-18 to 2026-02-18: 31 days",
+    ]
+    assert sum("runcoach import" in line for line in lines) == 1
+
+
+def test_suggest_with_no_strava_rows_and_no_candidates_prints_both_lines(serve) -> None:
+    serve(lambda request: httpx.Response(200, json=_suggestions([], 0)))
+
+    result = runner.invoke(app, ["episodes", "suggest"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [IMPORT_LINE, "No suggested episodes."]
+
+
+def test_suggest_with_notes_read_prints_no_import_line(serve) -> None:
+    body = _suggestions([_candidate("2026-01-18", "2026-02-18", run_gaps=[_gap("2026-01-18", "2026-02-18", 31)])], 3)
+    serve(lambda request: httpx.Response(200, json=body))
+
+    result = runner.invoke(app, ["episodes", "suggest"])
+
+    assert result.exit_code == 0, result.output
+    assert "runcoach import" not in result.output
+    assert result.output.splitlines()[0] == "Candidate 2026-01-18 to 2026-02-18"
+
+
+def test_suggest_with_a_malformed_since_prints_the_reason_and_exits_non_zero(serve) -> None:
+    detail = [
+        {
+            "type": "value_error",
+            "loc": ["query", "since"],
+            "msg": "Value error, '2021-9-1' is not a YYYY-MM-DD date",
+            "input": "2021-9-1",
+        }
+    ]
+    api = serve(lambda request: httpx.Response(422, json={"detail": detail}))
+
+    result = runner.invoke(app, ["episodes", "suggest", "--since", "2021-9-1"])
+
+    assert result.exit_code == 1, result.output
+    assert dict(api.requests[0].url.params) == {"since": "2021-9-1"}
+    assert "API returned 422: query.since: Value error, '2021-9-1' is not a YYYY-MM-DD date" in result.output
+    assert "Candidate" not in result.output
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"candidates": [], "strava_rows": 0}, id="no-notes-read"),
+        pytest.param({"candidates": None, "strava_rows": 0, "notes_read": True}, id="candidates-not-a-list"),
+        pytest.param(_suggestions([{"first_day": "2021-08-01"}]), id="candidate-missing-fields"),
+        pytest.param(_suggestions([_candidate("2021-08-01", "2021-08-01", notes=["x"])]), id="note-not-an-object"),
+        pytest.param([], id="body-not-an-object"),
+    ],
+)
+def test_a_malformed_suggestions_body_is_reported_not_raised(serve, body: Any) -> None:
+    serve(lambda request: httpx.Response(200, json=body))
+
+    result = runner.invoke(app, ["episodes", "suggest"])
 
     assert result.exit_code == 1, result.output
     assert "could not be understood" in result.output
