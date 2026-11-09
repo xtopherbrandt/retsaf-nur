@@ -81,7 +81,7 @@ tags:
   - name: Coach
     description: "Conversational I/O layer (explain + translate). x-readiness: planned. Owner: spec/08."
   - name: Episodes
-    description: "The athlete's breakdown episodes: each breakdown's first day, rebuild start, back-to-normal day, cause, body site and onset. x-readiness: implemented for listEpisodes, createEpisode, getEpisode, replaceEpisode, deleteEpisode and suggestEpisodes; each operation's own x-readiness is authoritative. Owner: runcoach-api F035."
+    description: "The athlete's breakdown episodes: each breakdown's first day, rebuild start, back-to-normal day, cause, body site, onset, dates_from (run notes or memory) and note. x-readiness: implemented for listEpisodes, createEpisode, getEpisode, replaceEpisode, deleteEpisode and suggestEpisodes; each operation's own x-readiness is authoritative. Owner: runcoach-api F035."
 
 security:
   - bearerAuth: []
@@ -1523,9 +1523,9 @@ paths:
         F035. A full replace with createEpisode's body and refusals: every
         entered field is replaced, an absent or null optional field is stored
         null and the note "", created_at is kept and updated_at set to now.
-        200 with the stored episode. 404 for an unknown episode_id, with
-        nothing changed; 422, with nothing changed, for a refused body, an unknown
-        episode_id included. Two edits at once: the last write wins.
+        200 with the stored episode. The body is checked before the id: 422 for
+        a refused body, on a known or an unknown episode_id alike, and 404 for a
+        valid body on an unknown one; nothing is changed. Two edits at once: the last write wins.
       x-readiness: implemented
       x-owner-spec: "runcoach-api F035"
       parameters:
