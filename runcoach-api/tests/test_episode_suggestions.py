@@ -394,3 +394,112 @@ def test_one_stored_strava_row_of_any_type_means_notes_were_read():
     assert result.strava_rows == 1
     assert result.notes_read is True
     assert result.candidates == ()
+
+
+# The pattern's alternatives that no other test reaches: each, in a note on its own, hits and
+# matches only itself. Where the pattern leaves the stem open, a longer word is used, so a trailing
+# boundary added to the stem goes red too.
+@pytest.mark.parametrize(
+    ("text", "stem"),
+    [
+        ("covid", "covid"),
+        ("feverish", "fever"),
+        ("sciatica", "sciatic"),
+        ("plantar", "plantar"),
+        ("nerve", "nerve"),
+        ("rehabbing", "rehab"),
+        ("shins", "shin"),
+        ("strained", "strain"),
+        ("ankle", "ankle"),
+        ("sickness", "sick"),
+    ],
+)
+def test_each_remaining_alternative_of_the_word_pattern_hits_on_its_own(text, stem):
+    row = strava(801, "2021-05-01", "Run", f"Easy jog, {text} today")
+    (candidate,) = es.suggest([row], [], [], ZONE, None).candidates
+    assert candidate.notes[0].matched == (stem,)
+
+
+# --- Hiding: the shapes beside the single-day edges ------------------------------------------------
+
+
+def test_a_candidate_that_starts_before_the_covered_span_and_ends_inside_it_is_hidden():
+    episodes = [episode("2022-06-01")]  # covered 2022-05-18 to 2022-06-15
+    # A run gap 05-01 to 05-20 starts before the covered span and ends inside it.
+    runs = [run("p1", "2022-05-01"), run("p2", "2022-05-20")]
+    assert spans(es.suggest([], runs, [], ZONE, None)) == [(D("2022-05-01"), D("2022-05-20"))]
+    assert spans(es.suggest([], runs, episodes, ZONE, None)) == []
+    # Hits on 05-04 and 05-18 group (14 days apart) into a span that ends on the lower edge.
+    hits = [strava(811, "2022-05-04", "Run", "calf tight"), strava(812, "2022-05-18", "Run", "calf again")]
+    assert spans(es.suggest(hits, [], [], ZONE, None)) == [(D("2022-05-04"), D("2022-05-18"))]
+    assert spans(es.suggest(hits, [], episodes, ZONE, None)) == []
+
+
+def test_every_stored_episode_hides_its_own_candidates_in_either_order():
+    hits = [strava(821, "2022-01-10", "Run", "calf tight"), strava(822, "2022-09-10", "Run", "knee sore")]
+    january, september = episode("2022-01-05"), episode("2022-09-01")
+    assert len(es.suggest(hits, [], [], ZONE, None).candidates) == 2
+    assert es.suggest(hits, [], [january, september], ZONE, None).candidates == ()
+    assert es.suggest(hits, [], [september, january], ZONE, None).candidates == ()
+    assert spans(es.suggest(hits, [], [january], ZONE, None)) == [(D("2022-09-10"), D("2022-09-10"))]
+    assert spans(es.suggest(hits, [], [september], ZONE, None)) == [(D("2022-01-10"), D("2022-01-10"))]
+
+
+# --- The ends of the calendar ----------------------------------------------------------------------
+#
+# Python's dates run from 0001-01-01 to 9999-12-31. The covered span and the grouping reach 14 days
+# past a date; there they stop at the calendar's end instead of raising. A start time whose local
+# date in the athlete's zone falls outside the calendar is not dated, like a null one, and still
+# counts in ``strava_rows``.
+
+
+def test_an_episode_in_year_one_covers_from_the_first_day_of_the_calendar():
+    episodes = [episode("0001-01-01")]  # covered 0001-01-01 to 0001-01-15
+    hidden = es.suggest([strava(831, "0001-01-10", "Run", "calf tight")], [], episodes, ZONE, None)
+    assert spans(hidden) == []
+    served = es.suggest([strava(832, "0001-01-16", "Run", "calf tight")], [], episodes, ZONE, None)
+    assert spans(served) == [(D("0001-01-16"), D("0001-01-16"))]
+    # It hides nothing near fixture A, two thousand years later.
+    with_episode = es.suggest(fixture_a_strava(), fixture_a_runs(), episodes, ZONE, None)
+    assert with_episode == es.suggest(fixture_a_strava(), fixture_a_runs(), [], ZONE, None)
+    assert len(with_episode.candidates) == 3
+
+
+def test_an_episode_near_the_last_day_of_the_calendar_covers_to_it():
+    episodes = [episode("9999-12-01", back_to_normal="9999-12-25")]  # covered 9999-11-17 to 9999-12-31
+    late = strava(841, "9999-12-31", "Run", "calf tight", start_time="9999-12-31T18:00:00+00:00")
+    assert spans(es.suggest([late], [], [], ZONE, None)) == [(D("9999-12-31"), D("9999-12-31"))]
+    assert spans(es.suggest([late], [], episodes, ZONE, None)) == []
+
+
+def test_spans_near_the_last_day_of_the_calendar_group():
+    hits = [strava(851, "9999-12-20", "Run", "calf tight"), strava(852, "9999-12-30", "Run", "calf again")]
+    assert spans(es.suggest(hits, [], [], ZONE, None)) == [(D("9999-12-20"), D("9999-12-30"))]
+    runs = [run("e1", "9999-12-01"), run("e2", "9999-12-30")]
+    result = es.suggest(hits, runs, [], ZONE, None)
+    assert spans(result) == [(D("9999-12-01"), D("9999-12-30"))]
+    assert [(g.first_day, g.last_day, g.days) for g in result.candidates[0].run_gaps] == [
+        (D("9999-12-01"), D("9999-12-30"), 29),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("start_time", "zone"),
+    [
+        pytest.param("0001-01-01T03:00:00+00:00", ZONE, id="year-one-west-of-utc"),
+        pytest.param("9999-12-31T23:00:00+00:00", ZoneInfo("Asia/Tokyo"), id="year-9999-east-of-utc"),
+    ],
+)
+def test_a_start_time_whose_local_date_is_off_the_calendar_is_not_dated(start_time, zone):
+    off = strava(861, "2021-05-01", "Run", "calf tight", start_time=start_time)
+    result = es.suggest([off], [], [], zone, None)
+    assert result.candidates == ()
+    assert result.strava_rows == 1
+    # A run at that instant makes no run day: the two dated runs around it still make one gap.
+    dated = [run("o1", "2021-05-01"), run("o2", "2021-06-01")]
+    with_off = es.suggest([], [*dated, run("o3", "2021-05-01", start_time=start_time)], [], zone, None)
+    assert with_off == es.suggest([], dated, [], zone, None)
+    assert [len(c.run_gaps) for c in with_off.candidates] == [1]
+    # The same instant in UTC is on the calendar and is dated.
+    (candidate,) = es.suggest([off], [], [], UTC, None).candidates
+    assert candidate.first_day == D(start_time[:10])

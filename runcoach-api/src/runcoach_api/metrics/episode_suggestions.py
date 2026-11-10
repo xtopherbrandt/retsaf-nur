@@ -31,6 +31,13 @@ later of the two. Each group is one candidate.
 
 **Hidden.** A candidate is hidden when its span meets, inclusively, an episode's covered span:
 ``first_day - HIDE_DAYS`` to ``(back_to_normal, else rebuild_start, else first_day) + HIDE_DAYS``.
+An open episode (no back_to_normal) covers only to its rebuild_start, else its first_day, plus
+``HIDE_DAYS``, not to today.
+
+**The ends of the calendar.** The covered span and the grouping's ``+ LINK_DAYS`` stop at
+``date.min`` and ``date.max`` instead of raising. A ``start_time`` whose local date in the zone is
+off the calendar (year 0001 west of UTC, year 9999 east of it) is not dated, as a null one is not:
+it makes no hit and no run day, and still counts in ``strava_rows``.
 
 **``since``.** When given, only candidates whose ``last_day`` is on or after it are served.
 """
@@ -109,6 +116,22 @@ def _as_date(value: Any) -> date | None:
     return date.fromisoformat(value)
 
 
+def _shift(day: date, days: int) -> date:
+    """``day`` moved by ``days``, held at ``date.min`` or ``date.max`` where the calendar ends."""
+    try:
+        return day + timedelta(days=days)
+    except OverflowError:
+        return date.max if days > 0 else date.min
+
+
+def _local_date(key: str, start_time: str, zone: ZoneInfo) -> date | None:
+    """The local date of ``start_time`` in ``zone``, or None when that date is off the calendar."""
+    try:
+        return local_day(key, start_time, zone)[0]
+    except OverflowError:
+        return None
+
+
 def _note_hits(strava_rows: list[Mapping[str, Any]], zone: ZoneInfo) -> list[NoteHit]:
     hits = []
     for row in strava_rows:
@@ -124,7 +147,9 @@ def _note_hits(strava_rows: list[Mapping[str, Any]], zone: ZoneInfo) -> list[Not
                 matched.append(word)
         if not matched:
             continue
-        day, _ = local_day(str(row["activity_id"]), row["start_time"], zone)
+        day = _local_date(str(row["activity_id"]), row["start_time"], zone)
+        if day is None:
+            continue
         hits.append(NoteHit(day, row["activity_id"], tuple(matched), text[:EXCERPT_CHARS]))
     hits.sort(key=lambda h: (h.date, h.activity_id))
     return hits
@@ -137,9 +162,10 @@ def _is_run_day(row: Mapping[str, Any]) -> bool:
 def _run_gaps(run_rows: Iterable[Mapping[str, Any]], zone: ZoneInfo) -> list[RunGap]:
     days = sorted(
         {
-            local_day(str(row["session_id"]), row["start_time"], zone)[0]
+            day
             for row in run_rows
             if _is_run_day(row)
+            and (day := _local_date(str(row["session_id"]), row["start_time"], zone)) is not None
         }
     )
     gaps = []
@@ -157,7 +183,7 @@ def _group(hits: list[NoteHit], gaps: list[RunGap]) -> list[Candidate]:
 
     groups: list[tuple[date, date, list[NoteHit], list[RunGap]]] = []
     for first, kind, last, item in spans:
-        if groups and first <= groups[-1][1] + timedelta(days=LINK_DAYS):
+        if groups and first <= _shift(groups[-1][1], LINK_DAYS):
             g_first, g_last, notes, run_gaps = groups[-1]
             groups[-1] = (g_first, max(g_last, last), notes, run_gaps)
         else:
@@ -183,7 +209,7 @@ def _covered_spans(episodes: Iterable[Mapping[str, Any]]) -> list[tuple[date, da
     for episode in episodes:
         first = _as_date(episode["first_day"])
         end = _as_date(episode["back_to_normal"]) or _as_date(episode["rebuild_start"]) or first
-        spans.append((first - timedelta(days=HIDE_DAYS), end + timedelta(days=HIDE_DAYS)))
+        spans.append((_shift(first, -HIDE_DAYS), _shift(end, HIDE_DAYS)))
     return spans
 
 

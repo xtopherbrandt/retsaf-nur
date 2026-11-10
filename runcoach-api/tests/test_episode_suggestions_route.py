@@ -25,6 +25,8 @@ the route reads after the store has them, driven through the route.
 | a running session saved as ``strava_not_running``, ``sport_not_running`` or ``declared_capture`` | no run day | ``test_strava_not_running_and_sport_not_running_sessions_make_no_run_day``, fixture A |
 | a session whose sport is not ``running`` | not read | ``test_strava_not_running_and_sport_not_running_sessions_make_no_run_day`` |
 | a running session with no saved load row | a run day; read with null load columns | ``test_a_running_session_with_no_saved_load_is_a_run_day``, ``test_the_reader_returns_a_running_session_with_no_saved_load_with_null_load_columns`` |
+| an episode with ``first_day`` 0001-01-01 or 0001-01-14 | 201, then suggestions 200 | ``test_an_episode_in_year_one_leaves_suggestions_readable`` |
+| a Strava ``start_time`` in year 0001; Strava rows and runs in late 9999 | 200: the first counted and not dated, the rest grouped | ``test_start_times_at_the_ends_of_the_calendar_leave_suggestions_readable`` |
 """
 
 from __future__ import annotations
@@ -319,6 +321,56 @@ def test_a_null_start_time_strava_row_is_counted_and_not_read(use_store) -> None
     use_store()
     _seed(lambda conn: fixtures.add_strava(conn, 301, None, "Run", "calf pain"))
     assert _suggest() == {"candidates": [], "strava_rows": 1, "notes_read": True}
+
+
+@pytest.mark.parametrize("first_day", ["0001-01-01", "0001-01-14"])
+def test_an_episode_in_year_one_leaves_suggestions_readable(use_store, first_day: str) -> None:
+    """An episode dated in the calendar's first 14 days is accepted, and its covered span starts at
+    0001-01-01 instead of making every later suggestions read a 500."""
+    use_store()
+    _seed(fixtures.fixture_a)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        created = client.post("/episodes", json={"first_day": first_day, "cause": "illness"})
+        assert created.status_code == 201, created.text
+        response = client.get(PATH)
+    assert response.status_code == 200, response.text
+    assert response.json()["candidates"] == [A_AUGUST, A_SEPTEMBER, A_NOVEMBER]
+
+
+def test_start_times_at_the_ends_of_the_calendar_leave_suggestions_readable(use_store) -> None:
+    """A Strava row in year 0001 (before the calendar in the athlete's zone) is counted and not
+    dated; rows and runs in late 9999 are dated and grouped, the grouping stopping at 9999-12-31."""
+    use_store()
+
+    def seed(conn: sqlite3.Connection) -> None:
+        fixtures.add_strava(conn, 401, "2021-05-01", "Run", "calf pain")
+        fixtures.add_strava(conn, 402, "9999-12-20", "Run", "calf tight")
+        fixtures.add_strava(conn, 403, "9999-12-30", "Run", "calf again")
+        with conn:
+            conn.execute(
+                "UPDATE strava_activities SET start_time = ? WHERE activity_id = 401", ("0001-01-01T03:00:00+00:00",)
+            )
+        fixtures.add_sessions(conn, ["9999-12-01", "9999-12-30"])
+
+    _seed(seed)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get(PATH)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "candidates": [
+            _candidate(
+                "9999-12-01",
+                "9999-12-30",
+                [
+                    _hit("9999-12-20", 402, ["calf"], "calf tight |  | "),
+                    _hit("9999-12-30", 403, ["calf"], "calf again |  | "),
+                ],
+                [_gap("9999-12-01", "9999-12-30", 29)],
+            )
+        ],
+        "strava_rows": 3,
+        "notes_read": True,
+    }
 
 
 def _store_state(data_dir: Path) -> tuple:
