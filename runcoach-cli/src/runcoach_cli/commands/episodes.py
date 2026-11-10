@@ -21,6 +21,9 @@ normal again, its cause, body site and onset, and where the dates came from (``/
 
 The API owns validation: values go as given, and a refused input (422) or an unknown id (404)
 prints the API's ``detail`` and exits 1, as any other non-2xx does.
+
+Output goes through ``sessions._write_utf8``, as UTF-8 bytes whatever the stream's encoding, so a
+non-ASCII note or excerpt prints on a redirected Windows stdout instead of raising.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from runcoach_cli.api_client import (
     suggest_episodes,
 )
 from runcoach_cli.commands.profile import _detail, _fail, _send
+from runcoach_cli.commands.sessions import _write_utf8
 
 episodes_app = typer.Typer(no_args_is_help=True, help="Add, list, edit, delete or suggest breakdown episodes.")
 
@@ -123,7 +127,7 @@ def add(
     body = {field: value for field, value in given.items() if value is not None}
     cfg = config.load_config()
     resp = _send(cfg.api_url, lambda: create_episode(cfg.api_url, body), expected=(201,), describe=_detail)
-    typer.echo(f"Added episode {_episode_line(_episode_body(resp))}")
+    _write_utf8(f"Added episode {_episode_line(_episode_body(resp))}")
 
 
 def list_() -> None:
@@ -138,7 +142,7 @@ def list_() -> None:
         lines = [_episode_line(episode) for episode in episodes]
     except (json.JSONDecodeError, KeyError, TypeError) as exc:
         raise _unparseable(exc) from None
-    typer.echo("\n".join(lines) if lines else "No episodes.")
+    _write_utf8("\n".join(lines) if lines else "No episodes.")
 
 
 def edit(
@@ -203,8 +207,8 @@ def edit(
         for field in INPUT_FIELDS
         if read[field] != stored[field]
     ]
-    typer.echo(f"Updated episode {episode_id}: {'; '.join(changed) if changed else 'no field changed'}")
-    typer.echo(_episode_line(stored))
+    _write_utf8(f"Updated episode {episode_id}: {'; '.join(changed) if changed else 'no field changed'}")
+    _write_utf8(_episode_line(stored))
 
 
 def delete(
@@ -216,7 +220,7 @@ def delete(
         _send(cfg.api_url, lambda: get_episode(cfg.api_url, episode_id), describe=_detail)
     )
     _send(cfg.api_url, lambda: delete_episode(cfg.api_url, episode_id), expected=(204,), describe=_detail)
-    typer.echo(f"Removed episode {_episode_line(read)}")
+    _write_utf8(f"Removed episode {_episode_line(read)}")
 
 
 NOTES_NOT_READ = (
@@ -274,7 +278,7 @@ def suggest(
         raise _unparseable(exc) from None
     if not candidates:
         lines.append("No suggested episodes.")
-    typer.echo("\n".join(lines))
+    _write_utf8("\n".join(lines))
 
 
 episodes_app.command(name="add")(add)

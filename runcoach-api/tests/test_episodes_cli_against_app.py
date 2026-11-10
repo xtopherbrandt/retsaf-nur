@@ -146,7 +146,7 @@ def test_add_list_edit_clear_delete_against_the_app(cli_against_app) -> None:
 
     before_both = _served(client, episode_id)
     both = _run("episodes", "edit", str(episode_id), "--site", "knee", "--clear-site")
-    assert both.exit_code != 0, both.output
+    assert both.exit_code == 2, both.output
     assert _served(client, episode_id) == before_both
     assert before_both["body_site"] == "calf_achilles"
 

@@ -258,7 +258,7 @@ def test_a_value_with_its_own_clear_flag_is_refused_before_any_call(
 
     result = runner.invoke(app, ["episodes", "edit", "3", value_flag, value, clear_flag])
 
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == 2, result.output
     assert api.requests == []
     assert "Updated" not in result.output
 
@@ -329,7 +329,7 @@ def test_a_refused_input_prints_the_api_reason_and_exits_non_zero(serve) -> None
         {
             "type": "value_error",
             "loc": ["body", "first_day"],
-            "msg": "Value error, first_day 2026-11-09 is after today (2026-11-08) in the athlete's timezone",
+            "msg": "Value error, first_day 2026-11-09 is after today 2026-11-08 in UTC",
             "input": "2026-11-09",
         }
     ]
@@ -506,3 +506,44 @@ def test_a_malformed_suggestions_body_is_reported_not_raised(serve, body: Any) -
 
     assert result.exit_code == 1, result.output
     assert "could not be understood" in result.output
+
+
+# --- a stdout that is not UTF-8 ----------------------------------------------------------------------
+
+# A redirected or piped stdout on Windows is cp1252, which cannot hold an arrow or an emoji. The
+# command prints through ``sessions._write_utf8``, so the bytes written are UTF-8 whatever the stream.
+NON_ASCII_NOTE = "calf again → physio \U0001f62c"
+cp1252_runner = CliRunner(charset="cp1252")
+
+
+def _non_ascii_api(request: httpx.Request) -> httpx.Response:
+    episode = _episode(note=NON_ASCII_NOTE)
+    if request.url.path == "/episodes/suggestions":
+        hit = _hit("2021-09-18", 102, ["calf"], f"Morning Run | {NON_ASCII_NOTE} | ")
+        return httpx.Response(200, json=_suggestions([_candidate("2021-09-18", "2021-09-18", [hit])]))
+    if request.url.path == "/episodes":
+        if request.method == "POST":
+            return httpx.Response(201, json=episode)
+        return httpx.Response(200, json={"episodes": [episode]})
+    if request.method == "DELETE":
+        return httpx.Response(204)
+    return httpx.Response(200, json=episode)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["add", "--first-day", "2021-09-18", "--cause", "load_injury", "--note", NON_ASCII_NOTE], id="add"),
+        pytest.param(["list"], id="list"),
+        pytest.param(["edit", "3", "--note", NON_ASCII_NOTE], id="edit"),
+        pytest.param(["delete", "3"], id="delete"),
+        pytest.param(["suggest"], id="suggest"),
+    ],
+)
+def test_a_non_ascii_note_prints_as_utf8_on_a_cp1252_stdout(serve, args: list[str]) -> None:
+    serve(_non_ascii_api)
+
+    result = cp1252_runner.invoke(app, ["episodes", *args])
+
+    assert result.exit_code == 0, repr(result.exception)
+    assert NON_ASCII_NOTE.encode("utf-8") in result.stdout_bytes
