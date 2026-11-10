@@ -191,10 +191,12 @@ def test_fixture_a_episode_hides_the_september_candidate():
     as_dates = episode(D("2021-09-18"), rebuild_start=D("2021-11-06"))
     assert spans(es.suggest(fixture_a_strava(), fixture_a_runs(), [as_dates], ZONE, None)) == spans(result)
 
-    # back_to_normal, when present, ends the covered span instead of rebuild_start (11-13 + 14 = 11-27).
+    # back_to_normal, when present, ends the covered span instead of rebuild_start (11-13 + 14 = 11-27):
+    # the 11-27 hit is dropped, and the 12-04 hit, past the covered span, is served alone.
     longer = episode("2021-09-18", rebuild_start="2021-11-06", back_to_normal="2021-11-13")
     assert spans(es.suggest(fixture_a_strava(), fixture_a_runs(), [longer], ZONE, None)) == [
         (D("2021-08-01"), D("2021-08-01")),
+        (D("2021-12-04"), D("2021-12-04")),
     ]
 
 
@@ -429,10 +431,37 @@ def test_a_candidate_that_starts_before_the_covered_span_and_ends_inside_it_is_h
     runs = [run("p1", "2022-05-01"), run("p2", "2022-05-20")]
     assert spans(es.suggest([], runs, [], ZONE, None)) == [(D("2022-05-01"), D("2022-05-20"))]
     assert spans(es.suggest([], runs, episodes, ZONE, None)) == []
-    # Hits on 05-04 and 05-18 group (14 days apart) into a span that ends on the lower edge.
+    # Hits on 05-04 and 05-18 group (14 days apart) into a span that ends on the lower edge. The
+    # hide is per element, before grouping: the 05-18 hit on the edge is dropped, and the 05-04 hit,
+    # outside the covered span, is served alone.
     hits = [strava(811, "2022-05-04", "Run", "calf tight"), strava(812, "2022-05-18", "Run", "calf again")]
     assert spans(es.suggest(hits, [], [], ZONE, None)) == [(D("2022-05-04"), D("2022-05-18"))]
-    assert spans(es.suggest(hits, [], episodes, ZONE, None)) == []
+    assert spans(es.suggest(hits, [], episodes, ZONE, None)) == [(D("2022-05-04"), D("2022-05-04"))]
+
+
+def test_a_covered_note_or_gap_does_not_carry_a_later_breakdown_into_hiding():
+    """Covered notes and run gaps are dropped before grouping, so what lies past the covered span
+    groups on its own and is served: an element inside the span cannot chain a later one in."""
+    episodes = [episode("2025-06-13", back_to_normal="2025-06-29")]  # covered 2025-05-30 to 2025-07-13
+    hits = [
+        strava(871, "2025-07-10", "Run", "back sore"),
+        strava(872, "2025-07-21", "Run", "Dog pulled, calf tight"),
+        strava(873, "2025-08-01", "Run", "knee sore"),
+    ]
+    # With no episode the three hits chain (11 days, then 11) into one candidate.
+    assert spans(es.suggest(hits, [], [], ZONE, None)) == [(D("2025-07-10"), D("2025-08-01"))]
+    # The 07-10 hit lies inside the covered span and is dropped; 07-21 and 08-01 are served.
+    result = es.suggest(hits, [], episodes, ZONE, None)
+    assert spans(result) == [(D("2025-07-21"), D("2025-08-01"))]
+    assert [h.activity_id for h in result.candidates[0].notes] == [872, 873]
+    # A run gap that touches the covered span (07-01 to 07-20) is dropped whole, and a hit 10 days
+    # after its end is served alone.
+    runs = [run("q1", "2025-07-01"), run("q2", "2025-07-20")]
+    later = [strava(874, "2025-07-30", "Run", "calf tight")]
+    assert spans(es.suggest(later, runs, [], ZONE, None)) == [(D("2025-07-01"), D("2025-07-30"))]
+    after_gap = es.suggest(later, runs, episodes, ZONE, None)
+    assert spans(after_gap) == [(D("2025-07-30"), D("2025-07-30"))]
+    assert after_gap.candidates[0].run_gaps == ()
 
 
 def test_every_stored_episode_hides_its_own_candidates_in_either_order():

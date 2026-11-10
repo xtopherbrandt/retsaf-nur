@@ -223,12 +223,13 @@ def suggest(
     """The candidate breakdown spans for the athlete to review, by ``first_day``."""
     strava_rows = list(strava_rows)
     covered = _covered_spans(episodes)
-    candidates = [
-        c
-        for c in _group(_note_hits(strava_rows, zone), _run_gaps(run_rows, zone))
-        if not any(c.first_day <= end and c.last_day >= start for start, end in covered)
-        and (since is None or c.last_day >= since)
-    ]
+
+    def touches(first: date, last: date) -> bool:
+        return any(first <= end and last >= start for start, end in covered)
+
+    hits = [h for h in _note_hits(strava_rows, zone) if not touches(h.date, h.date)]
+    gaps = [g for g in _run_gaps(run_rows, zone) if not touches(g.first_day, g.last_day)]
+    candidates = [c for c in _group(hits, gaps) if since is None or c.last_day >= since]
     return Suggestions(
         candidates=tuple(candidates), strava_rows=len(strava_rows), notes_read=len(strava_rows) > 0
     )
