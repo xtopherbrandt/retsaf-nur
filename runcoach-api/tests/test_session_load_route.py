@@ -292,10 +292,17 @@ def test_the_409_read_writes_nothing(text: str) -> None:
     assert after == before
 
 
-@pytest.mark.parametrize("text", list(UNREADABLE_BODIES.values()), ids=list(UNREADABLE_BODIES))
+DEEPLY_NESTED_BODY = "[" * 100_000
+
+# Every shape the GET answers 409 for, the deeply nested one included: the recompute repairs each.
+REPAIRABLE_BODIES = {**UNREADABLE_BODIES, "deeply_nested": DEEPLY_NESTED_BODY}
+
+
+@pytest.mark.parametrize("text", list(REPAIRABLE_BODIES.values()), ids=list(REPAIRABLE_BODIES))
 def test_recompute_then_get_serves_the_new_body(text: str) -> None:
-    """The repair the 409 names works on every unreadable shape: after
-    ``POST /sessions/{id}/load/recompute`` the read is a 200 serving the body the recompute saved."""
+    """The repair the 409 names works on every unreadable shape, a body nested past the JSON
+    decoder's recursion limit included: after ``POST /sessions/{id}/load/recompute`` the read is a
+    200 serving the body the recompute saved."""
     with TestClient(app, raise_server_exceptions=False) as client:
         session_id = _upload(client, RUN_FIXTURE)
         original = _saved_body(session_id)
@@ -311,9 +318,6 @@ def test_recompute_then_get_serves_the_new_body(text: str) -> None:
     assert load.json() == saved
     assert {k: v for k, v in recomputed.json().items() if k != "changed"} == saved
     assert saved["session_load"] == original["session_load"]
-
-
-DEEPLY_NESTED_BODY = "[" * 100_000
 
 
 def test_a_deeply_nested_saved_body_is_the_409_and_the_read_writes_nothing() -> None:

@@ -3290,12 +3290,12 @@ def reconcile_strava_load(conn_factory: Callable[[], sqlite3.Connection], zone: 
 
 def _old_session_load_body(conn: sqlite3.Connection, session_id: str) -> dict | None:
     """``read_session_load_body`` for ``recompute_session_load``: a saved body that is not a JSON
-    object (an outside write, a damaged store) reads as ``None``, an unknown old load, so the
-    recompute replaces it with a valid body instead of failing on it (and with it a Strava import's
-    reconcile). Appended at the end so the lines cited above stay in place."""
+    object (an outside write, a damaged store; text nested past the decoder's recursion limit too)
+    reads as ``None``, an unknown old load, so the recompute replaces it with a valid body instead
+    of failing on it (and with it a Strava import's reconcile). Appended at the end, lines kept."""
     try:
         body = read_session_load_body(conn, session_id)
-    except ValueError:  # json.JSONDecodeError is a ValueError
+    except (ValueError, RecursionError):  # JSONDecodeError is a ValueError; deep nesting recurses
         return None
     return body if isinstance(body, dict) else None
 
