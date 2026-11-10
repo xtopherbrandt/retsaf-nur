@@ -2752,8 +2752,10 @@ class EpisodeSuggestions(BaseModel):
     """`GET /episodes/suggestions` 200 (F035 reference section 4); computed on read, nothing stored."""
 
     candidates: list[EpisodeCandidate] = Field(
-        description="By `first_day`; hidden when within 14 days of an episode's span, and only those "
-        "whose `last_day` is on or after `since` when it is given."
+        description="By `first_day`; hidden when it meets an episode's covered span, from 14 days before "
+        "its `first_day` to 14 days after its `back_to_normal` (while `back_to_normal` is null, its "
+        "`rebuild_start`, else its `first_day`); and only those whose `last_day` is on or after "
+        "`since` when it is given."
     )
     strava_rows: int = Field(description="Every stored Strava row, of any type.")
     notes_read: bool = Field(description="True when `strava_rows` is above 0.")

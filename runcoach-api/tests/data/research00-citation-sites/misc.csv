@@ -10,18 +10,18 @@ repo,contracts/openapi.yaml,436,§1.9,GOAL-02
 repo,contracts/openapi.yaml,499,§1.9,GOAL-03
 repo,contracts/openapi.yaml,499,§1.9,GOAL-04
 repo,contracts/openapi.yaml,987,,PRIN-27
-repo,contracts/openapi.yaml,2481,,PRIN-27
-repo,contracts/openapi.yaml,2584,,PRIN-27
-repo,contracts/openapi.yaml,2583,§1.6,PRIN-12
-repo,contracts/openapi.yaml,2779,§1.6,PRIN-23
-repo,contracts/openapi.yaml,2923,§5.4 (v),HRV-31
-repo,contracts/openapi.yaml,2962,§5.4 (iii),HRV-57
-repo,contracts/openapi.yaml,2982,§5.4 (iii),HRV-22
-repo,contracts/openapi.yaml,3003,§1.7,PRIN-14
+repo,contracts/openapi.yaml,2485,,PRIN-27
+repo,contracts/openapi.yaml,2588,,PRIN-27
+repo,contracts/openapi.yaml,2587,§1.6,PRIN-12
+repo,contracts/openapi.yaml,2783,§1.6,PRIN-23
+repo,contracts/openapi.yaml,2927,§5.4 (v),HRV-31
+repo,contracts/openapi.yaml,2966,§5.4 (iii),HRV-57
+repo,contracts/openapi.yaml,2986,§5.4 (iii),HRV-22
+repo,contracts/openapi.yaml,3007,§1.7,PRIN-14
 repo,contracts/openapi.yaml,987,,PRIN-24
-repo,contracts/openapi.yaml,2481,,PRIN-24
-repo,contracts/openapi.yaml,2584,,PRIN-24
-repo,contracts/openapi.yaml,2749,,PRIN-24
+repo,contracts/openapi.yaml,2485,,PRIN-24
+repo,contracts/openapi.yaml,2588,,PRIN-24
+repo,contracts/openapi.yaml,2753,,PRIN-24
 repo,runcoach-api/tests/data/research00_census.csv,52,§3.7,literal
 repo,runcoach-api/tests/data/research00_census.csv,60,§1.7,literal
 repo,runcoach-api/tests/data/research00_census.csv,101,PRIN-16,literal

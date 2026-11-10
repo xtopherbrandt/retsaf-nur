@@ -42,8 +42,8 @@ F035: you can now record each time training broke down, so a later model can tel
 
 - **A damaged saved load now says how to repair it.** When a run's saved training load cannot be
   read, `GET /sessions/{id}/load` answers 409 saying so and naming the repair,
-  `POST /sessions/{id}/load/recompute`, instead of a bare 500 (or, for an empty saved body, a 404
-  saying there was no saved load). Reading it changes nothing. To
+  `POST /sessions/{id}/load/recompute`, instead of a bare 500 (or, for a saved body of JSON `null`,
+  a 404 saying there was no saved load). Reading it changes nothing. To
   repair it, run `runcoach loads recompute`, which recomputes and replaces the saved load of every
   running session through that route, or call the route for the one run.
 
