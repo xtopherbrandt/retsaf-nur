@@ -1105,7 +1105,7 @@ def get_session_load(session_id: str) -> SessionLoad:
     try:
         try:
             body = db.read_session_load_body(conn, session_id)
-        except ValueError as exc:  # json.JSONDecodeError is a ValueError
+        except (ValueError, RecursionError) as exc:  # JSONDecodeError is a ValueError; deep nesting recurses
             raise unreadable from exc
         damaged = body is None and db.session_load_row_exists(conn, session_id)
         stored = body is not None or db.session_exists(conn, session_id)

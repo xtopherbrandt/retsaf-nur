@@ -273,11 +273,14 @@ def test_a_session_with_no_load_row_is_still_the_named_404() -> None:
     assert unknown.json() == {"detail": "session nope not found"}
 
 
-def test_the_409_read_writes_nothing() -> None:
-    """The 409 read leaves the damaged row byte for byte as it was, and the schema and every row count unchanged."""
+@pytest.mark.parametrize("text", list(UNREADABLE_BODIES.values()), ids=list(UNREADABLE_BODIES))
+def test_the_409_read_writes_nothing(text: str) -> None:
+    """The 409 read leaves the damaged row byte for byte as it was, and the schema and every row
+    count unchanged, on every unreadable shape: ``json_null`` is the one that reaches
+    ``db.session_load_row_exists``."""
     with TestClient(app, raise_server_exceptions=False) as client:
         session_id = _upload(client, RUN_FIXTURE)
-        _overwrite_body(session_id, UNREADABLE_BODIES["not_json"])
+        _overwrite_body(session_id, text)
         row_before = _row_bytes(session_id)
         before = _schema_and_counts()
         load = client.get(f"/sessions/{session_id}/load")
@@ -289,13 +292,14 @@ def test_the_409_read_writes_nothing() -> None:
     assert after == before
 
 
-def test_recompute_then_get_serves_the_new_body() -> None:
-    """The repair the 409 names works: after ``POST /sessions/{id}/load/recompute`` the read is a
-    200 serving the body the recompute saved."""
+@pytest.mark.parametrize("text", list(UNREADABLE_BODIES.values()), ids=list(UNREADABLE_BODIES))
+def test_recompute_then_get_serves_the_new_body(text: str) -> None:
+    """The repair the 409 names works on every unreadable shape: after
+    ``POST /sessions/{id}/load/recompute`` the read is a 200 serving the body the recompute saved."""
     with TestClient(app, raise_server_exceptions=False) as client:
         session_id = _upload(client, RUN_FIXTURE)
         original = _saved_body(session_id)
-        _overwrite_body(session_id, UNREADABLE_BODIES["not_json"])
+        _overwrite_body(session_id, text)
         assert client.get(f"/sessions/{session_id}/load").status_code == 409
         recomputed = client.post(f"/sessions/{session_id}/load/recompute")
         load = client.get(f"/sessions/{session_id}/load")
@@ -307,6 +311,26 @@ def test_recompute_then_get_serves_the_new_body() -> None:
     assert load.json() == saved
     assert {k: v for k, v in recomputed.json().items() if k != "changed"} == saved
     assert saved["session_load"] == original["session_load"]
+
+
+DEEPLY_NESTED_BODY = "[" * 100_000
+
+
+def test_a_deeply_nested_saved_body_is_the_409_and_the_read_writes_nothing() -> None:
+    """Text nested past the JSON decoder's recursion limit raises ``RecursionError``, not
+    ``ValueError``; it is a body that cannot be read, so the 409, not a 500."""
+    with TestClient(app, raise_server_exceptions=False) as client:
+        session_id = _upload(client, RUN_FIXTURE)
+        _overwrite_body(session_id, DEEPLY_NESTED_BODY)
+        row_before = _row_bytes(session_id)
+        before = _schema_and_counts()
+        load = client.get(f"/sessions/{session_id}/load")
+        row_after = _row_bytes(session_id)
+        after = _schema_and_counts()
+    assert load.status_code == 409, load.text
+    assert load.json() == _unreadable_detail(session_id)
+    assert row_after == row_before
+    assert after == before
 
 
 def test_the_route_reads_no_anchor() -> None:

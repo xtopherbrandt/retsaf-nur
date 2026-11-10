@@ -316,6 +316,27 @@ def test_the_reader_selects_running_through_the_one_shared_rule() -> None:
     assert "s.sport" not in source
 
 
+def test_the_reader_reads_in_one_transaction(use_store) -> None:
+    """The three reads run between one ``BEGIN`` and one ``COMMIT``, so they are one snapshot:
+    the connection's statement trace starts with the ``BEGIN``, ends with the ``COMMIT``, and holds
+    every ``SELECT`` between them."""
+    use_store()
+    _seed(fixtures.fixture_a, fixtures.fixture_a_episode)
+    with _connection() as conn:
+        statements: list[str] = []
+        conn.set_trace_callback(lambda sql: statements.append(" ".join(sql.split())))
+        inputs = db_module.read_episode_suggestion_inputs(conn)
+        conn.set_trace_callback(None)
+    print("  " + "\n  ".join(s[:90] for s in statements))
+    selects = [s for s in statements if s.upper().startswith("SELECT")]
+    assert statements[0].upper() == "BEGIN", statements
+    assert statements[-1].upper() == "COMMIT", statements
+    assert [s.upper() for s in statements].count("BEGIN") == 1
+    assert [s.upper() for s in statements].count("COMMIT") == 1
+    assert len(selects) == len(statements) - 2 >= 3, statements
+    assert (len(inputs.strava_rows), len(inputs.episodes)) == (9, 1)
+
+
 def test_a_null_start_time_strava_row_is_counted_and_not_read(use_store) -> None:
     """A Strava row with a null ``start_time`` is counted in ``strava_rows`` and never dated or read."""
     use_store()
