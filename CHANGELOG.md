@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-11-09 through 2026-11-10 — Sprint 027: Breakdown episodes, and a named 409 for a damaged saved load
+
 ### Breakdown episodes
 
 F035: you can now record each time training broke down, so a later model can tell a load injury
