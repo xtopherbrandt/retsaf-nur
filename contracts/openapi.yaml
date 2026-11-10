@@ -1473,12 +1473,12 @@ paths:
         written. A note hit is a Run, Trail Run or Virtual Run row, not deleted in Strava, whose
         name, description or private note matches the word pattern. A run gap is two consecutive
         run days 14 or more days apart (a session whose saved load reason is sport_not_running,
-        declared_capture or strava_not_running is no run day). Hits and gaps within 14 days of a
-        group's last day form one candidate. A candidate that meets an episode's covered span is
-        hidden: from 14 days before its first_day to 14 days after its back_to_normal, or, while
-        back_to_normal is null, after its rebuild_start, else its first_day (an open episode stops
-        hiding 14 days after that day, not at today). With since only those whose last_day is on
-        or after it are served. A
+        declared_capture or strava_not_running is no run day). A hit dated inside an episode's
+        covered span, or a gap that meets one (whole, even if partly outside), is dropped before
+        grouping: from 14 days before its first_day to 14 days after its back_to_normal, or, while
+        back_to_normal is null, its rebuild_start, else its first_day (an open episode stops hiding
+        14 days after that day, not at today). The rest within 14 days of a group's last day form
+        one candidate. With since only those whose last_day is on or after it are served. A
         suggestion is not an episode. 422 on ["query", "since"] for a since that is not a
         YYYY-MM-DD calendar date.
       x-readiness: implemented
@@ -4226,7 +4226,7 @@ components:
       properties:
         candidates:
           type: array
-          description: "By first_day; hidden when it meets an episode's covered span, from 14 days before its first_day to 14 days after its back_to_normal (while back_to_normal is null, its rebuild_start, else its first_day); and only those whose last_day is on or after since when it is given."
+          description: "By first_day; grouped after every note hit or run gap that meets an episode's covered span, from 14 days before its first_day to 14 days after its back_to_normal (while back_to_normal is null, its rebuild_start, else its first_day), is dropped; and only those whose last_day is on or after since when it is given."
           items: { $ref: "#/components/schemas/EpisodeCandidate" }
         strava_rows: { type: integer, description: "Every stored Strava row, of any type." }
         notes_read: { type: boolean, description: "True when strava_rows is above 0." }

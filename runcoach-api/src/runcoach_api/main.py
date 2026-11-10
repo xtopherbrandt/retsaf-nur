@@ -2695,10 +2695,10 @@ def suggest_episodes(
     ),
 ) -> EpisodeSuggestions:
     """The candidate breakdown spans from the stored Strava run notes and the gaps between run
-    days (F035 reference section 4), in ``athlete_timezone``; a candidate that meets a stored
+    days (F035 reference section 4), in ``athlete_timezone``; a hit or gap that meets a stored
     episode's covered span (``first_day`` - 14 days to ``back_to_normal``, else ``rebuild_start``,
-    else ``first_day``, + 14 days) is hidden. Computed on read from one snapshot of the store;
-    nothing is written."""
+    else ``first_day``, + 14 days) is dropped before grouping. Computed on read from one snapshot
+    of the store; nothing is written."""
     since_day = _query_since(since)
     zone = ZoneInfo(db._load_config_cached().athlete_timezone)
     conn = db.get_connection()

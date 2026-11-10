@@ -1,5 +1,6 @@
-"""Breakdown-episode suggestions (F035 reference section 4): run-note hits and run gaps, grouped
-into candidate spans, hidden near a recorded episode, and filtered by ``since``.
+"""Breakdown-episode suggestions (F035 reference section 4): run-note hits and run gaps, those in
+a recorded episode's covered span dropped, the rest grouped into candidate spans and filtered by
+``since``.
 
 **Pure, by design**, on the pattern of ``metrics/load_chart.py``: ``suggest`` takes plain rows, a
 ``ZoneInfo`` and an optional ``since`` and returns a dataclass; it imports neither ``config`` nor
@@ -25,14 +26,18 @@ one of the load chart's ``EXCLUSION_REASONS``; as ``load_chart._is_running`` rea
 load value, or with no saved load at all, counts. Two consecutive run days ``GAP_DAYS`` or more
 apart are a run gap spanning the earlier day to the later.
 
+**Hidden, before grouping.** An episode's covered span is ``first_day - HIDE_DAYS`` to
+``(back_to_normal, else rebuild_start, else first_day) + HIDE_DAYS``, inclusive; an open episode
+(no back_to_normal) covers only to its rebuild_start, else its first_day, plus ``HIDE_DAYS``, not
+to today. A note hit dated inside any covered span is dropped, and so is a run gap that meets one,
+whole, even when only part of it is inside. Only what remains is grouped, so a covered hit or gap
+never links a later breakdown to an episode. A grouped candidate cannot meet a covered span: two
+remaining spans on opposite sides of one (at least 29 days wide) are more than ``LINK_DAYS``
+apart.
+
 **Grouping.** Spans sorted by first day, hits before gaps on the same day; a span whose first day
 is on or before the group's last day + ``LINK_DAYS`` joins the group, whose last day becomes the
 later of the two. Each group is one candidate.
-
-**Hidden.** A candidate is hidden when its span meets, inclusively, an episode's covered span:
-``first_day - HIDE_DAYS`` to ``(back_to_normal, else rebuild_start, else first_day) + HIDE_DAYS``.
-An open episode (no back_to_normal) covers only to its rebuild_start, else its first_day, plus
-``HIDE_DAYS``, not to today.
 
 **The ends of the calendar.** The covered span and the grouping's ``+ LINK_DAYS`` stop at
 ``date.min`` and ``date.max`` instead of raising. A ``start_time`` whose local date in the zone is

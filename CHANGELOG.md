@@ -26,17 +26,20 @@ F035: you can now record each time training broke down, so a later model can tel
 - **Suggestions.** `runcoach episodes suggest [--since YYYY-MM-DD]` lists spans that look like a
   breakdown, for you to confirm: a run note that mentions an injury, pain or illness word (calf,
   sore, knee, flu, physio, first run and the like), and a gap of 14 days or more between two run
-  days. Notes and gaps within 14 days of each other are one suggestion. A suggestion that touches
-  the days from 14 days before an episode's first day to 14 days after its back-to-normal day is not
-  shown. While the back-to-normal day is empty, the rebuild start counts in its place (or the first
-  day, if that is empty too), so an episode `runcoach episodes list` shows as `open` stops hiding
-  suggestions 14 days after that day; enter a back-to-normal day to hide the whole break. `--since`
+  days. An entered episode covers the days from 14 days before its first day to 14 days after its
+  back-to-normal day: a note on one of those days is left out, and so is a gap that reaches into
+  them, the whole gap. Then the notes and gaps that are left, within 14 days of each other, are one
+  suggestion, so a note just inside an episode no longer pulls a later breakdown out of the list
+  with it. While the back-to-normal day is empty, the rebuild start counts in its place (or the
+  first day, if that is empty too), so an episode `runcoach episodes list` shows as `open` stops
+  hiding suggestions 14 days after that day; enter a back-to-normal day to hide the whole break. `--since`
   shows only suggestions that end on or after that day. The notes come from your Strava runs (name, description and private note), stored by
   `runcoach import` of the Strava export; with no Strava export imported, only run gaps are
   suggested and the command says so. A suggestion is not an episode: nothing counts until you enter
   it.
 - **Nothing else reads episodes yet.** State, the load chart, saved loads and the goal serve the
-  same bodies before and after episodes are entered.
+  same bodies before and after episodes are entered, apart from the fields that move with the clock
+  on every read.
 
 ### Fixes
 
@@ -45,7 +48,10 @@ F035: you can now record each time training broke down, so a later model can tel
   `POST /sessions/{id}/load/recompute`, instead of a bare 500 (or, for a saved body of JSON `null`,
   a 404 saying there was no saved load). Reading it changes nothing. To
   repair it, run `runcoach loads recompute`, which recomputes and replaces the saved load of every
-  running session through that route, or call the route for the one run.
+  running session through that route, or call the route for the one session; a damaged load on a
+  session that is not a run (which `runcoach loads recompute` skips) is repaired only by the route.
+  The repair also works on a saved body nested too deeply for the JSON reader; before this
+  release the recompute answered 500 on one.
 
 ### Migration required
 
