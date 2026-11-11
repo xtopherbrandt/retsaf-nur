@@ -12,3 +12,7 @@ Before mocking a third-party call in a way that's **load-bearing for the test's 
 **Scope:** this applies to mocks of *behavior* (what a call does when it fails/succeeds in a specific way you're asserting on) — not mocks of *unrelated I/O* (e.g. mocking a network call so a unit test doesn't need a real round-trip). The latter is standard practice and doesn't need source verification.
 
 **How to apply:** when a test's Red step depends on a specific exception type, return value, or side effect from a third-party call, grep/read that library's source for the code path you're mocking before trusting the mock. One source read now is cheaper than a bug that survives a full green test suite.
+
+## A fixture from a watch's all-day file is a trimmed copy
+
+A fixture taken from a watch's all-day (monitoring) file is a trimmed copy: it keeps only the kinds of message the feature under test reads, under a file name that names no account. The original stays outside the repository. Why: the repository is public and these files hold minute-by-minute health data (F036, ruling R8).
