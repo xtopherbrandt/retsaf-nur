@@ -3,7 +3,10 @@
 ``scan(archive_path, work_dir)`` opens no store and makes no HTTP call. It
 visits every entry of the outer zip and of each inner zip one level down,
 screens each FIT candidate by its ``file_id`` alone, and returns the
-activities in processing order with their bytes copied to ``work_dir``.
+activities in processing order with their bytes copied to ``work_dir``. With
+``hold_monitoring=True`` it also returns the watch's all-day (``monitoring_b``)
+files, their bytes copied to ``work_dir`` for a caller to decode (F036
+reference section 6); it decodes none of them itself.
 
 - **Visiting.** Entries are visited by ``ZipInfo``, never by name: with two
   entries of one name, ``ZipFile.open(name)`` returns the last one twice. An
@@ -27,10 +30,30 @@ activities in processing order with their bytes copied to ``work_dir``.
   of ``kind`` ``"night"``, spilled, ordered and counted with the activities.
   Any other ``file_id.type`` than ``activity`` is counted under ``non_activity``
   by the decoder's type name, or by the number as a string for a Garmin-private
-  type. A ``file_id`` that cannot be read, or has no usable ``type``, makes a
+  type (a held monitoring file excepted, below). A ``file_id`` that cannot be read, or has no usable ``type``, makes a
   ``Failed`` candidate (it may be an activity) with ``status`` None. That
   ``file_id`` decision is the public ``screen_file_id(data)``, so a caller
   screening one file applies the same rule.
+- **Held monitoring files.** With ``hold_monitoring`` a file screened
+  ``non_activity`` with the type ``MONITORING_FILE_TYPE`` is not counted under
+  ``non_activity``: its bytes are written under ``work_dir`` under the next
+  generated name (one counter names the activities, the held files and the
+  inner zip copies) and it is appended to ``Scan.monitoring`` as a
+  ``MonitoringFile``, in archive order. Nothing past its ``file_id`` is read,
+  so a file the strict decoder would refuse is held like any other. It is
+  counted in ``fit_files_scanned`` and is not in ``processing_order()``. A
+  candidate over the cap, encrypted or unreadable is ``Failed`` before its
+  type is known, as without the switch. Without the switch (the default) no
+  file is held and every result is what it was.
+- **Another profile's archive (F036 ruling R7).** An inner archive whose
+  parent folder in the outer zip is named ``OTHER_PROFILE_FOLDER_PREFIX``
+  plus at least one character holds another profile's files:
+  ``is_other_profile_archive(name)``. Inside one, a ``monitoring_b`` file is
+  never held: it is counted under ``non_activity`` with or without the
+  switch. Every other file in it is treated as in any archive. The rule reads
+  the inner archive's own name only: a loose FIT file of the outer zip is
+  read wherever it sits, and a folder name inside an inner archive decides
+  nothing.
 - **Order.** ``time_created`` ascending, ties by label, then by archive
   position; an activity without ``time_created`` (absent, or the invalid
   sentinel) comes after every dated one. ``Scan.processing_order()`` puts the
@@ -67,6 +90,12 @@ INNER_ZIP_CAP = 1024**3
 # The cap of one-file upload (``POST /sessions``); tests lower it.
 FIT_ENTRY_CAP = 50 * 1024 * 1024
 _COPY_CHUNK = 1024 * 1024
+
+# The label ``screen_file_id`` gives the watch's all-day file (``file_id.type`` 32).
+MONITORING_FILE_TYPE = "monitoring_b"
+# An export keeps the account's own uploads in an archive folder of this name without
+# the hyphen; a folder named with a suffix after it holds another profile's uploads.
+OTHER_PROFILE_FOLDER_PREFIX = "DI-Connect-Uploaded-Files-"
 
 FIT_EPOCH = datetime(1989, 12, 31, tzinfo=UTC)
 _ENCRYPTED = 0x1
@@ -114,6 +143,15 @@ class Failed:
 
 
 @dataclass(frozen=True)
+class MonitoringFile:
+    """A ``monitoring_b`` file held for a later decode, its bytes at ``path`` under ``work_dir``."""
+
+    label: str
+    path: Path
+    position: int
+
+
+@dataclass(frozen=True)
 class UnreadableArchive:
     label: str
     reason: str
@@ -127,6 +165,8 @@ class Scan:
     not_fit: dict[str, int] = field(default_factory=dict)
     unreadable_archives: list[UnreadableArchive] = field(default_factory=list)
     fit_files_scanned: int = 0
+    # Held monitoring files in archive order; empty unless the scan was asked to hold them.
+    monitoring: list[MonitoringFile] = field(default_factory=list)
 
     def processing_order(self) -> list[Activity | Failed]:
         """Every activity in order, then every failed candidate in archive order."""
@@ -138,6 +178,23 @@ def _extension(name: str) -> str:
     base = name.replace("\\", "/").rsplit("/", 1)[-1]
     ext = posixpath.splitext(base)[1]
     return ext[1:].lower() if ext else "(none)"
+
+
+def is_other_profile_archive(name: str) -> bool:
+    """Whether an inner archive, by its entry name in the outer zip, is another profile's (string work only).
+
+    True when the entry's parent folder, the last folder of its name with a
+    backslash read as ``/``, is named ``OTHER_PROFILE_FOLDER_PREFIX`` followed
+    by one or more characters. The folder name is compared as written: case
+    and spaces count, and no path is resolved, so an empty, ``.`` or ``..``
+    last folder is that folder's name and matches nothing. A name with no
+    folder is not another profile's.
+    """
+    folders = name.replace("\\", "/").split("/")[:-1]
+    if not folders:
+        return False
+    parent = folders[-1]
+    return parent.startswith(OTHER_PROFILE_FOLDER_PREFIX) and len(parent) > len(OTHER_PROFILE_FOLDER_PREFIX)
 
 
 # ``file_id.type`` of the watch's HRV_STATUS file (a number the FIT profile fitdecode
@@ -201,9 +258,10 @@ def screen_file_id(data: bytes) -> FileIdScreen:
 
 
 class _Scanner:
-    def __init__(self, work_dir: Path, progress: Callable[[int], None] | None) -> None:
+    def __init__(self, work_dir: Path, progress: Callable[[int], None] | None, hold_monitoring: bool) -> None:
         self.work_dir = work_dir
         self.progress = progress
+        self.hold_monitoring = hold_monitoring
         self.position = 0
         self.written = 0
         self.scan = Scan()
@@ -217,7 +275,8 @@ class _Scanner:
     def _fail(self, label: str, position: int, status: int | None, detail: str) -> None:
         self.scan.failed.append(Failed(label, status, detail, position))
 
-    def visit(self, zf: zipfile.ZipFile, prefix: str, *, inner: bool) -> None:
+    def visit(self, zf: zipfile.ZipFile, prefix: str, *, inner: bool, other_profile: bool = False) -> None:
+        """Visit one zip's entries; ``other_profile`` says this inner archive is another profile's."""
         for info in zf.infolist():
             if info.is_dir():
                 continue
@@ -226,21 +285,25 @@ class _Scanner:
             label = f"{prefix}{info.filename}"
             ext = _extension(info.filename)
             if ext == "fit":
-                self._candidate(zf, info, label, position)
+                self._candidate(zf, info, label, position, other_profile)
             elif ext == "zip" and not inner:
                 self._inner_zip(zf, info, label)
             else:
                 self.not_fit[ext] += 1
 
-    def _candidate(self, zf: zipfile.ZipFile, info: zipfile.ZipInfo, label: str, position: int) -> None:
+    def _candidate(
+        self, zf: zipfile.ZipFile, info: zipfile.ZipInfo, label: str, position: int, other_profile: bool
+    ) -> None:
         self.scan.fit_files_scanned += 1
         try:
-            self._screen(zf, info, label, position)
+            self._screen(zf, info, label, position, other_profile)
         finally:
             if self.progress is not None:
                 self.progress(self.scan.fit_files_scanned)
 
-    def _screen(self, zf: zipfile.ZipFile, info: zipfile.ZipInfo, label: str, position: int) -> None:
+    def _screen(
+        self, zf: zipfile.ZipFile, info: zipfile.ZipInfo, label: str, position: int, other_profile: bool
+    ) -> None:
         if info.flag_bits & _ENCRYPTED:
             self._fail(label, position, None, "entry is encrypted")
             return
@@ -259,6 +322,13 @@ class _Scanner:
             self._fail(label, position, None, screened.detail or "")
             return
         if screened.outcome == "non_activity":
+            if self.hold_monitoring and not other_profile and screened.file_type == MONITORING_FILE_TYPE:
+                # Held for the caller's decode, bytes as read: nothing past file_id is read here.
+                held = self._next_name(".fit")
+                with open(held, "wb") as out:
+                    out.write(data)
+                self.scan.monitoring.append(MonitoringFile(label, held, position))
+                return
             self.non_activity[screened.file_type or ""] += 1
             return
         # An HRV_STATUS file is spilled and ordered with the activities, as a night.
@@ -284,7 +354,12 @@ class _Scanner:
                     # Visiting writes activities to work_dir, so OSError is not caught here.
                     try:
                         with inner:
-                            self.visit(inner, f"{label}!", inner=True)
+                            self.visit(
+                                inner,
+                                f"{label}!",
+                                inner=True,
+                                other_profile=is_other_profile_archive(info.filename),
+                            )
                     except (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError, ValueError) as exc:
                         reason = f"not a readable zip: {type(exc).__name__}: {exc}"
             if reason is not None:
@@ -321,14 +396,23 @@ def _order_key(activity: Activity) -> tuple[bool, int, str, int]:
     return (activity.time_created is None, activity.time_created or 0, activity.label, activity.position)
 
 
-def scan(archive_path: Path, work_dir: Path, *, progress: Callable[[int], None] | None = None) -> Scan:
+def scan(
+    archive_path: Path,
+    work_dir: Path,
+    *,
+    progress: Callable[[int], None] | None = None,
+    hold_monitoring: bool = False,
+) -> Scan:
     """Screen every FIT file of ``archive_path``; activities' bytes are written under ``work_dir``.
 
     ``progress(n)`` is called after each FIT candidate with the running
-    ``fit_files_scanned``. Raises ``zipfile.BadZipFile`` when the outer archive
-    is not a zip.
+    ``fit_files_scanned``. With ``hold_monitoring`` the ``monitoring_b`` files
+    outside another profile's archive are written under ``work_dir`` too and
+    returned in ``Scan.monitoring`` in place of their ``non_activity`` count;
+    none is decoded. Raises ``zipfile.BadZipFile`` when the outer archive is
+    not a zip.
     """
-    scanner = _Scanner(Path(work_dir), progress)
+    scanner = _Scanner(Path(work_dir), progress, hold_monitoring)
     with zipfile.ZipFile(archive_path) as outer:
         scanner.visit(outer, "", inner=False)
     result = scanner.scan
