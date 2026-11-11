@@ -33,10 +33,29 @@ has no definition, and a record that runs past the data.
 ``monitoring_hr_data`` data record, under the same checks: ``data[:offset]``
 is the file truncated after its first resting-HR message.
 
-The command line also refuses a destination that already exists (the source
-included). After writing, it decodes the destination with the shipped strict
-decoder and checks that only the three kinds remain; a copy that fails is
-removed. It prints record counts and byte sizes only, never a field value.
+The command line also refuses (exit 2) a destination that already exists
+(the source included) and one it cannot create; a file it did not create is
+never removed. It resolves the shipped strict decoder
+(``runcoach_api.ingestion.fit_parser.decode``) before it writes, so a
+decoder that cannot be imported stops it with nothing written. After
+writing, it decodes the destination with that decoder and checks that only
+the three kinds remain, in the counts the walk kept.
+
+A copy that did not pass that check is not left on disk, whatever stopped
+it: a copy the decoder rejects, a copy whose decoded messages are not the
+kept records, and any other exception while the copy is written or checked
+are each a refusal (exit 2) that names the exception's type and not its
+message, after the copy is removed. An interrupt removes the copy and
+carries on up. A removal that itself fails is not caught: that error
+surfaces as a traceback, and the copy is still there.
+
+It prints record counts and byte sizes only, never a field value, and never
+the source file's name, because an export entry's name can carry an account
+name: the source is "the source file", and a destination that has the
+source's own file name (in any letter case) is "the destination". An error
+it does not catch (a decoder that cannot be imported, a removal that fails)
+is printed by Python as a traceback, which can show the destination's path
+as it was given.
 """
 
 from __future__ import annotations
@@ -202,34 +221,56 @@ def main(argv: list[str]) -> int:
         print("usage: trim_fit_monitoring.py SRC DST", file=sys.stderr)
         return 2
     src, dst = Path(argv[1]), Path(argv[2])
+    # The source's file name is never printed: an export entry's name can carry an account
+    # name. A destination under that same name is not named either.
+    has_source_name = dst.name.casefold() == src.name.casefold()
+    named = "the destination" if has_source_name else dst.name
+    destination = "the destination" if has_source_name else f"destination {dst.name}"
     if dst.exists():
-        return _refuse(f"destination {dst.name} already exists; remove it or choose a new file")
+        return _refuse(f"{destination} already exists; remove it or choose a new file")
     try:
         source = src.read_bytes()
     except OSError as exc:
-        return _refuse(f"source {src.name} cannot be read ({type(exc).__name__})")
+        return _refuse(f"the source file cannot be read ({type(exc).__name__})")
     try:
         trimmed = _trim(source)
     except TrimError as exc:
         return _refuse(str(exc))
-    with dst.open("xb") as handle:
-        handle.write(trimmed.data)
 
-    # The copy is judged by the decoder the application ships, not by this walk.
+    # The copy is judged by the decoder the application ships, not by this walk. It is
+    # resolved before the destination is written, so a missing decoder leaves no unchecked copy.
     from runcoach_api.ingestion import fit_parser
 
     try:
+        handle = dst.open("xb")
+    except OSError as exc:
+        # Nothing was created by this call, so nothing is removed.
+        return _refuse(f"{destination} cannot be created ({type(exc).__name__})")
+    # From here the destination is this call's own file, and it stays only when the check passes.
+    refusal: str | None = "the copy was not checked"
+    try:
+        with handle:
+            handle.write(trimmed.data)
         names = Counter(frame.name for frame in fit_parser.decode(dst.read_bytes()))
+        if set(names) - set(KEPT_NAMES) or names != trimmed.kept:
+            refusal = "the copy's decoded messages are not the kept records"
+        else:
+            refusal = None
     except (fit_parser.NotAFitFileError, fit_parser.FitParseFailure, fit_parser.TooManyRecordsError) as exc:
-        dst.unlink()
-        return _refuse(f"the copy does not decode strictly ({type(exc).__name__}); it was removed")
-    if set(names) - set(KEPT_NAMES) or names != trimmed.kept:
-        dst.unlink()
-        return _refuse("the copy's decoded messages are not the kept records; it was removed")
+        refusal = f"the copy does not decode strictly ({type(exc).__name__})"
+    except Exception as exc:  # noqa: BLE001 -- any error while writing or checking refuses the copy
+        # Only the type is printed: an exception's message can quote a field value.
+        refusal = f"the copy could not be written and checked ({type(exc).__name__})"
+    finally:
+        # Also reached by an interrupt, which is not caught above: the copy goes and the interrupt carries on.
+        if refusal is not None:
+            dst.unlink(missing_ok=True)
+    if refusal is not None:
+        return _refuse(f"{refusal}; it was removed")
 
     counts = ", ".join(f"{name} {trimmed.kept[name]}" for name in KEPT_NAMES)
     print(
-        f"{dst.name}: kept {sum(trimmed.kept.values())} data records ({counts}); "
+        f"{named}: kept {sum(trimmed.kept.values())} data records ({counts}); "
         f"dropped {trimmed.dropped_data_records} data records of {trimmed.dropped_kinds} other kinds "
         f"and {trimmed.dropped_definitions} definitions; "
         f"{len(source)} bytes -> {len(trimmed.data)} bytes"

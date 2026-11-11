@@ -18,7 +18,12 @@ written.
   header, a data record with no definition and a truncated record are each a
   ``TrimError``, never a bare ``struct.error`` or ``IndexError``.
 - **The command line.** It prints counts and sizes and no field value, under
-  ``python -I`` as well, and refuses a destination that exists.
+  ``python -I`` as well, and refuses a destination that exists or cannot be
+  created. Its check after writing is driven down each failing branch: a copy
+  that still holds a fourth kind, one whose counts differ, one the strict
+  decoder rejects, and a check or a write that ends in any other exception
+  each leave no destination on disk. A decoder that cannot be imported stops
+  it before anything is written. No path prints the source file's name.
 - **The builder.** It writes what it was asked, in the order asked; an absent
   serial, ``time_created``, stamp or figure decodes as ``None``; a raw stamp
   below ``0x10000000`` decodes as an integer.
@@ -35,6 +40,8 @@ import re
 import struct
 import subprocess
 import sys
+from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -459,11 +466,301 @@ def test_main_refuses_an_existing_destination(tmp_path, capsys):
     assert "usage" in capsys.readouterr().err
 
 
-def test_main_refuses_a_missing_source(tmp_path, capsys):
-    dst = tmp_path / "copy.fit"
-    assert trim.main(["trim_fit_monitoring.py", str(tmp_path / "absent.fit"), str(dst)]) == 2
-    assert "refused" in capsys.readouterr().err
+#: A made-up source file name, standing for an export entry whose name carries an account name.
+SOURCE_NAME = "made-up-account-export-entry.fit"
+
+
+def _run_main(src: Path, dst: Path) -> int:
+    return trim.main(["trim_fit_monitoring.py", str(src), str(dst)])
+
+
+def _source_name_absent(text: str) -> None:
+    assert "made-up-account" not in text.lower(), "the source file's name is printed"
+
+
+def _refused(capsys, *phrases: str) -> str:
+    """The refusal on stderr, with nothing on stdout, no value and no source name in it."""
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("refused: ")
+    for phrase in phrases:
+        assert phrase in captured.err
+    assert "Traceback" not in captured.err
+    _source_name_absent(captured.err)
+    _values_absent(captured.err)
+    return captured.err
+
+
+@pytest.mark.parametrize("source", ["absent", "a-folder"])
+def test_main_refuses_a_missing_source(source, tmp_path, capsys):
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    if source == "a-folder":
+        src.mkdir()
+
+    assert _run_main(src, dst) == 2
+
     assert not dst.exists()
+    # The source is named by a fixed phrase, never by its file name.
+    _refused(capsys, "the source file cannot be read", "Error)")
+
+
+def test_main_never_prints_the_source_files_name(tmp_path, capsys):
+    """Every way out of the command line, with a source whose name stands for an account's."""
+    source = _file(other_at=1)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    def printed() -> str:
+        captured = capsys.readouterr()
+        text = captured.out + captured.err
+        _source_name_absent(text)
+        return text
+
+    # A copy written: the destination is named, the source is not.
+    assert _run_main(src, dst) == 0
+    assert "copy.fit: kept 4 data records" in printed()
+    # A destination that exists is named.
+    assert _run_main(src, dst) == 2
+    assert "destination copy.fit already exists" in printed()
+    # The source given as the destination: its name is the source's, so it is not printed either.
+    assert _run_main(src, src) == 2
+    assert "refused: the destination" in printed() and src.read_bytes() == source
+    # A source the walk refuses.
+    damaged = bytearray(source)
+    damaged[-1] ^= 0x01
+    src.write_bytes(bytes(damaged))
+    assert _run_main(src, tmp_path / "damaged_copy.fit") == 2
+    assert "CRC" in printed() and not (tmp_path / "damaged_copy.fit").exists()
+    src.write_bytes(source)
+    # A destination in another folder under the source's own name, in any letter case.
+    for folder, name in (("same-name", SOURCE_NAME), ("upper-case", SOURCE_NAME.upper())):
+        (tmp_path / folder).mkdir()
+        elsewhere = tmp_path / folder / name
+        assert _run_main(src, elsewhere) == 0
+        assert elsewhere.read_bytes() == trim.trim_monitoring(source)
+        assert "the destination: kept 4 data records" in printed()
+        assert _run_main(src, elsewhere) == 2
+        assert "already exists" in printed()
+    # A destination that cannot be created is a refusal, not a traceback.
+    assert _run_main(src, tmp_path / "no-such-folder" / "copy.fit") == 2
+    text = printed()
+    assert "destination copy.fit cannot be created" in text and "Traceback" not in text
+    assert not (tmp_path / "no-such-folder").exists()
+
+    # The documented call, in an isolated interpreter, on a source that is not there.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(SUPPORT / "trim_fit_monitoring.py"),
+            str(tmp_path / "absent" / SOURCE_NAME),
+            str(tmp_path / "isolated.fit"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert result.stdout == "" and result.stderr.startswith("refused: the source file cannot be read")
+    _source_name_absent(result.stderr)
+
+
+# ---------------------------------------------------------------- the check after writing
+#
+# ``main`` judges the copy it wrote with the shipped strict decoder. A real
+# trim never fails that check, so each test below makes the trim step hand
+# ``main`` something else (the builder's bytes, never a mock of the decoder's
+# verdict) or makes the decoder raise, and asserts the copy is gone.
+
+
+def _hand_main(monkeypatch, handed) -> None:
+    """Make the trim step give ``main`` ``handed`` in place of its own result."""
+    monkeypatch.setattr(trim, "_trim", lambda _source: handed)
+
+
+def test_main_keeps_a_copy_that_passes_the_check(tmp_path, capsys, monkeypatch):
+    """The control for the tests below: the same harness, handing back the real trim, writes the copy."""
+    source = _file(other_at=1)
+    real = trim._trim(source)
+    _hand_main(monkeypatch, real)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    assert _run_main(src, dst) == 0
+
+    assert dst.read_bytes() == real.data
+    assert Counter(_names(real.data)) == real.kept
+    captured = capsys.readouterr()
+    assert captured.err == "" and "copy.fit: kept 4 data records" in captured.out
+
+
+@pytest.mark.parametrize("case", ["a-fourth-kind", "a-fourth-kind-counted-as-kept", "a-reading-too-few"])
+def test_main_removes_a_copy_whose_decoded_messages_are_not_the_kept_records(
+    case, tmp_path, capsys, monkeypatch
+):
+    source = _file(other_at=1)
+    real = trim._trim(source)
+    if case == "a-fourth-kind":
+        # The whole source is written under a real trim's counts: a fourth kind is still there.
+        handed = replace(real, data=source)
+        assert set(_names(handed.data)) - set(KEPT) == {"monitoring"}
+    elif case == "a-fourth-kind-counted-as-kept":
+        # The whole source again, and the counts name its fourth kind: the counts agree, the kinds do not.
+        handed = replace(real, data=source, kept=real.kept + Counter({"monitoring": 1}))
+        assert Counter(_names(handed.data)) == handed.kept
+    else:
+        # Only the three kinds, with one reading fewer than the counts say.
+        handed = replace(real, data=built.monitoring_file(SERIAL, PRODUCT, CREATED, _messages()[:2]))
+        assert set(_names(handed.data)) == set(KEPT)
+        assert Counter(_names(handed.data)) != handed.kept
+    _hand_main(monkeypatch, handed)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    assert _run_main(src, dst) == 2
+
+    assert not dst.exists()
+    assert list(tmp_path.iterdir()) == [src]
+    _refused(capsys, "not the kept records", "it was removed")
+
+
+@pytest.mark.parametrize(
+    ("damage", "raised"),
+    [("a-flipped-crc-byte", "FitParseFailure"), ("not-a-fit-file", "NotAFitFileError")],
+)
+def test_main_removes_a_copy_the_strict_decoder_rejects(damage, raised, tmp_path, capsys, monkeypatch):
+    source = _file(other_at=1)
+    real = trim._trim(source)
+    if damage == "a-flipped-crc-byte":
+        broken = bytearray(real.data)
+        broken[-1] ^= 0x01
+    else:
+        broken = bytearray(b"no FIT header here")
+    # The real decoder's own verdict on these bytes, before main is asked.
+    with pytest.raises(getattr(fit_parser, raised)):
+        fit_parser.decode(bytes(broken))
+    _hand_main(monkeypatch, replace(real, data=bytes(broken)))
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    assert _run_main(src, dst) == 2
+
+    assert not dst.exists()
+    assert list(tmp_path.iterdir()) == [src]
+    _refused(capsys, "does not decode strictly", f"({raised})", "it was removed")
+
+
+def _decoder_raising(monkeypatch, exc: BaseException) -> None:
+    def decode(_raw: bytes):
+        raise exc
+
+    monkeypatch.setattr(fit_parser, "decode", decode)
+
+
+@pytest.mark.parametrize("raised", ["NotAFitFileError", "FitParseFailure", "TooManyRecordsError"])
+def test_main_names_each_strict_decoder_refusal_by_its_type_alone(raised, tmp_path, capsys, monkeypatch):
+    """The decoder's message can quote a field value, so only the exception's type is printed."""
+    source = _file(other_at=1)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+    if raised == "TooManyRecordsError":
+        # Built as the decoder builds it; its message holds two numbers.
+        exc = fit_parser.TooManyRecordsError(
+            count=fit_parser.MAX_DATA_MESSAGES + 1, limit=fit_parser.MAX_DATA_MESSAGES, unit="data messages"
+        )
+    else:
+        exc = getattr(fit_parser, raised)(f"the decoder refused a field value: {SERIAL}")
+    assert re.search(r"\d", str(exc))
+    _decoder_raising(monkeypatch, exc)
+
+    assert _run_main(src, dst) == 2
+
+    assert not dst.exists()
+    _refused(capsys, "does not decode strictly", f"({raised})", "it was removed")
+
+
+def test_main_removes_a_copy_when_the_check_ends_in_any_other_exception(tmp_path, capsys, monkeypatch):
+    """An exception the decoder does not name is still a copy nobody verified: it is not left on disk."""
+    source = _file(other_at=1)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+    _decoder_raising(monkeypatch, RuntimeError(f"bpm {DAY_BPM} of serial {SERIAL}"))
+
+    assert _run_main(src, dst) == 2
+
+    assert not dst.exists()
+    assert list(tmp_path.iterdir()) == [src]
+    # The type is named; the message, which could hold a value, is not printed.
+    _refused(capsys, "could not be written and checked", "(RuntimeError)", "it was removed")
+
+
+def test_main_removes_a_copy_when_the_check_is_interrupted(tmp_path, capsys, monkeypatch):
+    source = _file(other_at=1)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+    _decoder_raising(monkeypatch, KeyboardInterrupt())
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_main(src, dst)
+
+    assert not dst.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    _source_name_absent(captured.err)
+
+
+def test_main_removes_a_copy_it_could_not_finish_writing(tmp_path, capsys, monkeypatch):
+    source = _file(other_at=1)
+    real = trim._trim(source)
+    # Text where bytes belong: the file is created, then the write raises TypeError.
+    _hand_main(monkeypatch, replace(real, data="not bytes"))
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    assert _run_main(src, dst) == 2
+
+    assert not dst.exists()
+    _refused(capsys, "could not be written and checked", "(TypeError)", "it was removed")
+
+
+def test_main_never_removes_a_destination_it_did_not_create(tmp_path, capsys, monkeypatch):
+    """A file that appears at the destination after the first check is another writer's: it is left alone."""
+    source = _file(other_at=1)
+    real = trim._trim(source)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    def trim_while_another_writer_arrives(_source: bytes):
+        dst.write_bytes(b"someone else's file")
+        return real
+
+    monkeypatch.setattr(trim, "_trim", trim_while_another_writer_arrives)
+
+    assert _run_main(src, dst) == 2
+
+    assert dst.read_bytes() == b"someone else's file"
+    _refused(capsys, "destination copy.fit cannot be created", "(FileExistsError)")
+
+
+def test_main_writes_nothing_when_the_strict_decoder_cannot_be_imported(tmp_path, capsys, monkeypatch):
+    """The decoder is resolved before the destination is written: a missing one leaves no unchecked copy."""
+    from runcoach_api import ingestion
+
+    source = _file(other_at=1)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+    monkeypatch.delattr(ingestion, "fit_parser")
+    monkeypatch.setitem(sys.modules, "runcoach_api.ingestion.fit_parser", None)
+
+    with pytest.raises(ImportError, match="fit_parser"):
+        _run_main(src, dst)
+
+    assert not dst.exists()
+    assert list(tmp_path.iterdir()) == [src]
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    _source_name_absent(captured.err)
 
 
 # ---------------------------------------------------------------- the builder
