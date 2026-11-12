@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Migration required
+
+- **Update the API and the CLI together.** The contract is `0.7.0-draft`. `POST /sessions` now reads
+  a watch's all-day file (`monitoring_b`) for the daily resting heart rate the watch wrote and
+  answers a file that holds a usable reading with a 200 `IngestRestingHr` body, with or without
+  `runs_and_captures_only`. A CLI from before this change knows only the skip body at a 200: it
+  reports "API returned 200 with an unknown skip reason", counts the file failed, and offers it
+  again at every sync, so each sync exits 1 until the CLI is updated too.
+- **A damaged all-day file is now refused, not skipped.** With `runs_and_captures_only`, a
+  `monitoring_b` file the decoder cannot read to its end used to be skipped as `non_activity`
+  from its first bytes alone. It is now a 400 (or a 413 when it exceeds a decode ceiling) with the
+  decoder's reason, so a day whose reading may be lost is visible. A `monitoring_b` file that
+  decodes and holds no usable reading is skipped as before.
+
 ## 2026-11-09 through 2026-11-10 — Sprint 027: Breakdown episodes, and a named 409 for a damaged saved load
 
 ### Breakdown episodes

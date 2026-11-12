@@ -1,7 +1,7 @@
 space,file,line,old_citation,new_id
-repo,runcoach-api/src/runcoach_api/main.py,630,§5.4 (iii),HRV-22
-repo,runcoach-api/src/runcoach_api/main.py,634,§5.4 (iii),HRV-22
-repo,runcoach-api/src/runcoach_api/main.py,644,§5.4,HRV-31
+repo,runcoach-api/src/runcoach_api/main.py,717,§5.4 (iii),HRV-22
+repo,runcoach-api/src/runcoach_api/main.py,721,§5.4 (iii),HRV-22
+repo,runcoach-api/src/runcoach_api/main.py,731,§5.4,HRV-31
 repo,runcoach-api/src/runcoach_api/schemas.py,220,§1.6,PRIN-12
 repo,runcoach-api/src/runcoach_api/schemas.py,341,1.6,PRIN-12
 repo,runcoach-api/src/runcoach_api/schemas.py,462,1.7,PRIN-14
@@ -210,10 +210,10 @@ repo,runcoach-api/tests/test_source_change_rule_sweep.py,1489,Sec 5.4,HRV-44
 repo,runcoach-api/tests/test_spec_cost_figures.py,8,research/00:220,literal
 repo,runcoach-api/tests/test_spec_cost_figures.py,37,§1.7,PRIN-14
 repo,runcoach-api/tests/test_spec_cost_figures.py,206,5.4,FIG-01
-repo,runcoach-api/src/runcoach_api/main.py,460,,PRIN-27
-repo,runcoach-api/src/runcoach_api/main.py,664,,PRIN-27
-repo,runcoach-api/src/runcoach_api/main.py,460,,PRIN-24
-repo,runcoach-api/src/runcoach_api/main.py,663,,PRIN-24
+repo,runcoach-api/src/runcoach_api/main.py,547,,PRIN-27
+repo,runcoach-api/src/runcoach_api/main.py,751,,PRIN-27
+repo,runcoach-api/src/runcoach_api/main.py,547,,PRIN-24
+repo,runcoach-api/src/runcoach_api/main.py,750,,PRIN-24
 repo,runcoach-api/src/runcoach_api/schemas.py,50,,PRIN-27
 repo,runcoach-api/src/runcoach_api/schemas.py,484,,PRIN-27
 repo,runcoach-api/src/runcoach_api/schemas.py,50,,PRIN-24

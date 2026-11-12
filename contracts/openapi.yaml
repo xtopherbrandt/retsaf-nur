@@ -26,9 +26,9 @@ openapi: 3.1.0
 # GET /metrics/load (F018) is computed on read from those saved loads.
 # POST /sessions carries the F004 `resting_capture` flag and the F022
 # `runs_and_captures_only` switch (a file its rule does not keep is a 200
-# IngestSkipped); SessionDetail carries the resolved, nullable
+# IngestSkipped; a `monitoring_b` file with a resting heart rate reading a
+# 200 IngestRestingHr, F036); SessionDetail carries the resolved, nullable
 # `resting_rmssd_ms` (see its schema + x-invariant).
-#
 #
 # OPEN backend alignments this contract assumes (see ui-development-plan.md):
 #   1. GET /sessions/{id} gets a typed SessionDetail response_model
@@ -43,7 +43,7 @@ openapi: 3.1.0
 
 info:
   title: Run Coaching System — UI↔Engine API
-  version: 0.6.0-draft
+  version: 0.7.0-draft
   description: >
     Target contract for the athlete-facing web + mobile UI. Read/write surface
     over the deterministic coaching engine. The engine is the single source of
@@ -597,6 +597,20 @@ paths:
       tags: [Sessions]
       operationId: ingestSession
       summary: Ingest a Garmin FIT file into the canonical record (manual-upload path)
+      description: >
+        A watch's all-day file (file_id type `monitoring_b`, F036) is decoded to its end and
+        read for the daily resting heart rate the watch wrote, with or without
+        `runs_and_captures_only`. One or more usable readings are written, all in one
+        transaction, one row per local day and watch, and the reply is a 200 IngestRestingHr:
+        one `days` entry per local day, ordered by `day`, each the file's reading and `stored`,
+        `updated` or `unchanged` (the stored row stands; the entry still shows the file's
+        reading). The same file again is a 200 with every day `unchanged`, never a 409.
+        `resting_capture` with such a file is a 422 and nothing is written. A file the decoder
+        refuses is refused whole, with or without the switch: a 400, or a 413 for a decode
+        ceiling, with the decoder's reason. A file with no usable reading is answered as any
+        other non-activity file: with the switch the 200 IngestSkipped, without it the
+        activity pipeline's own reply. The figures are Garmin's own, stored as written and
+        shown only.
       x-readiness: implemented
       x-owner-spec: "spec/02; runcoach-api F003"
       x-story: [sync-completed-from-garmin]
@@ -643,9 +657,14 @@ paths:
             Skipped, nothing stored: with `runs_and_captures_only`, the file is not
             an activity, or it is neither a run nor a recognised resting capture;
             with or without it, an HRV_STATUS file that holds no night (`no_night`).
+            Or IngestRestingHr: a `monitoring_b` file's daily resting heart rate readings,
+            stored or already held, with or without `runs_and_captures_only`.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/IngestSkipped" }
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/IngestSkipped" }
+                  - { $ref: "#/components/schemas/IngestRestingHr" }
         "400":
           description: Not a FIT file / parse failure / a required canonical field could not be determined / an overnight HRV series refused (two values at one timestamp, two summaries) / (with `runs_and_captures_only`) a file_id the screen fails
           content: { text/plain: { schema: { type: string } } }
@@ -1751,6 +1770,78 @@ components:
         filter_applied:
           type: boolean
           description: Whether the upload was sent with `runs_and_captures_only`.
+
+    IngestRestingHr:
+      type: object
+      description: >
+        ingestSession's 200 for a `monitoring_b` file with one or more usable resting heart
+        rate readings, with or without `runs_and_captures_only`. A `monitoring_b` file with no
+        usable reading is not answered with this body.
+      required: [resting_hr, file_type, filter_applied, days]
+      properties:
+        resting_hr: { type: boolean, enum: [true] }
+        file_type: { type: string, enum: [monitoring_b] }
+        filter_applied:
+          type: boolean
+          description: Whether the upload was sent with `runs_and_captures_only`.
+        days:
+          type: array
+          items: { $ref: "#/components/schemas/RestingHrDay" }
+          description: >
+            One entry per local day the file gives a usable reading for, ordered by `day`.
+            Each entry is the file's best reading for that day and what the store did with
+            it. An `unchanged` entry shows the file's reading, not the stored row: the stored
+            row stands and may hold other figures.
+      example:
+        resting_hr: true
+        file_type: monitoring_b
+        filter_applied: true
+        days:
+          - day: "2031-03-04"
+            watch: fr235
+            watch_serial: 1234567
+            state: settled
+            garmin_day_bpm: 47
+            garmin_7day_avg_bpm: null
+            change: stored
+
+    RestingHrDay:
+      type: object
+      description: >
+        One local day of an IngestRestingHr reply: the file's best reading for it and what the
+        store did.
+      required: [day, watch, watch_serial, state, garmin_day_bpm, garmin_7day_avg_bpm, change]
+      properties:
+        day:
+          type: string
+          format: date
+          description: The local day the reading belongs to, by the watch's own clock.
+        watch:
+          type: string
+          description: "The watch's product name as the FIT profile names it, or its product number as a string."
+        watch_serial:
+          type: integer
+          description: "The watch's serial number, from the file's `file_id`."
+        state:
+          type: string
+          enum: [settled, not_final]
+          description: >
+            `settled`: the reading the watch wrote at local midnight, closing the day.
+            `not_final`: a reading from earlier in the day, which a later file of the same
+            watch can replace.
+        garmin_day_bpm:
+          type: integer
+          description: "The day's own resting heart rate as the watch wrote it, in bpm."
+        garmin_7day_avg_bpm:
+          type: integer
+          nullable: true
+          description: "Garmin's 7-day average resting heart rate as the watch wrote it, in bpm; null when absent."
+        change:
+          type: string
+          enum: [stored, updated, unchanged]
+          description: >
+            `stored`: the day had no row for this watch. `updated`: the reading outranked the
+            stored row and replaced it. `unchanged`: the stored row stands.
 
     SessionDetail:
       type: object

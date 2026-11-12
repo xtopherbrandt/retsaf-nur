@@ -3,7 +3,7 @@
 ``check_drift.py`` compares paths, methods, success codes and required request fields only, so the
 operations' tags, readiness and response codes, and the live bodies, are checked here. The six
 operations are ``x-readiness: implemented`` under the ``Episodes`` tag, which is in the top-level
-tag list; ``info.version`` stays ``0.6.0-draft``. ``tests/support/contract_validate.py`` validates
+tag list; they did not move ``info.version`` (``0.7.0-draft``). ``tests/support/contract_validate.py`` validates
 the live ``POST``, ``GET`` and ``PUT`` episode bodies against ``Episode``, the list against
 ``EpisodeList``, the suggestions over reference section 6's fixture A against
 ``EpisodeSuggestions``, and three real 422s against the shared ``RequestValidationError``. The
@@ -174,7 +174,7 @@ def test_episodes_is_in_the_top_level_tag_list(contract: dict) -> None:
 
 def test_info_version_is_unchanged(contract: dict) -> None:
     print(f"  info.version: {contract['info']['version']}")
-    assert contract["info"]["version"] == "0.6.0-draft"
+    assert contract["info"]["version"] == "0.7.0-draft"
 
 
 # ---------------------------------------------------------------------------

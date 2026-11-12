@@ -107,7 +107,7 @@ def test_goal_operations_are_implemented(contract: dict, served: dict) -> None:
     tags, the optional ``as_of`` on ``getGoal`` and ``previewGoal`` and none on ``setGoal``, the
     request body components, the success schema, the shared 422 and the 404, and a 500 for the load
     chart beside the served codes. The Goal tag says so, ``GoalContract.status`` is the served two
-    values, and the version is ``0.6.0-draft``."""
+    values, and the version is ``0.7.0-draft``."""
     for path, method, operation_id, success, body in OPERATIONS:
         op = contract["paths"][path][method]
         built = served["paths"][path][method]
@@ -133,7 +133,7 @@ def test_goal_operations_are_implemented(contract: dict, served: dict) -> None:
         }
         assert op["responses"]["422"] == VALIDATION_422 == contract["paths"]["/state"]["get"]["responses"]["422"]
         assert "chart" in op["responses"]["500"]["description"]
-    assert contract["info"]["version"] == "0.6.0-draft"
+    assert contract["info"]["version"] == "0.7.0-draft"
     [tag] = [t for t in contract["tags"] if t["name"] == "Goal"]
     print(f"  Goal tag: {tag['description']}")
     assert "x-readiness: implemented" in tag["description"]

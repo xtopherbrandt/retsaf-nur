@@ -9,10 +9,12 @@ that declaration turns the success-code comparison red.
 
 The route's ``response_model`` is ``IngestResponse`` alone and the 200 is declared in
 ``responses=``, so the served 201 is exactly a ``$ref`` to ``IngestResponse`` (a 201 never carries
-``IngestSkipped``) and the 200 a ``$ref`` to ``IngestSkipped``; the skip branches return a
-``JSONResponse`` of their own. The components are walked property by property with
-``tests/support/contract_walk.py`` (which compares ``required`` too, and reads the 201's optional
-``filter_applied`` and ``replaced_session_id`` as non-nullable).
+a 200 body) and the 200 names ``IngestSkipped`` and ``IngestRestingHr`` and nothing else: FastAPI
+serves the two-model 200 as ``anyOf``, the contract writes it ``oneOf``. The skip branches and the
+monitoring branch return a ``JSONResponse`` of their own. ``IngestResponse`` and ``IngestSkipped``
+are walked property by property with ``tests/support/contract_walk.py`` (which compares
+``required`` too, and reads the 201's optional ``filter_applied`` and ``replaced_session_id`` as
+non-nullable); ``IngestRestingHr`` is walked in ``test_resting_hr_contract.py``.
 """
 
 from __future__ import annotations
@@ -30,9 +32,9 @@ REF_PREFIX = "#/components/schemas/"
 
 SUCCESS_CODES = {"200", "201"}
 MULTIPART_FIELDS = {"file", "resting_capture", "runs_and_captures_only"}
-# The component each success code returns: the 201 an ingested session, the 200 a file the
-# switch's rule does not keep.
-SUCCESS_COMPONENT = {"201": "IngestResponse", "200": "IngestSkipped"}
+# The components each success code offers: the 201 an ingested session alone; the 200 a file the
+# switch's rule does not keep, or a monitoring file's resting heart rate readings.
+SUCCESS_COMPONENTS = {"201": {"IngestResponse"}, "200": {"IngestSkipped", "IngestRestingHr"}}
 
 
 def _load_support(name: str):
@@ -60,11 +62,22 @@ def _resolve(doc: dict, schema: dict) -> dict:
     return schema
 
 
-def _named(schema: dict) -> tuple[str | None, set[str]]:
-    """A response schema's own ``$ref`` component and every component its ``anyOf`` names."""
-    own = schema["$ref"][len(REF_PREFIX) :] if "$ref" in schema else None
-    union = {branch["$ref"][len(REF_PREFIX) :] for branch in schema.get("anyOf", [])}
-    return own, union
+def _named(schema: dict, union_key: str) -> set[str]:
+    """The components a response schema offers: its own ``$ref``, or each ``$ref`` of its union.
+
+    ``union_key`` is the one spelling the document may use for a union (``anyOf`` served, ``oneOf``
+    in the contract). A schema of any other shape, a branch that is not a bare ``$ref`` or a union
+    of one branch offers nothing this reads, and fails here.
+    """
+    if "$ref" in schema:
+        assert set(schema) == {"$ref"}, schema
+        return {schema["$ref"][len(REF_PREFIX) :]}
+    assert set(schema) - {"title"} == {union_key}, schema
+    branches = schema[union_key]
+    assert len(branches) > 1 and all(set(branch) == {"$ref"} for branch in branches), schema
+    names = [branch["$ref"][len(REF_PREFIX) :] for branch in branches]
+    assert len(set(names)) == len(names), names
+    return set(names)
 
 
 def test_contract_and_served_route_agree_on_codes_and_components() -> None:
@@ -81,15 +94,13 @@ def test_contract_and_served_route_agree_on_codes_and_components() -> None:
     print(f"  success codes: contract {sorted(ours)}, served {sorted(theirs)}")
     assert ours == theirs == SUCCESS_CODES, (sorted(ours), sorted(theirs))
 
-    # Each success code names its component in both documents.
-    for code, component in SUCCESS_COMPONENT.items():
+    # Each success code offers the same components in both documents, and no other.
+    for code, components in SUCCESS_COMPONENTS.items():
         contract_schema = op["responses"][code]["content"]["application/json"]["schema"]
         served_schema = built_op["responses"][code]["content"]["application/json"]["schema"]
-        own, union = _named(served_schema)
-        print(f"  {code}: contract {contract_schema}, served $ref {own} anyOf {sorted(union)}")
-        assert contract_schema == {"$ref": f"{REF_PREFIX}{component}"}, code
-        assert own == component, (code, own)
-        assert union <= set(SUCCESS_COMPONENT.values()), (code, union)
+        print(f"  {code}: contract {contract_schema}, served {served_schema}")
+        assert _named(contract_schema, "oneOf") == components, code
+        assert _named(served_schema, "anyOf") == components, code
 
     # The multipart fields: the same names, `file` alone required, the two switches booleans.
     body = op["requestBody"]["content"]["multipart/form-data"]["schema"]
@@ -112,7 +123,8 @@ def test_contract_and_served_route_agree_on_codes_and_components() -> None:
 
 
 def test_the_201_serves_ingest_response_alone() -> None:
-    """The served 201 and 200 are each exactly one ``$ref``, and the 201's optional keys are never null.
+    """The served 201 is exactly one ``$ref``, the served 200 its two bodies, and the 201's optional
+    keys are never null.
 
     A ``response_model`` union merged with ``responses=`` served the 201 as ``anyOf [IngestResponse,
     IngestSkipped]``; this pins the literal schemas, so the union coming back goes red.
@@ -122,7 +134,10 @@ def test_the_201_serves_ingest_response_alone() -> None:
     served = {code: responses[code]["content"]["application/json"]["schema"] for code in sorted(SUCCESS_CODES)}
     print(f"  served success schemas: {served}")
     assert served == {
-        "200": {"$ref": f"{REF_PREFIX}IngestSkipped"},
+        "200": {
+            "anyOf": [{"$ref": f"{REF_PREFIX}IngestSkipped"}, {"$ref": f"{REF_PREFIX}IngestRestingHr"}],
+            "title": "Response 200 Create Session Sessions Post",
+        },
         "201": {"$ref": f"{REF_PREFIX}IngestResponse"},
     }
     response = built["components"]["schemas"]["IngestResponse"]

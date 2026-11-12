@@ -10,7 +10,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from runcoach_api import __version__, db
 from runcoach_api.imports.archive import screen_file_id
-from runcoach_api.ingestion import overnight
+from runcoach_api.ingestion import fit_parser, overnight
+from runcoach_api.ingestion.daily_resting_hr import MONITORING_FILE_TYPE, day_readings
 from runcoach_api.ingestion.exceptions import (
     DuplicateSessionError,
     FitParseFailure,
@@ -33,7 +34,9 @@ from runcoach_api.schemas import (
     HrvTrendResponse,
     IncludedReading,
     IngestResponse,
+    IngestRestingHr,
     IngestSkipped,
+    RestingHrDay,
     Thresholds,
 )
 
@@ -152,7 +155,12 @@ def health() -> HealthResponse:
     response_model=IngestResponse,
     status_code=201,
     response_model_exclude_none=True,
-    responses={200: {"model": IngestSkipped, "description": "Skipped: nothing stored."}},
+    responses={
+        200: {
+            "model": IngestSkipped | IngestRestingHr,
+            "description": "Skipped: nothing stored. Or a monitoring file's resting heart rate readings.",
+        }
+    },
 )
 def create_session(
     file: UploadFile = File(...),  # noqa: B008 -- FastAPI's parameter idiom
@@ -198,9 +206,25 @@ def create_session(
     above; without the switch a file the screen fails still reaches
     ``ingest_fit_bytes``, so its reply is the pipeline's own.
 
-    Every 200 is a ``JSONResponse`` of ``IngestSkipped`` with ``None`` keys
-    dropped; the route's ``response_model`` is ``IngestResponse`` alone, so the
-    served 201 names that component and nothing else.
+    A watch's all-day file (``file_id`` type ``monitoring_b``, F036) is decoded
+    to its end with ``fit_parser.decode`` and read with
+    ``daily_resting_hr.day_readings``, with or without the switch. One or more
+    usable readings are written by ``db.persist_resting_hr``, all in one
+    transaction, and the reply is a 200 ``IngestRestingHr``: one ``days`` entry
+    per local day, ordered by ``day``, each the file's reading and ``stored``,
+    ``updated`` or ``unchanged`` (the stored row stands; the entry still shows
+    the file's reading). The same file again is a 200 with every day
+    ``unchanged``, never a 409. ``resting_capture`` with such a file is a 422
+    and nothing is written. A file the decoder refuses is refused whole, with
+    or without the switch: a 400, or a 413 for a decode ceiling, with the
+    decoder's reason. A file with no usable reading is answered as any other
+    ``non_activity`` file: with the switch the 200 ``IngestSkipped``, without it
+    the pipeline's own reply.
+
+    Every 200 is a ``JSONResponse``, of ``IngestSkipped`` with ``None`` keys
+    dropped or of ``IngestRestingHr`` with every key served; the route's
+    ``response_model`` is ``IngestResponse`` alone, so the served 201 names
+    that component and nothing else.
     """
     raw = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
@@ -231,6 +255,12 @@ def create_session(
                 ]
             )
         return _create_night(raw, filter_applied=runs_and_captures_only)
+    if screen.outcome == "non_activity" and screen.file_type == MONITORING_FILE_TYPE:
+        stored = _create_resting_hr(
+            raw, resting_capture=resting_capture, filter_applied=runs_and_captures_only
+        )
+        if stored is not None:
+            return stored
     kept_sessions: list = []
     try:
         if not runs_and_captures_only:
@@ -271,7 +301,7 @@ def create_session(
 
 
 def _skipped(**fields) -> Response:
-    """``POST /sessions``'s 200: an ``IngestSkipped`` body, its ``None`` keys dropped.
+    """``POST /sessions``'s 200 for a skip: an ``IngestSkipped`` body, its ``None`` keys dropped.
 
     A ``JSONResponse`` of its own, so the route's ``response_model`` stays
     ``IngestResponse`` alone. JSONResponse is imported with the /me routes
@@ -279,6 +309,63 @@ def _skipped(**fields) -> Response:
     """
     body = IngestSkipped(skipped=True, **fields)
     return JSONResponse(status_code=200, content=body.model_dump(mode="json", exclude_none=True))
+
+
+def _create_resting_hr(raw: bytes, *, resting_capture: bool, filter_applied: bool) -> Response | None:
+    """The monitoring path of ``POST /sessions`` (the replies are in its docstring).
+
+    ``None`` when the file decodes and holds no usable reading: the caller then
+    answers as for any other ``non_activity`` file. A header error the decoder
+    raises for bytes after the file's CRC is not one ``http_status_detail``
+    maps, and escapes here as it does on the activity path.
+    """
+    try:
+        readings = day_readings(fit_parser.decode(raw))
+    except (NotAFitFileError, FitParseFailure, TooManyRecordsError) as exc:
+        status, detail = http_status_detail(exc)
+        raise HTTPException(status, detail) from exc
+    if not readings:
+        return None
+    if resting_capture:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("body", "resting_capture"),
+                    "msg": (
+                        "Value error, resting_capture cannot be declared for a monitoring file"
+                        " with a resting heart rate reading"
+                    ),
+                    "input": resting_capture,
+                }
+            ]
+        )
+    conn = db.get_connection()
+    try:
+        # As ingest_fit_bytes does: a store the lifespan never initialised gains its tables here.
+        db.init_schema(conn)
+        changes = db.persist_resting_hr(conn, readings)
+    finally:
+        conn.close()
+    body = IngestRestingHr(
+        resting_hr=True,
+        file_type=MONITORING_FILE_TYPE,
+        filter_applied=filter_applied,
+        days=[
+            RestingHrDay(
+                day=reading.day,
+                watch=reading.watch,
+                watch_serial=reading.watch_serial,
+                state=reading.state,
+                garmin_day_bpm=reading.garmin_day_bpm,
+                garmin_7day_avg_bpm=reading.garmin_7day_avg_bpm,
+                change=change,
+            )
+            for reading, change in changes
+        ],
+    )
+    # Every key is served: an absent 7-day figure is null, not dropped.
+    return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
 
 
 def _create_night(raw: bytes, *, filter_applied: bool) -> IngestResponse | Response:

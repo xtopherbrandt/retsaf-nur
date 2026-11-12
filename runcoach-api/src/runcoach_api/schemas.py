@@ -640,6 +640,60 @@ class HrvTrendResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# POST /sessions: the 200 for a watch's all-day file (F036)
+#
+# The figures are Garmin's own, stored as written and shown only: no metric
+# reads them (F036 ruling R5).
+# ---------------------------------------------------------------------------
+
+
+class RestingHrDay(BaseModel):
+    """One local day of an ``IngestRestingHr`` reply: the file's best reading for it and what the store did."""
+
+    day: datetime.date = Field(description="The local day the reading belongs to, by the watch's own clock.")
+    watch: str = Field(
+        description="The watch's product name as the FIT profile names it, or its product number as a string."
+    )
+    watch_serial: int = Field(description="The watch's serial number, from the file's `file_id`.")
+    state: Literal["settled", "not_final"] = Field(
+        description=(
+            "`settled`: the reading the watch wrote at local midnight, closing the day. `not_final`: a reading "
+            "from earlier in the day, which a later file of the same watch can replace."
+        )
+    )
+    garmin_day_bpm: int = Field(description="The day's own resting heart rate as the watch wrote it, in bpm.")
+    # Required and nullable: the key is always served, as null when the message has no 7-day figure.
+    garmin_7day_avg_bpm: int | None = Field(
+        description="Garmin's 7-day average resting heart rate as the watch wrote it, in bpm; null when absent."
+    )
+    change: Literal["stored", "updated", "unchanged"] = Field(
+        description=(
+            "`stored`: the day had no row for this watch. `updated`: the reading outranked the stored row and "
+            "replaced it. `unchanged`: the stored row stands."
+        )
+    )
+
+
+class IngestRestingHr(BaseModel):
+    """``POST /sessions``'s 200 for a ``monitoring_b`` file with one or more usable resting heart rate readings.
+
+    Served with or without ``runs_and_captures_only``; ``filter_applied`` says whether the switch
+    was sent. A ``monitoring_b`` file with no usable reading is not answered with this body.
+    """
+
+    resting_hr: Literal[True]
+    file_type: Literal["monitoring_b"]
+    filter_applied: bool = Field(description="Whether the upload was sent with `runs_and_captures_only`.")
+    days: list[RestingHrDay] = Field(
+        description=(
+            "One entry per local day the file gives a usable reading for, ordered by `day`. Each entry is the "
+            "file's best reading for that day and what the store did with it. An `unchanged` entry shows the "
+            "file's reading, not the stored row: the stored row stands and may hold other figures."
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
 # GET /sessions/{session_id}/features (F013)
 #
 # The response ``metrics.session_features.compute_session_features`` builds,
