@@ -35,7 +35,9 @@ route reads, each driven through the route.
 | ``since=2025-05-17``, ``since=2030-01-01``, ``until=2022-12-24``, ``since=2022-12-26&until=2025-05-14`` | 200, ``rows: []`` | ``test_an_empty_range_and_an_empty_table_serve_no_rows`` |
 | a store whose table is empty | 200, ``rows: []`` | the same test |
 | a store the app never started on (no table at all) | 200, ``rows: []``, and no table is made | ``test_a_store_with_no_table_serves_no_rows_and_gets_no_table`` |
+| a started store whose read fails with another store error (``database is locked``, ``no such table: sessions``; a stand-in for ``db.list_resting_hr`` raises it) | the bare 500, no ``rows`` body: only this table's absence is served as no rows | ``test_a_store_error_other_than_no_table_is_not_served_as_no_rows`` |
 | a started store with ``daily_resting_hr`` dropped | 200, ``rows: []``, the table still absent, the file's bytes unchanged | ``test_the_read_writes_nothing`` |
+| AC9's three values, each on the parameter AC9 names it on (``since=2022-12-5``, ``until=20221225``, ``until=2022-02-30``) | 422 on that parameter | ``test_the_values_ac9_names_are_refused`` |
 | ``since`` or ``until`` not zero-padded (``2022-12-5``), with no dashes (``20221225``), a date-time, with a space or a line feed around it, in digits that are not ASCII | 422 on that parameter | ``test_a_malformed_since_is_422_on_since``, ``test_a_malformed_or_unreal_until_is_422_on_until`` |
 | ``since=`` or ``until=`` (empty) | 422 on that parameter: an empty value is not read as absent | the same two tests |
 | well-formed, not a real date (``2022-02-30``, ``0000-01-01``, month 13) | 422 on that parameter | the same two tests |
@@ -52,6 +54,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -152,6 +155,12 @@ OFF_PATTERN = {
     "slashes",
     "a-word",
 }
+
+#: The store's words when ``daily_resting_hr`` is absent: the one error the route serves as no rows.
+NO_TABLE = f"no such table: {TABLE}"
+#: SQLite's words for two store errors that are not that one: a locked store, and another table
+#: absent. Both were read from ``sqlite3`` on a scratch file when they were typed here.
+OTHER_STORE_ERRORS = ("database is locked", "no such table: sessions")
 
 
 def _fixture(name: str) -> bytes:
@@ -432,6 +441,35 @@ def test_a_store_with_no_table_serves_no_rows_and_gets_no_table() -> None:
     assert _tables() == 0
 
 
+@pytest.mark.parametrize("message", OTHER_STORE_ERRORS)
+def test_a_store_error_other_than_no_table_is_not_served_as_no_rows(
+    monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    """Only a store that has no ``daily_resting_hr`` table yet is served as no rows. Any other
+    store error, a locked store or another table's absence among them, is the bare 500 every
+    route gives: a store that could not be read is never answered as a store with no data. The
+    error is a stand-in's: ``db.list_resting_hr``, as the route reads it, is replaced by a
+    function that raises it, on a started store that has the table."""
+    assert NO_TABLE not in message
+    calls: list[tuple] = []
+
+    def refuse(conn: sqlite3.Connection, since=None, until=None) -> list[dict]:
+        calls.append((since, until))
+        raise sqlite3.OperationalError(message)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert _tables(TABLE) == 1
+        assert _get(client) == {"rows": []}
+        monkeypatch.setattr(db, "list_resting_hr", refuse)
+        response = client.get(PATH)
+
+    print(f"  {message!r}: status {response.status_code}, stand-in calls {len(calls)}")
+    assert response.status_code == 500, response.status_code
+    assert "rows" not in response.text
+    assert response.text == "Internal Server Error"
+    assert calls == [(None, None)]
+
+
 @pytest.mark.parametrize("label", list(NOT_A_DATE))
 def test_a_malformed_since_is_422_on_since(label: str) -> None:
     """AC9: a ``since`` that is not a ``YYYY-MM-DD`` calendar date is a 422 ``value_error`` on
@@ -452,12 +490,35 @@ def test_a_malformed_since_is_422_on_since(label: str) -> None:
     assert _refusal(both_bad, "since", value) == entry
 
 
-def test_the_two_since_values_ac9_names_are_refused() -> None:
-    """AC9's own value, by name: ``since=2022-12-5`` (and the table above holds it)."""
+def test_the_values_ac9_names_are_refused() -> None:
+    """AC9's own three values, each sent alone on the parameter AC9 names it on, typed as AC9
+    writes them: ``since=2022-12-5`` is a 422 ``value_error`` on ``["query", "since"]``, and
+    ``until=20221225`` and ``until=2022-02-30`` are each one on ``["query", "until"]``. The
+    table above holds each of the three, so the two tests that walk it send them too."""
     assert NOT_A_DATE["not-zero-padded"] == "2022-12-5"
     assert NOT_A_DATE["no-dashes"] == "20221225"
     assert NOT_A_DATE["february-30"] == "2022-02-30"
     assert set(NOT_A_DATE) > OFF_PATTERN
+    with TestClient(app) as client:
+        _post_all(client, "rhr_two_watches_fr945")
+        # The store has a row a 200 would serve, so a refusal is not an empty read.
+        served = len(_get(client)["rows"])
+        assert served >= 1
+        not_zero_padded = client.get(PATH, params={"since": "2022-12-5"})
+        no_dashes = client.get(PATH, params={"until": "20221225"})
+        february_30 = client.get(PATH, params={"until": "2022-02-30"})
+
+    entries = [
+        _refusal(not_zero_padded, "since", "2022-12-5"),
+        _refusal(no_dashes, "until", "20221225"),
+        _refusal(february_30, "until", "2022-02-30"),
+    ]
+    print(f"  rows a 200 would serve: {served}")
+    for entry in entries:
+        print(f"  {entry['loc']} {entry['input']!a}: {entry['msg']!a}")
+    # The first two are off the pattern; the third has its shape and is no day of the calendar.
+    assert entries[0]["msg"] == "Value error, '2022-12-5' is not a YYYY-MM-DD date"
+    assert entries[1]["msg"] == "Value error, '20221225' is not a YYYY-MM-DD date"
 
 
 @pytest.mark.parametrize("label", list(NOT_A_DATE))
