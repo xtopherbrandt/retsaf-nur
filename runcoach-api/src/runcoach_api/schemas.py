@@ -693,6 +693,42 @@ class IngestRestingHr(BaseModel):
     )
 
 
+class RestingHrRow(BaseModel):
+    """One stored daily resting heart rate row as ``GET /resting-hr`` serves it: one local day of one watch.
+
+    Every column of the stored row but the file's creation time. The two figures are Garmin's own.
+    """
+
+    day: datetime.date = Field(description="The local day the reading belongs to, by the watch's own clock.")
+    watch_serial: int = Field(description="The watch's serial number, from the file's `file_id`. No rule reads it.")
+    watch: str = Field(
+        description="The watch's product name as the FIT profile names it, or its product number as a string."
+    )
+    state: Literal["settled", "not_final"] = Field(
+        description=(
+            "`settled`: the reading the watch wrote at local midnight, closing the day. `not_final`: a reading "
+            "from earlier in the day, replaced when the closing reading arrives."
+        )
+    )
+    garmin_day_bpm: int = Field(description="The day's own resting heart rate as the watch wrote it, in bpm.")
+    # Required and nullable: the key is always served, as null when the stored row has no 7-day figure.
+    garmin_7day_avg_bpm: int | None = Field(
+        description="Garmin's 7-day average resting heart rate as the watch wrote it, in bpm; null when absent."
+    )
+    reading_time: datetime.datetime = Field(description="When the watch wrote the reading, in UTC.")
+    utc_offset_s: int = Field(
+        description="The watch's own clock less UTC at the reading, in seconds: what `day` was dated with."
+    )
+
+
+class RestingHrList(BaseModel):
+    """``GET /resting-hr``'s 200: the stored rows, ordered by ``day`` then ``watch_serial``."""
+
+    rows: list[RestingHrRow] = Field(
+        description="One row per local day and watch, ordered by `day` then `watch_serial`; empty when none match."
+    )
+
+
 # ---------------------------------------------------------------------------
 # GET /sessions/{session_id}/features (F013)
 #

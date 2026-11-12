@@ -6,22 +6,22 @@ repo,.claude/rules/project-domain-and-spec-fidelity.md,30,§1.7,PRIN-13
 repo,.claude/rules/project-domain-and-spec-fidelity.md,30,§1.7,PRIN-14
 repo,.claude/rules/project-domain-and-spec-fidelity.md,31,,DOC-01
 repo,.claude/rules/project-api-contract.md,43,,literal
-repo,contracts/openapi.yaml,436,§1.9,GOAL-02
-repo,contracts/openapi.yaml,499,§1.9,GOAL-03
-repo,contracts/openapi.yaml,499,§1.9,GOAL-04
-repo,contracts/openapi.yaml,1006,,PRIN-27
-repo,contracts/openapi.yaml,2576,,PRIN-27
-repo,contracts/openapi.yaml,2679,,PRIN-27
-repo,contracts/openapi.yaml,2678,§1.6,PRIN-12
-repo,contracts/openapi.yaml,2874,§1.6,PRIN-23
-repo,contracts/openapi.yaml,3018,§5.4 (v),HRV-31
-repo,contracts/openapi.yaml,3057,§5.4 (iii),HRV-57
-repo,contracts/openapi.yaml,3077,§5.4 (iii),HRV-22
-repo,contracts/openapi.yaml,3098,§1.7,PRIN-14
-repo,contracts/openapi.yaml,1006,,PRIN-24
-repo,contracts/openapi.yaml,2576,,PRIN-24
-repo,contracts/openapi.yaml,2679,,PRIN-24
-repo,contracts/openapi.yaml,2844,,PRIN-24
+repo,contracts/openapi.yaml,438,§1.9,GOAL-02
+repo,contracts/openapi.yaml,501,§1.9,GOAL-03
+repo,contracts/openapi.yaml,501,§1.9,GOAL-04
+repo,contracts/openapi.yaml,1008,,PRIN-27
+repo,contracts/openapi.yaml,2619,,PRIN-27
+repo,contracts/openapi.yaml,2722,,PRIN-27
+repo,contracts/openapi.yaml,2721,§1.6,PRIN-12
+repo,contracts/openapi.yaml,2917,§1.6,PRIN-23
+repo,contracts/openapi.yaml,3061,§5.4 (v),HRV-31
+repo,contracts/openapi.yaml,3100,§5.4 (iii),HRV-57
+repo,contracts/openapi.yaml,3120,§5.4 (iii),HRV-22
+repo,contracts/openapi.yaml,3141,§1.7,PRIN-14
+repo,contracts/openapi.yaml,1008,,PRIN-24
+repo,contracts/openapi.yaml,2619,,PRIN-24
+repo,contracts/openapi.yaml,2722,,PRIN-24
+repo,contracts/openapi.yaml,2887,,PRIN-24
 repo,runcoach-api/tests/data/research00_census.csv,52,§3.7,literal
 repo,runcoach-api/tests/data/research00_census.csv,60,§1.7,literal
 repo,runcoach-api/tests/data/research00_census.csv,101,PRIN-16,literal

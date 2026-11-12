@@ -19,6 +19,12 @@ notes a response schema, so these tests are the guard on what the 200 offers:
   file's reading;
 - ``info.version`` is ``0.7.0-draft``.
 
+``GET /resting-hr`` (AC9, the route half of AC13) is checked the same way, in the file's last
+section: ``listRestingHr`` is ``implemented`` under the ``Resting HR`` tag in both documents with
+the same parameters, response codes and components; the tag is in the top-level list once; the
+operation's description states the two limits of reference section 7 in both documents; and the
+rows the route serves validate against ``RestingHrList``, a refusal against the shared 422.
+
 The replies validated are served by the app on the scratch store of ``conftest.py``: one for a
 fixture of ``tests/fixtures/monitoring/`` and one for a hand-built file with a made-up watch and
 no 7-day figure (``tests/support/monitoring_fit.py``). The skips are served for the bare files of
@@ -313,3 +319,243 @@ def test_no_serial_of_a_fixture_is_written_outside_the_tests() -> None:
     example = _contract()["components"]["schemas"]["IngestRestingHr"]["example"]
     assert contract_validate.validate(_contract(), {"$ref": f"{REF_PREFIX}IngestRestingHr"}, example) == []
     assert [entry["watch_serial"] for entry in example["days"]] == [1234567]
+    # The rows' example: the same made-up watch on two days in 2031, valid against its component.
+    rows = _contract()["components"]["schemas"]["RestingHrList"]["example"]
+    assert contract_validate.validate(_contract(), {"$ref": f"{REF_PREFIX}RestingHrList"}, rows) == []
+    assert [(row["watch_serial"], row["day"][:4]) for row in rows["rows"]] == [(1234567, "2031"), (1234567, "2031")]
+
+
+# ---------------------------------------------------------------------------
+# GET /resting-hr: the operation, the tag and the rows (F036 AC9, AC13)
+# ---------------------------------------------------------------------------
+
+LIST_PATH = "/resting-hr"
+ROW_FIELDS = (
+    "day",
+    "watch_serial",
+    "watch",
+    "state",
+    "garmin_day_bpm",
+    "garmin_7day_avg_bpm",
+    "reading_time",
+    "utc_offset_s",
+)
+VALIDATION_422 = {"$ref": "#/components/responses/RequestValidationError"}
+#: The two limits of reference section 7, as the description words them (backticks dropped).
+THE_TWO_LIMITS = (
+    (
+        "A row is dated by the watch's own clock, while runs are dated by the configured time zone "
+        "(athlete_timezone), so on travel days the two calendars can differ by a day."
+    ),
+    "the level steps down across the watch change, so compare within one watch, not across the two.",
+)
+#: What the description also says: whose the figures are, and what becomes of a not-final row.
+ALSO_STATED = (
+    "The two figures are Garmin's own, as the watch wrote them: stored and shown, and read by no metric.",
+    "A not_final row is a reading from before the day closed; it is replaced when the closing reading arrives.",
+)
+
+
+def _plain(text: str) -> str:
+    """Whitespace flattened and backticks dropped: the docstring marks a name, the YAML does not."""
+    return _flat(text).replace("`", "")
+
+
+def _parameters(operation: dict) -> list[tuple]:
+    """An operation's query parameters as (name, in, required, type, format, description)."""
+    return [
+        (
+            parameter["name"],
+            parameter["in"],
+            parameter["required"],
+            contract_walk.normalised(parameter["schema"])["type"],
+            contract_walk.normalised(parameter["schema"])["format"],
+            parameter["description"],
+        )
+        for parameter in operation["parameters"]
+    ]
+
+
+def test_the_route_is_implemented_under_the_resting_hr_tag() -> None:
+    """``listRestingHr`` is ``implemented`` under the ``Resting HR`` tag alone, in the contract and
+    in the served document: the same operation id, response codes, parameters and 200 schema, the
+    shared 422, and the two components the same property by property."""
+    contract = _contract()
+    built = app.openapi()
+    assert set(contract["paths"][LIST_PATH]) == set(built["paths"][LIST_PATH]) == {"get"}
+    op = contract["paths"][LIST_PATH]["get"]
+    served = built["paths"][LIST_PATH]["get"]
+    print(f"  {op['x-readiness']}, {op['tags']}, contract {sorted(op['responses'])}, served {sorted(served['responses'])}")
+    assert op["x-readiness"] == "implemented"
+    assert op["x-owner-spec"] == "runcoach-api F036"
+    assert op["operationId"] == served["operationId"] == "listRestingHr"
+    assert op["tags"] == served["tags"] == ["Resting HR"]
+    assert set(op["responses"]) == set(served["responses"]) == {"200", "422"}
+    for document in (op, served):
+        assert document["responses"]["200"]["content"]["application/json"]["schema"] == {
+            "$ref": f"{REF_PREFIX}RestingHrList"
+        }
+        assert "requestBody" not in document
+    assert op["responses"]["422"] == VALIDATION_422
+
+    # Two optional query parameters, each a date as text, with the same words in both documents.
+    print(f"  parameters: {_parameters(op)}")
+    assert _parameters(op) == _parameters(served)
+    assert [parameter[:5] for parameter in _parameters(op)] == [
+        ("since", "query", False, "string", "date"),
+        ("until", "query", False, "string", "date"),
+    ]
+
+    # The two components are the same in both documents, required lists included.
+    seen, compared = contract_walk.walk(contract, built, ["RestingHrList"])
+    print(f"  {len(compared)} properties over {sorted(seen)}: {compared}")
+    assert seen == {"RestingHrList", "RestingHrRow"}
+    assert set(compared) == {"RestingHrList.rows", *(f"RestingHrRow.{field}" for field in ROW_FIELDS)}
+    for document in (contract, built):
+        schemas = document["components"]["schemas"]
+        assert schemas["RestingHrList"]["required"] == ["rows"]
+        # Every key of a row is required, the 7-day figure too: it is served as null, not dropped.
+        assert sorted(schemas["RestingHrRow"]["required"]) == sorted(ROW_FIELDS)
+        properties = schemas["RestingHrRow"]["properties"]
+        assert list(properties) == list(ROW_FIELDS)
+        assert "file_time_created" not in properties
+        assert contract_walk.normalised(properties["garmin_7day_avg_bpm"]) == {"nullable": True, "type": "integer"}
+        assert contract_walk.normalised(properties["day"]) == {"nullable": False, "type": "string", "format": "date"}
+        assert contract_walk.normalised(properties["reading_time"]) == {
+            "nullable": False,
+            "type": "string",
+            "format": "date-time",
+        }
+        assert contract_walk.normalised(properties["state"])["enum"] == ["not_final", "settled"]
+
+    # The shared 422's description lists the operations that reference it, this one included.
+    shared = _flat(contract["components"]["responses"]["RequestValidationError"]["description"])
+    assert "listRestingHr reference it" in shared
+
+
+def test_the_tag_is_in_the_top_level_list() -> None:
+    """``Resting HR`` is in the contract's top-level tag list once, with a description that says
+    ``x-readiness: implemented``, names the operation and its owner; no other operation uses it."""
+    contract = _contract()
+    names = [tag["name"] for tag in contract["tags"]]
+    print(f"  tags: {names}")
+    assert names.count("Resting HR") == 1
+    [tag] = [tag for tag in contract["tags"] if tag["name"] == "Resting HR"]
+    print(f"  Resting HR tag: {tag['description']}")
+    assert set(tag) == {"name", "description"}
+    assert "x-readiness: implemented for listRestingHr" in tag["description"]
+    assert tag["description"].endswith("Owner: runcoach-api F036.")
+    assert "stored and shown only" in tag["description"]
+    under_the_tag = [
+        operation["operationId"]
+        for methods in contract["paths"].values()
+        for operation in methods.values()
+        if isinstance(operation, dict) and "Resting HR" in operation.get("tags", [])
+    ]
+    assert under_the_tag == ["listRestingHr"]
+    # The served document tags the route with the same name and no other route with it.
+    served_under = [
+        operation["operationId"]
+        for methods in app.openapi()["paths"].values()
+        for operation in methods.values()
+        if "Resting HR" in operation.get("tags", [])
+    ]
+    assert served_under == ["listRestingHr"]
+
+
+def test_the_description_states_the_two_limits() -> None:
+    """The operation's description says, in the contract and in the served document (the route's
+    docstring), the two limits of reference section 7, that the two figures are Garmin's own and
+    that a ``not_final`` row is replaced when the closing reading arrives. It is plain ASCII and
+    holds no figure: the only numbers in it are the feature's, the section's and the 422."""
+    documents = (
+        ("contract", _contract()["paths"][LIST_PATH]["get"]["description"]),
+        ("served", app.openapi()["paths"][LIST_PATH]["get"]["description"]),
+    )
+    for label, description in documents:
+        plain = _plain(description)
+        print(f"  {label}: {plain}")
+        for sentence in (*THE_TWO_LIMITS, *ALSO_STATED):
+            assert sentence in plain, (label, sentence)
+        assert "since and until bound day and are both inclusive" in plain, label
+        assert description.isascii(), label
+        assert set(re.findall(r"\d+", plain)) == {"036", "5", "422"}, label
+
+    # The blocks written for the route add no non-ASCII character to the contract: the tag, the
+    # path and the two components.
+    text = CONTRACT.read_text(encoding="utf-8")
+    start = text.index("  - name: Resting HR")
+    tag = text[start : text.index("\nsecurity:", start)]
+    start = text.index("  /resting-hr:")
+    path = text[start : text.index("\ncomponents:", start)]
+    start = text.index("    RestingHrList:")
+    components = text[start : text.index("    ThresholdPaceParameters:", start)]
+    assert "listRestingHr" in tag and "operationId: listRestingHr" in path and "    RestingHrRow:" in components
+    assert tag.isascii() and path.isascii() and components.isascii()
+
+
+def test_the_rows_validate_against_the_contract() -> None:
+    """The rows the route serves validate against the contract's ``RestingHrList``: rows of both
+    states from three fixtures and a made-up watch's row with a null 7-day figure. An empty reply
+    validates too, a refusal validates against the shared 422, and a body off the contract in one
+    place is reported."""
+    contract = _contract()
+    schema = {"$ref": f"{REF_PREFIX}RestingHrList"}
+    with TestClient(app) as client:
+        for name in ("rhr_two_closings_second", "rhr_two_watches_fr235", "rhr_two_watches_fr945"):
+            _post(client, (MONITORING / f"{name}.fit").read_bytes())
+        _post(client, _built_without_7day())
+        response = client.get(LIST_PATH)
+        empty = client.get(LIST_PATH, params={"since": "2040-01-01"})
+        refused = client.get(LIST_PATH, params={"until": "2031-02-30"})
+    assert (response.status_code, empty.status_code, refused.status_code) == (200, 200, 422)
+    body = response.json()
+
+    # What the body is, so "valid" below is about rows of both states and a null.
+    shape = [(row["day"], row["watch"], row["state"], row["garmin_7day_avg_bpm"] is None) for row in body["rows"]]
+    print(f"  rows: {shape}")
+    assert len(shape) == 5
+    assert {state for _day, _watch, state, _null in shape} == {"settled", "not_final"}
+    assert [null for *_rest, null in shape] == [False, False, False, False, True]
+    assert all(list(row) == list(ROW_FIELDS) for row in body["rows"])
+
+    assert contract_validate.validate(contract, schema, body) == []
+    assert empty.json() == {"rows": []}
+    assert contract_validate.validate(contract, schema, empty.json()) == []
+    # The validator reads no ``format``: the day is a date and the reading time a UTC date-time.
+    for row in body["rows"]:
+        assert datetime.fromisoformat(row["day"]).date().isoformat() == row["day"]
+        assert datetime.fromisoformat(row["reading_time"]).utcoffset() == timedelta(0)
+
+    # The validation can fail: a body off the contract in one place is reported, each place alone.
+    def broken(change) -> list[str]:
+        changed = copy.deepcopy(body)
+        change(changed)
+        return contract_validate.validate(contract, schema, changed)
+
+    assert broken(lambda changed: changed.pop("rows"))
+    assert broken(lambda changed: changed.update(rows=None))
+    assert broken(lambda changed: changed.update(rows=changed["rows"][0]))
+    for key in ROW_FIELDS:
+        assert broken(lambda changed, key=key: changed["rows"][0].pop(key)), key
+    assert broken(lambda changed: changed["rows"][0].update(state="final"))
+    assert broken(lambda changed: changed["rows"][0].update(garmin_day_bpm=None))
+    assert broken(lambda changed: changed["rows"][0].update(watch_serial="1234567"))
+    assert broken(lambda changed: changed["rows"][0].update(utc_offset_s=None))
+    assert broken(lambda changed: changed["rows"][0].update(reading_time=None))
+    assert broken(lambda changed: changed["rows"][0].update(day=20310304))
+    # The 7-day figure alone may be null.
+    assert not broken(lambda changed: changed["rows"][0].update(garmin_7day_avg_bpm=None))
+    assert not broken(lambda changed: changed["rows"][4].update(garmin_7day_avg_bpm=46))
+
+    # The refusal is the shared 422's body. ``contract_validate`` reads no bare ``oneOf``, so
+    # ``loc``'s items (a string or an integer) are checked by hand and the rest by the validator.
+    shared = copy.deepcopy(
+        contract["components"]["responses"]["RequestValidationError"]["content"]["application/json"]["schema"]
+    )
+    loc = shared["properties"]["detail"]["items"]["properties"]["loc"]
+    assert loc["items"] == {"oneOf": [{"type": "string"}, {"type": "integer"}]}
+    loc["items"] = {}
+    print(f"  422: {refused.json()}")
+    assert contract_validate.validate(contract, shared, refused.json()) == []
+    assert [entry["loc"] for entry in refused.json()["detail"]] == [["query", "until"]]

@@ -2752,19 +2752,19 @@ from runcoach_api.schemas import EpisodeSuggestions
 _SINCE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _query_since(since: str | None) -> datetime.date | None:
-    """``since`` as a date: a ``YYYY-MM-DD`` calendar date, else a ``RequestValidationError`` on
-    ``("query", "since")``. A string, not a ``datetime.date`` parameter, because pydantic reads
-    ``20210901`` as a Unix time."""
-    if since is None:
+def _query_since(value: str | None, name: str = "since") -> datetime.date | None:
+    """The query parameter ``name`` as a date: a ``YYYY-MM-DD`` calendar date, else a
+    ``RequestValidationError`` on ``("query", name)``. A string, not a ``datetime.date`` parameter,
+    because pydantic reads ``20210901`` as a Unix time."""
+    if value is None:
         return None
     try:
-        if not _SINCE_DATE.fullmatch(since):
-            raise ValueError(f"{since!r} is not a YYYY-MM-DD date")
-        return datetime.date.fromisoformat(since)
+        if not _SINCE_DATE.fullmatch(value):
+            raise ValueError(f"{value!r} is not a YYYY-MM-DD date")
+        return datetime.date.fromisoformat(value)
     except ValueError as exc:
         raise RequestValidationError(
-            [{"type": "value_error", "loc": ("query", "since"), "msg": f"Value error, {exc}", "input": since}]
+            [{"type": "value_error", "loc": ("query", name), "msg": f"Value error, {exc}", "input": value}]
         ) from exc
 
 
@@ -2868,3 +2868,80 @@ def delete_episode(episode_id: int) -> Response:
     if not removed:
         raise HTTPException(404, f"episode {episode_id} not found")
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------
+# GET /resting-hr (F036 reference section 5)
+#
+# Appended below the earlier routes, as the routes above are, so the lines
+# cited by number stay in place. The rows are stored and shown only: no
+# metric reads them (F036 ruling R5). sqlite3, Query, RequestValidationError
+# and _query_since are the blocks' above.
+# ---------------------------------------------------------------------------
+from runcoach_api.schemas import RestingHrList, RestingHrRow
+
+# SQLite's words for a SELECT on a store that has no daily_resting_hr table.
+_NO_RESTING_HR_TABLE = "no such table: daily_resting_hr"
+
+
+@app.get(
+    "/resting-hr",
+    response_model=RestingHrList,
+    operation_id="listRestingHr",
+    tags=["Resting HR"],
+)
+def list_resting_hr(
+    since: str | None = Query(
+        None,
+        description="YYYY-MM-DD: serve only the rows whose day is on or after it.",
+        json_schema_extra={"format": "date"},
+    ),
+    until: str | None = Query(
+        None,
+        description="YYYY-MM-DD: serve only the rows whose day is on or before it.",
+        json_schema_extra={"format": "date"},
+    ),
+) -> RestingHrList:
+    """The stored daily resting heart rate rows (F036 reference section 5): one row per local day
+    and watch, ordered by ``day`` then ``watch_serial``, every one in one reply. ``since`` and
+    ``until`` bound ``day`` and are both inclusive. A range or a store with no row serves an empty
+    ``rows``; nothing is written.
+
+    The two figures are Garmin's own, as the watch wrote them: stored and shown, and read by no
+    metric. A ``not_final`` row is a reading from before the day closed; it is replaced when the
+    closing reading arrives.
+
+    Two limits for a reader of the rows. A row is dated by the watch's own clock, while runs are
+    dated by the configured time zone (``athlete_timezone``), so on travel days the two calendars
+    can differ by a day. And the level steps down across the watch change, so compare within one
+    watch, not across the two.
+
+    A ``since`` or ``until`` that is not a ``YYYY-MM-DD`` calendar date is a 422 on that
+    parameter; ``since`` after ``until`` is a 422 on ``since``."""
+    since_day = _query_since(since)
+    until_day = _query_since(until, "until")
+    if since_day is not None and until_day is not None and since_day > until_day:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("query", "since"),
+                    "msg": f"Value error, since {since} is after until {until}",
+                    "input": since,
+                }
+            ]
+        )
+    conn = db.get_connection()
+    try:
+        try:
+            stored = db.list_resting_hr(conn, since_day, until_day)
+        except sqlite3.OperationalError as exc:
+            # A store the start-up step never ran on has no table: no rows, and none is made here.
+            if _NO_RESTING_HR_TABLE not in str(exc):
+                raise
+            stored = []
+    finally:
+        conn.close()
+    return RestingHrList(
+        rows=[RestingHrRow(**{name: row[name] for name in RestingHrRow.model_fields}) for row in stored]
+    )

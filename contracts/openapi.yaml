@@ -82,6 +82,8 @@ tags:
     description: "Conversational I/O layer (explain + translate). x-readiness: planned. Owner: spec/08."
   - name: Episodes
     description: "The athlete's breakdown episodes: each breakdown's first day, rebuild start, back-to-normal day, cause, body site, onset, dates_from (run notes or memory) and note. x-readiness: implemented for listEpisodes, createEpisode, getEpisode, replaceEpisode, deleteEpisode and suggestEpisodes; each operation's own x-readiness is authoritative. Owner: runcoach-api F035."
+  - name: Resting HR
+    description: "The daily resting heart rate rows read from the watch's all-day files: one row per local day and watch, with Garmin's day figure and 7-day average, stored and shown only. x-readiness: implemented for listRestingHr; each operation's own x-readiness is authoritative. Owner: runcoach-api F036."
 
 security:
   - bearerAuth: []
@@ -1583,6 +1585,46 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/RequestValidationError" }
 
+  # ------------------------------------------------------------- Resting HR
+  /resting-hr:
+    get:
+      tags: [Resting HR]
+      operationId: listRestingHr
+      summary: The stored daily resting heart rate rows
+      description: >
+        F036 reference section 5. {rows: [...]}, one row per local day and watch, ordered by
+        day then watch_serial, every one in one reply (no pagination); since and until bound
+        day and are both inclusive. A range or a store with no row serves an empty rows.
+        Nothing is written. The two figures are Garmin's own, as the watch wrote them: stored
+        and shown, and read by no metric. A not_final row is a reading from before the day
+        closed; it is replaced when the closing reading arrives. Two limits for a reader of
+        the rows. A row is dated by the watch's own clock, while runs are dated by the
+        configured time zone (athlete_timezone), so on travel days the two calendars can
+        differ by a day. And the level steps down across the watch change, so compare within
+        one watch, not across the two. 422 on ["query", "since"] or ["query", "until"] for a
+        value that is not a YYYY-MM-DD calendar date, and on ["query", "since"] for a since
+        after until.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F036"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: string, format: date }
+          description: "YYYY-MM-DD: serve only the rows whose day is on or after it."
+        - name: until
+          in: query
+          required: false
+          schema: { type: string, format: date }
+          description: "YYYY-MM-DD: serve only the rows whose day is on or before it."
+      responses:
+        "200":
+          description: The rows
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestingHrList" }
+        "422": { $ref: "#/components/responses/RequestValidationError" }
+
 components:
 
   securitySchemes:
@@ -1649,7 +1691,8 @@ components:
         Request failed validation, as served: FastAPI's {detail}, one entry per refused input,
         naming where it is (loc), why (msg) and the error type. Nothing is written. getState,
         setRaceTags, matchLapCandidates, attachSessionLaps, getGoal, setGoal, previewGoal,
-        createEpisode, getEpisode, replaceEpisode, deleteEpisode and suggestEpisodes reference it.
+        createEpisode, getEpisode, replaceEpisode, deleteEpisode, suggestEpisodes and
+        listRestingHr reference it.
       content:
         application/json:
           schema:
@@ -4353,6 +4396,71 @@ components:
         first_day: { type: string, format: date }
         last_day: { type: string, format: date }
         days: { type: integer, description: "The days from first_day to last_day." }
+    RestingHrList:
+      type: object
+      description: "listRestingHr's 200: the stored daily resting heart rate rows, ordered by day then watch_serial."
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          items: { $ref: "#/components/schemas/RestingHrRow" }
+          description: "One row per local day and watch, ordered by `day` then `watch_serial`; empty when none match."
+      example:
+        rows:
+          - day: "2031-03-04"
+            watch_serial: 1234567
+            watch: fr235
+            state: settled
+            garmin_day_bpm: 47
+            garmin_7day_avg_bpm: 46
+            reading_time: "2031-03-05T05:00:00Z"
+            utc_offset_s: -18000
+          - day: "2031-03-05"
+            watch_serial: 1234567
+            watch: fr235
+            state: not_final
+            garmin_day_bpm: 45
+            garmin_7day_avg_bpm: null
+            reading_time: "2031-03-05T17:00:00Z"
+            utc_offset_s: -18000
+    RestingHrRow:
+      type: object
+      description: >
+        One stored daily resting heart rate row: one local day of one watch. Every column of
+        the stored row but the file's creation time. The two figures are Garmin's own.
+      required: [day, watch_serial, watch, state, garmin_day_bpm, garmin_7day_avg_bpm, reading_time, utc_offset_s]
+      properties:
+        day:
+          type: string
+          format: date
+          description: The local day the reading belongs to, by the watch's own clock.
+        watch_serial:
+          type: integer
+          description: "The watch's serial number, from the file's `file_id`. No rule reads it."
+        watch:
+          type: string
+          description: "The watch's product name as the FIT profile names it, or its product number as a string."
+        state:
+          type: string
+          enum: [settled, not_final]
+          description: >
+            `settled`: the reading the watch wrote at local midnight, closing the day.
+            `not_final`: a reading from earlier in the day, replaced when the closing reading
+            arrives.
+        garmin_day_bpm:
+          type: integer
+          description: "The day's own resting heart rate as the watch wrote it, in bpm."
+        garmin_7day_avg_bpm:
+          type: integer
+          nullable: true
+          description: "Garmin's 7-day average resting heart rate as the watch wrote it, in bpm; null when absent."
+        reading_time:
+          type: string
+          format: date-time
+          description: "When the watch wrote the reading, in UTC."
+        utc_offset_s:
+          type: integer
+          description: "The watch's own clock less UTC at the reading, in seconds: what `day` was dated with."
     ThresholdPaceParameters:
       type: object
       description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4), so it can be redone by hand."
