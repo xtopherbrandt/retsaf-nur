@@ -12,13 +12,18 @@ notes a response schema, so these tests are the guard on what the 200 offers:
   other branch of the 200, read with ``tests/support/contract_validate.py``. That module reads a
   ``oneOf`` only with a discriminator, which this one has not, so each branch is validated on its
   own and the test counts the branches a body fits;
+- every skip the route serves, one of each reason, validates against ``IngestSkipped`` and against
+  no other branch. Neither component refuses an unlisted key, so the count can be two for a body
+  made by hand; it is one for every body the route serves;
 - the description of ``days`` says, in both documents, that an ``unchanged`` entry shows the
   file's reading;
 - ``info.version`` is ``0.7.0-draft``.
 
 The replies validated are served by the app on the scratch store of ``conftest.py``: one for a
 fixture of ``tests/fixtures/monitoring/`` and one for a hand-built file with a made-up watch and
-no 7-day figure (``tests/support/monitoring_fit.py``). No value read from a fixture is typed here.
+no 7-day figure (``tests/support/monitoring_fit.py``). The skips are served for the bare files of
+``tests/support/import_archive.py``, for ``sample_run`` with its sport patched and for a night
+fixture that holds no night. No value read from a fixture is typed here.
 """
 
 from __future__ import annotations
@@ -29,10 +34,12 @@ import re
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 import yaml
 from fastapi.testclient import TestClient
 from runcoach_api.main import app
+from runcoach_api.schemas import IngestRestingHr, IngestSkipped
 
 TESTS = Path(__file__).parent
 REPO = TESTS.resolve().parents[1]
@@ -184,6 +191,68 @@ def test_the_resting_hr_reply_validates_against_the_contract() -> None:
     # The 7-day figure alone may be null.
     assert not broken(lambda body: body["days"][0].update(garmin_7day_avg_bpm=None))
     assert not broken(lambda body: body["days"][0].update(garmin_7day_avg_bpm=46))
+
+
+def test_every_skip_the_route_serves_fits_the_skip_branch_alone() -> None:
+    """One served skip of each reason, and of each shape a reason has, fits ``IngestSkipped`` and
+    no other branch of the 200.
+
+    The two components are open (a reply may gain keys, so neither refuses an unlisted one), the
+    ``oneOf`` holds for every body the route serves, and a body with both components' keys is not
+    one the route can serve: each served model lacks the other's required keys."""
+    contract = _contract()
+    fixtures = TESTS / "fixtures"
+    another_sport = import_archive.fit_patch.set_field(
+        (fixtures / "sample_run.fit").read_bytes(),
+        import_archive.SESSION,
+        import_archive.SESSION_SPORT_FIELD,
+        import_archive.SPORT_CYCLING,
+    )
+    no_night = (fixtures / "nights" / "night_midnight_no_average.fit").read_bytes()
+    with TestClient(app) as client:
+        skips = {
+            "a monitoring file with no reading": _post(client, import_archive.minimal_fit(32), SWITCH),
+            "a file of another type": _post(client, import_archive.minimal_fit(44), SWITCH),
+            "an activity of another sport": _post(client, another_sport, SWITCH),
+            "a night file with no night": _post(client, no_night, SWITCH),
+            "a night file with no night, no switch": _post(client, no_night),
+        }
+        readings = _post(client, _built_without_7day(), SWITCH)
+
+    # What was served: every reason the model can carry, and each shape of a skip.
+    for label, body in skips.items():
+        print(f"  {label}: {body}")
+    reasons = set(get_args(IngestSkipped.model_fields["reason"].annotation))
+    assert len(reasons) == 3 and {body["reason"] for body in skips.values()} == reasons
+    shapes = [(b["reason"], b.get("file_type"), b.get("sport"), b["filter_applied"]) for b in skips.values()]
+    assert shapes == [
+        ("non_activity", "monitoring_b", None, True),
+        ("non_activity", "44", None, True),
+        ("skipped_sport", None, "cycling", True),
+        ("no_night", "hrv_status", None, True),
+        ("no_night", "hrv_status", None, False),
+    ]
+
+    # Each served body fits its own branch alone and carries no key of the other model.
+    for label, body in skips.items():
+        assert _fits(contract, body) == {"IngestSkipped"}, label
+        assert set(body) <= set(IngestSkipped.model_fields), label
+        assert not set(body) & {"resting_hr", "days"}, label
+    assert _fits(contract, readings) == {"IngestRestingHr"}
+    assert set(readings) == set(IngestRestingHr.model_fields)
+    assert not set(readings) & {"skipped", "reason"}
+
+    # The served models: each requires keys the other does not have, so no reply holds both sets.
+    def required(model) -> set[str]:
+        return {name for name, field in model.model_fields.items() if field.is_required()}
+
+    assert required(IngestRestingHr) - set(IngestSkipped.model_fields) == {"resting_hr", "days"}
+    assert required(IngestSkipped) - set(IngestRestingHr.model_fields) == {"skipped", "reason"}
+
+    # The count of branches can be two: a body made by hand from a skip and a readings reply fits
+    # both, since neither component refuses an unlisted key. One branch is a fact about the route.
+    by_hand = {**skips["a monitoring file with no reading"], **readings}
+    assert _fits(contract, by_hand) == BOTH_BODIES
 
 
 def test_the_days_description_says_an_unchanged_entry_shows_the_files_reading() -> None:

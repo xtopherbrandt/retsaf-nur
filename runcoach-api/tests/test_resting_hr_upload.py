@@ -4,7 +4,8 @@ Every upload is screened by ``imports.archive.screen_file_id``. A ``monitoring_b
 to its end with ``fit_parser.decode`` and read with ``daily_resting_hr.day_readings``, with or
 without ``runs_and_captures_only``. Its readings are written by ``db.persist_resting_hr`` and the
 reply is a 200 ``IngestRestingHr``; a file with no usable reading keeps the reply it had before the
-route read such files; a file the decoder refuses is refused whole.
+route read such files; a file the decoder refuses is refused whole, and so is one with bytes after
+its CRC, which is answered with a 500 as an activity with the same tail is.
 
 Where the expected values come from:
 
@@ -19,8 +20,12 @@ Where the expected values come from:
   ``8639fdf``, the last one before the route read ``monitoring_b`` files. Each was measured by
   posting the same bytes to the app of that commit in process, on a scratch store, and is typed
   here as a literal.
-- **Made up.** The hand-built file of ``test_an_absent_7day_figure_is_served_as_null`` has a
-  made-up serial, day and figure; ``tests/support/monitoring_fit.py`` writes it.
+- **Made up.** The hand-built files (``_built``) are a made-up watch's: a made-up serial, days in
+  2031 and figures chosen so that a file's reading and the stored row differ in the one column a
+  test is about. ``tests/support/monitoring_fit.py`` writes them. The serial, the days, the
+  figures and the times were compared with the rule's pinned table when they were chosen, by
+  loading it: none is a value that table holds. The product name and the offset are also a
+  fixture's.
 
 Every reply body is asserted whole, so a reply that gains, loses or renames a key goes red here,
 and the rows are read with ``db.list_resting_hr`` and compared with every column.
@@ -138,8 +143,20 @@ BUILT_SERIAL = 1234567
 BUILT_PRODUCT = 2431
 BUILT_WATCH = "fr235"
 BUILT_OFFSET_S = -25200
+BUILT_OFFSET = timedelta(seconds=BUILT_OFFSET_S)
 BUILT_CREATED = datetime(2031, 3, 5, 8, 0, 0, tzinfo=UTC)
 BUILT_DAY_BPM = 47
+BUILT_WEEK_AVG_BPM = 45
+# A product number the decoder's profile gives no name: the rule names that watch by the number.
+BUILT_UNNAMED_PRODUCT = 64999
+#: The made-up watch's wall-clock times, labelled UTC as the decoder returns a ``local_timestamp``.
+LOCAL_NOON_4TH = datetime(2031, 3, 4, 12, 0, 0, tzinfo=UTC)
+LOCAL_AFTERNOON_4TH = datetime(2031, 3, 4, 15, 0, 0, tzinfo=UTC)  # 2031-03-04, not final
+LOCAL_MIDNIGHT_5TH = datetime(2031, 3, 5, 0, 0, 0, tzinfo=UTC)  # closes 2031-03-04: settled
+LOCAL_MORNING_5TH = datetime(2031, 3, 5, 9, 0, 0, tzinfo=UTC)  # 2031-03-05, not final
+#: A reading is (wall-clock time, day's own figure, 7-day figure). This one closes 2031-03-04.
+BuiltReading = tuple[datetime, int, int | None]
+CLOSING: BuiltReading = (LOCAL_MIDNIGHT_5TH, BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM)
 
 
 def _fixture(name: str) -> bytes:
@@ -154,20 +171,17 @@ def _truncated() -> bytes:
     return data[:cut]
 
 
+def _built(product: int, *readings: BuiltReading) -> bytes:
+    """A file of the made-up watch: one clock message, then the readings in the order given."""
+    messages: list = [built.MonitoringInfo(LOCAL_NOON_4TH - BUILT_OFFSET, LOCAL_NOON_4TH)]
+    for local, day_bpm, week_avg_bpm in readings:
+        messages.append(built.Reading(local - BUILT_OFFSET, day_bpm, week_avg_bpm))
+    return built.monitoring_file(BUILT_SERIAL, product, BUILT_CREATED, messages)
+
+
 def _built_without_7day() -> bytes:
     """One settled reading for 2031-03-04 with a day's-own figure and no 7-day figure."""
-    offset = timedelta(seconds=BUILT_OFFSET_S)
-    noon = datetime(2031, 3, 4, 19, 0, 0, tzinfo=UTC)
-    local_midnight = datetime(2031, 3, 5, 0, 0, 0, tzinfo=UTC)
-    return built.monitoring_file(
-        BUILT_SERIAL,
-        BUILT_PRODUCT,
-        BUILT_CREATED,
-        [
-            built.MonitoringInfo(noon, noon + offset),
-            built.Reading(local_midnight - offset, BUILT_DAY_BPM, None),
-        ],
-    )
+    return _built(BUILT_PRODUCT, (LOCAL_MIDNIGHT_5TH, BUILT_DAY_BPM, None))
 
 
 NO_READING_FILES = {
@@ -192,6 +206,37 @@ def _entry(fixture: str, change: str, index: int = 0) -> dict:
         "garmin_day_bpm": day_bpm,
         "garmin_7day_avg_bpm": week_avg_bpm,
         "change": change,
+    }
+
+
+def _built_entry(
+    day: str, state: str, day_bpm: int, week_avg_bpm: int | None, change: str, watch: str = BUILT_WATCH
+) -> dict:
+    """One ``days`` entry of the reply to a file of ``_built``."""
+    return {
+        "day": day,
+        "watch": watch,
+        "watch_serial": BUILT_SERIAL,
+        "state": state,
+        "garmin_day_bpm": day_bpm,
+        "garmin_7day_avg_bpm": week_avg_bpm,
+        "change": change,
+    }
+
+
+def _built_row(reading: BuiltReading, day: str, state: str) -> dict:
+    """The stored row of a reading ``_built`` wrote under the named product, every column."""
+    local, day_bpm, week_avg_bpm = reading
+    return {
+        "day": day,
+        "watch_serial": BUILT_SERIAL,
+        "watch": BUILT_WATCH,
+        "state": state,
+        "garmin_day_bpm": day_bpm,
+        "garmin_7day_avg_bpm": week_avg_bpm,
+        "reading_time": (local - BUILT_OFFSET).isoformat(),
+        "utc_offset_s": BUILT_OFFSET_S,
+        "file_time_created": BUILT_CREATED.isoformat(),
     }
 
 
@@ -313,6 +358,45 @@ def test_closing_then_daytime_is_unchanged_and_shows_the_files_reading(route: st
     assert (row["state"], row["garmin_day_bpm"], row["garmin_7day_avg_bpm"]) == ("settled", 51, 51)
 
 
+@pytest.mark.parametrize("file_week_avg", [43, None], ids=["another 7-day figure", "no 7-day figure"])
+def test_an_unchanged_entry_shows_the_files_7day_figure(file_week_avg: int | None) -> None:
+    """The stored row holds one 7-day figure; the later file's reading of the same day holds
+    another, or none. The entry is the file's and the row stands."""
+    closing = _built(BUILT_PRODUCT, CLOSING)
+    daytime = _built(BUILT_PRODUCT, (LOCAL_AFTERNOON_4TH, BUILT_DAY_BPM, file_week_avg))
+    assert file_week_avg != BUILT_WEEK_AVG_BPM
+    with TestClient(app) as client:
+        first = _post(client, closing)
+        assert first.status_code == 200, first.text
+        second = _post(client, daytime)
+    assert second.status_code == 200, second.text
+    assert second.json() == _reply(
+        False, _built_entry("2031-03-04", "not_final", BUILT_DAY_BPM, file_week_avg, "unchanged")
+    )
+    assert _rows() == [_built_row(CLOSING, "2031-03-04", "settled")]
+
+
+def test_an_unchanged_entry_shows_the_files_watch_name() -> None:
+    """The stored row names the watch by its product's name; the later file of the same serial
+    carries a product number with no name. The entry names the watch as the file does."""
+    closing = _built(BUILT_PRODUCT, CLOSING)
+    daytime = _built(BUILT_UNNAMED_PRODUCT, (LOCAL_AFTERNOON_4TH, BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM))
+    with TestClient(app) as client:
+        first = _post(client, closing, SWITCH)
+        assert first.status_code == 200, first.text
+        second = _post(client, daytime, SWITCH)
+    assert second.status_code == 200, second.text
+    unnamed = str(BUILT_UNNAMED_PRODUCT)
+    assert unnamed != BUILT_WATCH
+    assert second.json() == _reply(
+        True,
+        _built_entry("2031-03-04", "not_final", BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM, "unchanged", watch=unnamed),
+    )
+    (row,) = _rows()
+    assert row == _built_row(CLOSING, "2031-03-04", "settled")
+    assert row["watch"] == BUILT_WATCH
+
+
 # ---------------------------------------------------------------------------
 # AC3: two watches
 # ---------------------------------------------------------------------------
@@ -368,6 +452,26 @@ def test_the_reverse_order_leaves_the_same_rows() -> None:
     assert first.status_code == 200, first.text
     assert first.json() == _reply(False, _entry("rhr_two_closings_first", "unchanged"))
     assert _rows() == [_row("rhr_two_closings_second", 0), _row("rhr_two_closings_second", 1)]
+
+
+def test_days_are_ordered_by_day_when_the_earlier_day_has_the_larger_figures() -> None:
+    """The earlier day's figures are both larger than the later day's, and the later day's
+    reading comes first in the file: only ``day`` puts the entries in this order."""
+    later_day: BuiltReading = (LOCAL_MORNING_5TH, 42, 46)
+    earlier_day: BuiltReading = (LOCAL_MIDNIGHT_5TH, 58, 57)
+    raw = _built(BUILT_PRODUCT, later_day, earlier_day)
+    with TestClient(app) as client:
+        response = _post(client, raw, SWITCH)
+    assert response.status_code == 200, response.text
+    assert response.json() == _reply(
+        True,
+        _built_entry("2031-03-04", "settled", 58, 57, "stored"),
+        _built_entry("2031-03-05", "not_final", 42, 46, "stored"),
+    )
+    assert _rows() == [
+        _built_row(earlier_day, "2031-03-04", "settled"),
+        _built_row(later_day, "2031-03-05", "not_final"),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -516,6 +620,25 @@ def test_a_file_over_a_decode_ceiling_is_413_and_writes_no_row(route: str, monke
     assert _sessions() == 0
 
 
+def test_a_file_over_the_upload_size_limit_is_413_and_writes_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The size limit comes before the screen, so a monitoring file with a reading is held to it
+    as every upload is. The limit is lowered for the test, as ``test_upload_switch.py`` lowers it:
+    one byte under the file's length the file is refused, at its length the same bytes are stored."""
+    raw = _built(BUILT_PRODUCT, CLOSING)
+    limit = len(raw) - 1
+    with TestClient(app) as client:
+        monkeypatch.setattr("runcoach_api.main.MAX_UPLOAD_BYTES", limit)
+        refused = _post(client, raw, SWITCH)
+        assert refused.status_code == 413, refused.text
+        assert refused.json() == {"detail": f"upload exceeds {limit} byte limit"}
+        assert _rows() == []
+        monkeypatch.setattr("runcoach_api.main.MAX_UPLOAD_BYTES", len(raw))
+        stored = _post(client, raw, SWITCH)
+    assert stored.status_code == 200, stored.text
+    assert _rows() == [_built_row(CLOSING, "2031-03-04", "settled")]
+    assert _sessions() == 0
+
+
 def test_resting_capture_with_a_reading_is_422_and_writes_nothing() -> None:
     with TestClient(app) as client:
         response = _post(client, _fixture("rhr_fr235_settled"), CAPTURE)
@@ -603,6 +726,23 @@ def test_a_failed_write_leaves_no_row_of_the_file() -> None:
     assert _rows() == [_row("rhr_two_closings_second", 0), _row("rhr_two_closings_second", 1)]
 
 
+def test_the_readings_are_stored_on_a_store_the_app_never_started_on() -> None:
+    """No ``with``: the app's start-up step does not run, so the store has no table until the
+    route makes it, as the night path does."""
+    client = TestClient(app)
+    conn = db.get_connection()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] == 0
+    finally:
+        conn.close()
+    response = _post(client, _built(BUILT_PRODUCT, CLOSING))
+    assert response.status_code == 200, response.text
+    assert response.json() == _reply(
+        False, _built_entry("2031-03-04", "settled", BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM, "stored")
+    )
+    assert _rows() == [_built_row(CLOSING, "2031-03-04", "settled")]
+
+
 # ---------------------------------------------------------------------------
 # Other files reply as before
 # ---------------------------------------------------------------------------
@@ -617,6 +757,29 @@ def test_an_activity_and_a_night_reply_as_before(route: str) -> None:
     assert (night.status_code, night.content) == (201, BEFORE_NIGHT[route])
     assert _rows() == []
     assert _sessions() == 2
+
+
+DAMAGE = {
+    "crc flipped": lambda whole: whole[:-1] + bytes([whole[-1] ^ 0xFF]),
+    "cut before the crc": lambda whole: whole[:-2],
+    "bytes after the crc": lambda whole: whole + b"garbage",
+}
+
+
+@pytest.mark.parametrize("damage", sorted(DAMAGE))
+def test_a_damaged_file_of_another_type_with_the_switch_is_skipped_on_its_file_id(damage: str) -> None:
+    """Only a ``monitoring_b`` file is read past its ``file_id`` under the switch. A file of type
+    44 that would not decode to its end is skipped as the whole one is, and nothing is stored."""
+    whole = import_archive.minimal_fit(44)
+    damaged = DAMAGE[damage](whole)
+    assert damaged != whole
+    with TestClient(app) as client:
+        expected = _post(client, whole, SWITCH)
+        response = _post(client, damaged, SWITCH)
+    assert (expected.status_code, expected.json()) == (200, {**SKIPPED_NON_ACTIVITY, "file_type": "44"})
+    assert (response.status_code, response.json()) == (200, expected.json())
+    assert _rows() == []
+    assert _sessions() == 0
 
 
 TAILS = {"sixteen 0xFF": b"\xff" * 16, "seven letters": b"garbage", "one zero": b"\x00"}

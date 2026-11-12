@@ -13,8 +13,11 @@
 - **A damaged all-day file is now refused, not skipped.** With `runs_and_captures_only`, a
   `monitoring_b` file the decoder cannot read to its end used to be skipped as `non_activity`
   from its first bytes alone. It is now a 400 (or a 413 when it exceeds a decode ceiling) with the
-  decoder's reason, so a day whose reading may be lost is visible. A `monitoring_b` file that
-  decodes and holds no usable reading is skipped as before.
+  decoder's reason, so a day whose reading may be lost is visible. The exception is a file with
+  extra bytes after its end (after its CRC): the API answers it with a 500, as it does for an
+  activity with the same tail. A sync counts such a file failed, exits 1 and remembers its day,
+  so a later sync without `--since` starts from that day or earlier and offers the file again.
+  A `monitoring_b` file that decodes and holds no usable reading is skipped as before.
 
 ## 2026-11-09 through 2026-11-10 — Sprint 027: Breakdown episodes, and a named 409 for a damaged saved load
 

@@ -213,13 +213,13 @@ def create_session(
     transaction, and the reply is a 200 ``IngestRestingHr``: one ``days`` entry
     per local day, ordered by ``day``, each the file's reading and ``stored``,
     ``updated`` or ``unchanged`` (the stored row stands; the entry still shows
-    the file's reading). The same file again is a 200 with every day
-    ``unchanged``, never a 409. ``resting_capture`` with such a file is a 422
-    and nothing is written. A file the decoder refuses is refused whole, with
-    or without the switch: a 400, or a 413 for a decode ceiling, with the
-    decoder's reason. A file with no usable reading is answered as any other
-    ``non_activity`` file: with the switch the 200 ``IngestSkipped``, without it
-    the pipeline's own reply.
+    the file's reading). The same file again is a 200 with every day ``unchanged``,
+    never a 409. ``resting_capture`` with such a file is a 422 and nothing is written.
+    A file the decoder refuses is refused whole, with or without the switch: a 400, or
+    a 413 for a decode ceiling, with the decoder's reason, except a file with bytes
+    after its CRC, which is answered with a 500, as an activity with the same tail is.
+    A file with no usable reading is answered as any other ``non_activity`` file: with
+    the switch the 200 ``IngestSkipped``, without it the pipeline's own reply.
 
     Every 200 is a ``JSONResponse``, of ``IngestSkipped`` with ``None`` keys
     dropped or of ``IngestRestingHr`` with every key served; the route's
