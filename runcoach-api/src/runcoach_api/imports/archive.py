@@ -45,15 +45,17 @@ reference section 6); it decodes none of them itself.
   candidate over the cap, encrypted or unreadable is ``Failed`` before its
   type is known, as without the switch. Without the switch (the default) no
   file is held and every result is what it was.
-- **Another profile's archive (F036 ruling R7).** An inner archive whose
-  parent folder in the outer zip is named ``OTHER_PROFILE_FOLDER_PREFIX``
-  plus at least one character holds another profile's files:
-  ``is_other_profile_archive(name)``. Inside one, a ``monitoring_b`` file is
+- **Another profile's folder (F036 ruling R7).** A folder named
+  ``OTHER_PROFILE_FOLDER_PREFIX`` plus at least one character holds another
+  profile's files, and so does everything below it:
+  ``is_below_other_profile_folder(name)`` reads every folder of an entry
+  name, as written. A ``monitoring_b`` file in or below such a folder is
   never held: it is counted under ``non_activity`` with or without the
-  switch. Every other file in it is treated as in any archive. The rule reads
-  the inner archive's own name only: a loose FIT file of the outer zip is
-  read wherever it sits, and a folder name inside an inner archive decides
-  nothing.
+  switch. Three names are read for a FIT candidate: an inner archive's name
+  in the outer zip (the answer is carried into the visit of that archive),
+  the file's own name inside an inner archive, and a loose file's name in the
+  outer zip. Every other file there is treated as anywhere else, and a
+  monitoring file outside every such folder is held.
 - **Order.** ``time_created`` ascending, ties by label, then by archive
   position; an activity without ``time_created`` (absent, or the invalid
   sentinel) comes after every dated one. ``Scan.processing_order()`` puts the
@@ -180,21 +182,24 @@ def _extension(name: str) -> str:
     return ext[1:].lower() if ext else "(none)"
 
 
-def is_other_profile_archive(name: str) -> bool:
-    """Whether an inner archive, by its entry name in the outer zip, is another profile's (string work only).
+def is_below_other_profile_folder(name: str) -> bool:
+    """Whether an entry name sits in or below another profile's folder (string work only).
 
-    True when the entry's parent folder, the last folder of its name with a
-    backslash read as ``/``, is named ``OTHER_PROFILE_FOLDER_PREFIX`` followed
-    by one or more characters. The folder name is compared as written: case
-    and spaces count, and no path is resolved, so an empty, ``.`` or ``..``
-    last folder is that folder's name and matches nothing. A name with no
-    folder is not another profile's.
+    True when any folder of the name is named ``OTHER_PROFILE_FOLDER_PREFIX``
+    followed by one or more characters. The folders are the components of the
+    name split on ``/``, a backslash read as ``/``, without the last one: the
+    last component is the entry's own name and is never a folder. Each folder
+    is compared as written: case and spaces count, and no path is resolved.
+    An empty, ``.`` or ``..`` component is a folder that matches nothing and
+    takes nothing back, so a name that climbs out of such a folder with ``..``
+    is still below it: the rule errs to not reading. A name with no folder is
+    below none.
     """
     folders = name.replace("\\", "/").split("/")[:-1]
-    if not folders:
-        return False
-    parent = folders[-1]
-    return parent.startswith(OTHER_PROFILE_FOLDER_PREFIX) and len(parent) > len(OTHER_PROFILE_FOLDER_PREFIX)
+    return any(
+        folder.startswith(OTHER_PROFILE_FOLDER_PREFIX) and len(folder) > len(OTHER_PROFILE_FOLDER_PREFIX)
+        for folder in folders
+    )
 
 
 # ``file_id.type`` of the watch's HRV_STATUS file (a number the FIT profile fitdecode
@@ -276,7 +281,7 @@ class _Scanner:
         self.scan.failed.append(Failed(label, status, detail, position))
 
     def visit(self, zf: zipfile.ZipFile, prefix: str, *, inner: bool, other_profile: bool = False) -> None:
-        """Visit one zip's entries; ``other_profile`` says this inner archive is another profile's."""
+        """Visit one zip's entries; ``other_profile`` says this inner archive sits below another profile's folder."""
         for info in zf.infolist():
             if info.is_dir():
                 continue
@@ -285,7 +290,10 @@ class _Scanner:
             label = f"{prefix}{info.filename}"
             ext = _extension(info.filename)
             if ext == "fit":
-                self._candidate(zf, info, label, position, other_profile)
+                # The archive's answer, or the folders of the file's own name in this zip (a loose
+                # file's name in the outer zip, a file's name inside an inner archive).
+                below = other_profile or is_below_other_profile_folder(info.filename)
+                self._candidate(zf, info, label, position, below)
             elif ext == "zip" and not inner:
                 self._inner_zip(zf, info, label)
             else:
@@ -358,7 +366,7 @@ class _Scanner:
                                 inner,
                                 f"{label}!",
                                 inner=True,
-                                other_profile=is_other_profile_archive(info.filename),
+                                other_profile=is_below_other_profile_folder(info.filename),
                             )
                     except (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError, ValueError) as exc:
                         reason = f"not a readable zip: {type(exc).__name__}: {exc}"
@@ -407,7 +415,7 @@ def scan(
 
     ``progress(n)`` is called after each FIT candidate with the running
     ``fit_files_scanned``. With ``hold_monitoring`` the ``monitoring_b`` files
-    outside another profile's archive are written under ``work_dir`` too and
+    outside every folder of another profile are written under ``work_dir`` too and
     returned in ``Scan.monitoring`` in place of their ``non_activity`` count;
     none is decoded. Raises ``zipfile.BadZipFile`` when the outer archive is
     not a zip.

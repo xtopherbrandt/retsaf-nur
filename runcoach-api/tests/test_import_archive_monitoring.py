@@ -12,15 +12,25 @@ file is decoded here. Every zip is built in the test from
   the counter the activities use, and it is listed in ``Scan.monitoring`` in
   archive order. It is in ``fit_files_scanned`` and not in
   ``processing_order()``.
-- **Another profile's archive.** An inner archive whose parent folder in the
-  outer zip is named ``DI-Connect-Uploaded-Files-`` plus a suffix (``-TEST``
-  here). Its monitoring files are counted and never held; its other files are
-  scanned as without the switch. A loose file and every other archive are read.
+- **Another profile's folder.** A folder named ``DI-Connect-Uploaded-Files-``
+  plus a suffix (``-TEST`` here), at any depth of a path. Every monitoring
+  file in or below one is counted and never held: in an inner archive whose
+  name in the outer zip has such a folder, under such a folder inside an inner
+  archive, or loose under one in the outer zip. Every folder of each name is
+  read as written (``\\`` as ``/``), no path is resolved, and letter case
+  counts. The other files there are scanned as without the switch, and a
+  monitoring file outside every such folder is held.
 - **The predicate table.** The first nine rows of ``_PREDICATE_ROWS`` are the
   table of the planning task, written from the reference before the function
-  existed. The rows after them were written alongside the function, during the
-  build: they record what the rule as written does with names no export
-  carries, and are weaker evidence for that reason.
+  existed, with one row changed by the athlete's ruling ("Skip everything
+  below it"). Every row after them was answered from the text of the ruled
+  rule at the fix that built it, before the function was changed: some were
+  first written alongside the first function and were answered again then,
+  the rest are new. They record what the rule does with names no export
+  carries.
+- **No decode.** The scan reads a held file's ``file_id`` and nothing after
+  it: the strict decoder is not called, and no reader is asked for a frame
+  past ``file_id``.
 """
 
 from __future__ import annotations
@@ -35,7 +45,9 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+import fitdecode
 import pytest
+from fitdecode.utils import compute_crc
 from runcoach_api.imports import archive
 from runcoach_api.ingestion import fit_parser
 from runcoach_api.ingestion.exceptions import FitParseFailure
@@ -62,6 +74,8 @@ FIT_EPOCH = datetime(1989, 12, 31, tzinfo=UTC)
 OWN = "DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part1.zip"
 OWN_2 = "DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part2.zip"
 OTHER = "DI_CONNECT/DI-Connect-Uploaded-Files-TEST/UploadedFiles_0-_Part1.zip"
+# Another profile's folder by its name alone, to be put anywhere in a path.
+SUFFIXED = "DI-Connect-Uploaded-Files-TEST"
 
 MINIMAL = IA.minimal_fit(FILE_TYPE_MONITORING_B)
 
@@ -97,6 +111,24 @@ def _zip(entries: list[tuple[str, bytes]], **kwargs) -> bytes:
 def _write_zip(path: Path, entries: list[tuple[str, bytes]], **kwargs) -> Path:
     path.write_bytes(_zip(entries, **kwargs))
     return path
+
+
+def _caret(name: str) -> str:
+    """A backslashed entry name with ``^`` for each backslash, to write it under and patch afterwards."""
+    return name.replace("\\", "^")
+
+
+def _with_backslashes(raw: bytes, name: str) -> bytes:
+    """``raw`` with the entry written as ``_caret(name)`` renamed to ``name``, backslashes and all.
+
+    ``zipfile`` turns the platform's separator into ``/`` as it writes a name, so on Windows a
+    backslash reaches the bytes of an entry name only by patching the raw zip: the local header
+    and the central directory each hold the name once, and its length does not change. Where the
+    separator is ``/`` the scan then reads the name with its backslashes.
+    """
+    placeholder = _caret(name).encode()
+    assert raw.count(placeholder) == 2
+    return raw.replace(placeholder, name.encode())
 
 
 def _work(tmp_path: Path, name: str = "work") -> Path:
@@ -265,11 +297,15 @@ def test_fit_files_scanned_counts_held_files(tmp_path: Path) -> None:
 
 
 def test_a_loose_monitoring_file_is_held(tmp_path: Path, work_dir: Path) -> None:
-    """A loose FIT file of the outer zip is read wherever it sits: the folder rule is about inner archives."""
+    """A loose FIT file of the outer zip is held at the root and under any folder that is not another profile's.
+
+    The last name carries the suffixed name on the file itself, under no such folder.
+    """
     entries = [
         ("root.fit", _monitoring(1)),
         ("DI_CONNECT/DI-Connect-Uploaded-Files/loose.FIT", _monitoring(2)),
-        ("DI_CONNECT/DI-Connect-Uploaded-Files-TEST/loose.fit", _monitoring(3)),
+        ("DI_CONNECT/Other-Folder/sub/loose.fit", _monitoring(3)),
+        (f"DI_CONNECT/{SUFFIXED}.fit", _monitoring(4)),
     ]
     path = _write_zip(tmp_path / "a.zip", entries)
     scan = archive.scan(path, work_dir, hold_monitoring=True)
@@ -280,37 +316,168 @@ def test_a_loose_monitoring_file_is_held(tmp_path: Path, work_dir: Path) -> None
 
 
 def test_an_archive_under_a_suffixed_folder_is_another_profiles(tmp_path: Path, work_dir: Path) -> None:
-    """The answer is per inner archive: it does not reach the archive after it, a loose file, or a path inside one."""
-    # Written with a placeholder and patched in the raw zip, so the name holds backslashes on Windows too
-    # (zipfile turns the platform's separator into "/" as it writes a name).
-    backslashed = "DI_CONNECT\\DI-Connect-Uploaded-Files-TEST\\Part9.zip"
-    placeholder = backslashed.replace("\\", "^")
+    """An archive directly in such a folder is another profile's; the answer reaches no archive or file after it."""
+    backslashed = f"DI_CONNECT\\{SUFFIXED}\\Part9.zip"
     raw = _zip(
         [
             (OWN, _zip([("a.fit", _monitoring(1))])),
             (OTHER, _zip([("b.fit", _monitoring(2))])),
-            (OWN_2, _zip([("DI-Connect-Uploaded-Files-TEST/c.fit", _monitoring(3))])),
-            (placeholder, _zip([("d.fit", _monitoring(4))])),
-            ("DI-Connect-Uploaded-Files-TEST/sub/x.zip", _zip([("e.fit", _monitoring(5))])),
-            ("DI-Connect-Uploaded-Files-TEST/x.zip", _zip([("f.fit", _monitoring(6))])),
+            (OWN_2, _zip([("c.fit", _monitoring(3))])),
+            (_caret(backslashed), _zip([("d.fit", _monitoring(4))])),
+            ("Other-Folder/sub/x.zip", _zip([("e.fit", _monitoring(5))])),
+            (f"{SUFFIXED}/x.zip", _zip([("f.fit", _monitoring(6))])),
             ("after.fit", _monitoring(7)),
         ]
     )
-    assert raw.count(placeholder.encode()) == 2  # the local header and the central directory
     path = tmp_path / "a.zip"
-    path.write_bytes(raw.replace(placeholder.encode(), backslashed.encode()))
+    path.write_bytes(_with_backslashes(raw, backslashed))
 
     scan = archive.scan(path, work_dir, hold_monitoring=True)
     print(_held(scan), scan.non_activity, scan.unreadable_archives)
-    assert _held(scan) == [
-        f"{OWN}!a.fit",
-        f"{OWN_2}!DI-Connect-Uploaded-Files-TEST/c.fit",
-        "DI-Connect-Uploaded-Files-TEST/sub/x.zip!e.fit",
-        "after.fit",
-    ]
+    # c sits in the athlete's own archive right after another profile's, and is held.
+    assert _held(scan) == [f"{OWN}!a.fit", f"{OWN_2}!c.fit", "Other-Folder/sub/x.zip!e.fit", "after.fit"]
     # b (the suffixed folder), d (the same folder, written with backslashes) and f (no folder above it).
     assert scan.non_activity == {"monitoring_b": 3}
     assert scan.fit_files_scanned == 7 and scan.unreadable_archives == []
+
+
+def test_an_archive_deeper_below_another_profiles_folder_is_another_profiles(tmp_path: Path, work_dir: Path) -> None:
+    """One folder deeper, two folders deeper, and with the athlete's own folder name between: all another profile's."""
+    path = _write_zip(
+        tmp_path / "a.zip",
+        [
+            (f"DI_CONNECT/{SUFFIXED}/sub/x.zip", _zip([("m.fit", _monitoring(1))])),
+            (f"{SUFFIXED}/a/b/x.zip", _zip([("m.fit", _monitoring(2)), ("run.fit", _activity(2020))])),
+            (f"{SUFFIXED}/DI-Connect-Uploaded-Files/x.zip", _zip([("m.fit", _monitoring(3))])),
+            # As deep, below no such folder: held, so the test cannot pass by holding nothing.
+            ("DI_CONNECT/DI-Connect-Uploaded-Files/a/b/x.zip", _zip([("m.fit", _monitoring(4))])),
+        ],
+    )
+    scan = archive.scan(path, work_dir, hold_monitoring=True)
+    print(_held(scan), scan.non_activity, [a.label for a in scan.activities])
+    assert _held(scan) == ["DI_CONNECT/DI-Connect-Uploaded-Files/a/b/x.zip!m.fit"]
+    assert scan.monitoring[0].path.read_bytes() == _monitoring(4)
+    assert scan.non_activity == {"monitoring_b": 3}
+    # The activity beside a skipped monitoring file is found as in any archive.
+    assert [a.label for a in scan.activities] == [f"{SUFFIXED}/a/b/x.zip!run.fit"]
+    assert scan.fit_files_scanned == 5 and scan.failed == [] and scan.unreadable_archives == []
+    assert sorted(work_dir.iterdir()) == sorted([scan.monitoring[0].path, scan.activities[0].path])
+
+
+def test_a_loose_monitoring_file_below_another_profiles_folder_is_counted_and_not_held(
+    tmp_path: Path, work_dir: Path
+) -> None:
+    """A loose file needs no archive around it to be another profile's: the folders of its own name decide."""
+    backslashed = f"DI_CONNECT\\{SUFFIXED}\\m.fit"
+    raw = _zip(
+        [
+            (f"{SUFFIXED}/m.fit", _monitoring(1)),
+            (f"{SUFFIXED}/sub/m.fit", _monitoring(2)),
+            (f"DI_CONNECT/{SUFFIXED}/a/b/m.FIT", _monitoring(3)),
+            (_caret(backslashed), _monitoring(4)),
+            (f"{SUFFIXED}/run.fit", _activity(2020)),
+            # Outside every such folder: held.
+            ("outside.fit", _monitoring(5)),
+            ("DI_CONNECT/DI-Connect-Uploaded-Files/sub/m.fit", _monitoring(6)),
+        ]
+    )
+    path = tmp_path / "a.zip"
+    path.write_bytes(_with_backslashes(raw, backslashed))
+
+    scan = archive.scan(path, work_dir, hold_monitoring=True)
+    print(_held(scan), scan.non_activity, [a.label for a in scan.activities])
+    assert _held(scan) == ["outside.fit", "DI_CONNECT/DI-Connect-Uploaded-Files/sub/m.fit"]
+    assert [m.path.read_bytes() for m in scan.monitoring] == [_monitoring(5), _monitoring(6)]
+    assert scan.non_activity == {"monitoring_b": 4}
+    # A loose activity below the folder is an activity as before.
+    assert [a.label for a in scan.activities] == [f"{SUFFIXED}/run.fit"]
+    assert scan.fit_files_scanned == 7 and scan.failed == []
+    assert len(list(work_dir.iterdir())) == 3
+
+    off = archive.scan(path, _work(tmp_path, "off"))
+    assert off.monitoring == [] and off.non_activity == {"monitoring_b": 6}
+
+
+def test_a_file_below_such_a_folder_inside_an_inner_archive_is_counted_and_not_held(
+    tmp_path: Path, work_dir: Path
+) -> None:
+    """Inside the athlete's own archive the folders of a file's own name decide, file by file.
+
+    The two names of a label are read apart: an archive whose own file name carries the suffixed
+    name is no folder, so a file in a plain folder inside it is held.
+    """
+    backslashed = f"sub\\{SUFFIXED}\\m.fit"
+    inner = _with_backslashes(
+        _zip(
+            [
+                (f"{SUFFIXED}/m.fit", _monitoring(1)),
+                ("m.fit", _monitoring(2)),
+                (f"a/{SUFFIXED}/b/m.fit", _monitoring(3)),
+                (_caret(backslashed), _monitoring(4)),
+                ("sub/m.fit", _monitoring(5)),
+                (f"{SUFFIXED}/run.fit", _activity(2020)),
+            ]
+        ),
+        backslashed,
+    )
+    named_like_it = f"DI_CONNECT/{SUFFIXED}.zip"
+    path = _write_zip(
+        tmp_path / "a.zip",
+        [
+            (OWN, inner),
+            (named_like_it, _zip([("sub/m.fit", _monitoring(6))])),
+            (OWN_2, _zip([("m.fit", _monitoring(7))])),
+        ],
+    )
+
+    scan = archive.scan(path, work_dir, hold_monitoring=True)
+    print(_held(scan), scan.non_activity, [a.label for a in scan.activities])
+    assert _held(scan) == [f"{OWN}!m.fit", f"{OWN}!sub/m.fit", f"{named_like_it}!sub/m.fit", f"{OWN_2}!m.fit"]
+    assert [m.path.read_bytes() for m in scan.monitoring] == [_monitoring(n) for n in (2, 5, 6, 7)]
+    assert scan.non_activity == {"monitoring_b": 3}
+    assert [a.label for a in scan.activities] == [f"{OWN}!{SUFFIXED}/run.fit"]
+    assert scan.fit_files_scanned == 8 and scan.failed == [] and scan.unreadable_archives == []
+
+
+# Names Python's ``ZipFile.writestr`` stores as written: nothing collapses "//", "/./" or "/sub/../".
+_ODD_SPELLINGS = [f"{SUFFIXED}//x.zip", f"{SUFFIXED}/./x.zip", f"{SUFFIXED}/sub/../x.zip", f"{SUFFIXED}/../x.zip"]
+
+
+def test_an_oddly_written_path_below_another_profiles_folder_is_counted_and_not_held(
+    tmp_path: Path, work_dir: Path
+) -> None:
+    """No path is resolved: an archive written ``//``, ``/./``, ``/sub/../`` or ``/../`` after the folder is skipped.
+
+    The last spelling climbs back out of the folder; the rule reads the folder's name in the path
+    and errs to not reading. The same spellings on a loose file and on a file inside the athlete's
+    own archive are skipped too.
+    """
+    loose = [name.replace("x.zip", "m.fit") for name in _ODD_SPELLINGS]
+    entries = [
+        *((name, _zip([("m.fit", _monitoring(n))])) for n, name in enumerate(_ODD_SPELLINGS)),
+        *((name, _monitoring(10 + n)) for n, name in enumerate(loose)),
+        (OWN, _zip([*((name, _monitoring(20 + n)) for n, name in enumerate(loose)), ("m.fit", _monitoring(30))])),
+        # The same spellings below no such folder: held.
+        ("Other-Folder//x.zip", _zip([("./m.fit", _monitoring(31))])),
+        ("Other-Folder/sub/../m.fit", _monitoring(32)),
+    ]
+    raw = _zip(entries)
+    # The premise: the names come back as written, from the outer zip and from the inner one.
+    with zipfile.ZipFile(io.BytesIO(raw)) as outer:
+        names = outer.namelist()
+        inner_names = zipfile.ZipFile(io.BytesIO(outer.read(OWN))).namelist()
+    print(names, inner_names)
+    assert names == [name for name, _ in entries]
+    assert inner_names == [*loose, "m.fit"]
+
+    path = tmp_path / "a.zip"
+    path.write_bytes(raw)
+    scan = archive.scan(path, work_dir, hold_monitoring=True)
+    print(_held(scan), scan.non_activity)
+    assert _held(scan) == [f"{OWN}!m.fit", "Other-Folder//x.zip!./m.fit", "Other-Folder/sub/../m.fit"]
+    assert [m.path.read_bytes() for m in scan.monitoring] == [_monitoring(n) for n in (30, 31, 32)]
+    assert scan.non_activity == {"monitoring_b": 12}
+    assert scan.fit_files_scanned == 15 and scan.failed == [] and scan.unreadable_archives == []
 
 
 def test_another_profiles_monitoring_files_are_counted_and_not_held(tmp_path: Path, work_dir: Path) -> None:
@@ -384,19 +551,19 @@ def test_another_profiles_other_files_are_scanned_as_before(
     assert summary["scanned"] == 8 and summary["unreadable"] == []
 
 
-# (the inner archive's name in the outer zip, another profile's)
+# (an entry's name in its zip, in or below another profile's folder)
 _PREDICATE_ROWS = [
-    # The planning task's table.
+    # The planning task's table. The ruling changed one row: an archive one folder deeper (the sixth).
     ("DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part4.zip", False),
     ("DI_CONNECT/DI-Connect-Uploaded-Files-TEST/x.zip", True),
     ("DI-Connect-Uploaded-Files-TEST/x.zip", True),
     ("DI_CONNECT\\DI-Connect-Uploaded-Files-TEST\\x.zip", True),
     ("DI-Connect-Uploaded-Files-/x.zip", False),
-    ("DI-Connect-Uploaded-Files-TEST/sub/x.zip", False),
+    ("DI-Connect-Uploaded-Files-TEST/sub/x.zip", True),
     ("x.zip", False),
     ("Other-Folder/x.zip", False),
     ("DI-Connect-Uploaded-Files-TEST.zip", False),
-    # Written during the build. One character after the hyphen is a suffix, whatever it is.
+    # Answered from the rule text at the fix. One character after the hyphen is a suffix, whatever it is.
     ("DI-Connect-Uploaded-Files-T/x.zip", True),
     ("DI-Connect-Uploaded-Files- /x.zip", True),
     ("DI-Connect-Uploaded-Files--/x.zip", True),
@@ -405,29 +572,65 @@ _PREDICATE_ROWS = [
     ("DI_CONNECT\\DI-Connect-Uploaded-Files-TEST/x.zip", True),
     ("/DI-Connect-Uploaded-Files-TEST/x.zip", True),
     ("DI-Connect-Uploaded-Files/DI-Connect-Uploaded-Files-TEST/x.zip", True),
-    # The parent is the athlete's folder, under a suffixed one.
-    ("DI-Connect-Uploaded-Files-TEST/DI-Connect-Uploaded-Files/x.zip", False),
-    ("DI-Connect-Uploaded-Files-TEST\\sub\\x.zip", False),
-    # Compared as written: case, surrounding text and spaces are not folded away.
+    # Any folder of the name, not the last one only: the athlete's folder name below a suffixed one,
+    # backslashes, a suffixed folder three levels up, one in the middle, one below a drive letter.
+    ("DI-Connect-Uploaded-Files-TEST/DI-Connect-Uploaded-Files/x.zip", True),
+    ("DI-Connect-Uploaded-Files-TEST\\sub\\x.zip", True),
+    ("DI-Connect-Uploaded-Files-TEST/a/b/c/x.zip", True),
+    ("DI_CONNECT/a/DI-Connect-Uploaded-Files-TEST/b/x.zip", True),
+    ("C:\\DI-Connect-Uploaded-Files-TEST\\sub\\m.fit", True),
+    ("a/b/c/x.zip", False),
+    # A folder is a folder whatever its name ends in.
+    ("sub/DI-Connect-Uploaded-Files-TEST.zip/x.zip", True),
+    # The rule is the same for a FIT file's name as for an archive's.
+    ("DI-Connect-Uploaded-Files-TEST/m.fit", True),
+    ("DI-Connect-Uploaded-Files-TEST/sub/m.fit", True),
+    ("DI-Connect-Uploaded-Files/sub/m.fit", False),
+    # Compared as written: case, surrounding text and spaces are not folded away, at any depth.
     ("di-connect-uploaded-files-TEST/x.zip", False),
     ("DI-CONNECT-UPLOADED-FILES-TEST/x.zip", False),
+    ("di-connect-uploaded-files-test/sub/x.zip", False),
     ("xDI-Connect-Uploaded-Files-TEST/x.zip", False),
     (" DI-Connect-Uploaded-Files-TEST/x.zip", False),
     ("DI-Connect-Uploaded-Files_TEST/x.zip", False),
     ("DI-Connect-Uploaded-FilesTEST/x.zip", False),
-    # No path is resolved: an empty, "." or ".." last folder is that folder's name, and matches nothing.
-    ("DI-Connect-Uploaded-Files-TEST//x.zip", False),
-    ("DI-Connect-Uploaded-Files-TEST/./x.zip", False),
-    ("DI-Connect-Uploaded-Files-TEST/sub/../x.zip", False),
-    # The suffix sits on the file's own name, or there is no name at all.
+    # One folder in another letter case does not hide the folder below it that matches.
+    ("di-connect-uploaded-files-test/DI-Connect-Uploaded-Files-TEST/x.zip", True),
+    # No path is resolved. An empty, "." or ".." folder matches nothing itself, and the suffixed
+    # folder before it still counts: a name that climbs back out with ".." is below the folder too.
+    ("DI-Connect-Uploaded-Files-TEST//x.zip", True),
+    ("DI-Connect-Uploaded-Files-TEST/./x.zip", True),
+    ("DI-Connect-Uploaded-Files-TEST/sub/../x.zip", True),
+    ("DI-Connect-Uploaded-Files-TEST/../x.zip", True),
+    ("../DI-Connect-Uploaded-Files-TEST/x.zip", True),
+    ("//x.zip", False),
+    ("./x.zip", False),
+    ("../x.zip", False),
+    ("Other-Folder/sub/../x.zip", False),
+    # The prefix alone is the athlete's own folder name with a hyphen, wherever it sits.
+    ("a/DI-Connect-Uploaded-Files-/b/x.zip", False),
+    ("DI-Connect-Uploaded-Files-/DI-Connect-Uploaded-Files/x.zip", False),
+    # The last component is the file's own name, never a folder: the only match sits on it.
     ("DI_CONNECT/DI-Connect-Uploaded-Files-TEST.zip", False),
+    ("sub/DI-Connect-Uploaded-Files-TEST", False),
+    ("a/b/DI-Connect-Uploaded-Files-TEST.fit", False),
+    # A name that ends in a separator has an empty last component, and the folder before it counts.
+    ("DI-Connect-Uploaded-Files-TEST/", True),
+    ("DI-Connect-Uploaded-Files-TEST\\", True),
+    ("DI-Connect-Uploaded-Files/", False),
     ("", False),
 ]
 
 
 @pytest.mark.parametrize(("name", "expected"), _PREDICATE_ROWS)
-def test_the_predicate_reads_the_parent_folder_name_only(name: str, expected: bool) -> None:
-    answer = archive.is_other_profile_archive(name)
+def test_the_predicate_reads_every_folder_of_the_name(name: str, expected: bool) -> None:
+    """The first nine rows are the planning table, one changed by the ruling; the rest were answered at the fix.
+
+    Each later row's answer follows from the ruled rule's text (a name is below another profile's
+    folder when any folder of it, read as written with a backslash as a slash, is the prefix plus
+    at least one character), and was written down before the function was changed.
+    """
+    answer = archive.is_below_other_profile_folder(name)
     print(repr(name), answer)
     assert answer is expected
 
@@ -527,3 +730,132 @@ def test_the_scan_decodes_no_monitoring_file(tmp_path: Path, work_dir: Path) -> 
     assert _held(scan) == ["loose.fit", f"{OWN}!inner.fit"]
     assert [m.path.read_bytes() for m in scan.monitoring] == [refused, refused]
     assert scan.failed == [] and scan.non_activity == {}
+
+
+def test_the_scan_calls_the_strict_decoder_no_times(
+    tmp_path: Path, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A counter on ``fit_parser.decode`` reads 0 after a scan that holds four files the decoder accepts."""
+    strict_decode = fit_parser.decode
+    calls: list[int] = []
+
+    def counting(raw: bytes):
+        calls.append(len(raw))
+        return strict_decode(raw)
+
+    monkeypatch.setattr(fit_parser, "decode", counting)
+    # The counter counts: the decoder accepts each of these files, so a call would not be refused unseen.
+    for n in range(1, 5):
+        fit_parser.decode(_monitoring(n))
+    assert len(calls) == 4
+    calls.clear()
+
+    path = _write_zip(
+        tmp_path / "a.zip",
+        [
+            ("loose.fit", _monitoring(1)),
+            (OWN, _zip([("a.fit", _monitoring(2)), ("run.fit", _activity(2020)), ("b.fit", _monitoring(3))])),
+            (OTHER, _zip([("theirs.fit", _monitoring(5))])),
+            (OWN_2, _zip([("c.fit", _monitoring(4))])),
+        ],
+    )
+    scan = archive.scan(path, work_dir, hold_monitoring=True)
+    print(_held(scan), scan.non_activity, calls)
+    assert _held(scan) == ["loose.fit", f"{OWN}!a.fit", f"{OWN}!b.fit", f"{OWN_2}!c.fit"]
+    assert scan.non_activity == {"monitoring_b": 1} and len(scan.activities) == 1
+    assert calls == []
+    # Nor does the module keep the decoder under a name of its own, where the counter would not see a call.
+    assert not any(value is strict_decode or value is fit_parser for value in vars(archive).values())
+
+
+def _with_tail(tail: bytes) -> bytes:
+    """``MINIMAL`` with ``tail`` after its ``file_id`` message; the header's size and both CRCs are written again."""
+    body = MINIMAL[14:-2] + tail
+    header = bytearray(MINIMAL[:14])
+    struct.pack_into("<I", header, 4, len(body))
+    struct.pack_into("<H", header, 12, compute_crc(header, start=0, end=12))
+    data = bytes(header) + body
+    return data + struct.pack("<H", compute_crc(data))
+
+
+_ASKED_FOR_MORE = "(asked for the next frame)"
+
+
+def _recording_reader(log: list[list[str]]) -> type[fitdecode.FitReader]:
+    """A ``FitReader`` that appends, per reader, each frame it yields and each time the caller asks for another."""
+
+    class RecordingReader(fitdecode.FitReader):
+        def __iter__(self):
+            events: list[str] = []
+            log.append(events)
+            for frame in super().__iter__():
+                events.append(frame.name if isinstance(frame, fitdecode.FitDataMessage) else type(frame).__name__)
+                yield frame
+                events.append(_ASKED_FOR_MORE)
+
+    return RecordingReader
+
+
+def test_the_scan_reads_no_record_past_file_id(
+    tmp_path: Path, work_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file no reader can walk past its ``file_id`` is held, and no reader is asked for a frame after ``file_id``.
+
+    Two such files, each with its CRCs right so a CRC check is not what refuses it: one carries a
+    data record for a local message number nothing defined, the other a ``file_id`` record cut
+    short. A third file reads to its end, so a read past ``file_id`` that is swallowed shows too.
+    """
+    undefined = _with_tail(b"\x05\x00\x00\x00\x00")
+    cut_short = _with_tail(b"\x00\x20")
+    walkable = _monitoring(1)
+    for label, data in (("undefined", undefined), ("cut short", cut_short)):
+        assert compute_crc(data) == 0  # a file's CRC over the file with its CRC is 0 when the CRC is right
+        with pytest.raises(fitdecode.FitError) as plain, fitdecode.FitReader(io.BytesIO(data)) as reader:
+            for _ in reader:
+                pass
+        with pytest.raises(FitParseFailure) as strict:
+            fit_parser.decode(data)
+        print(label, "| plain read:", repr(plain.value), "| strict decode:", strict.value)
+        assert not isinstance(plain.value, fitdecode.FitCRCError)
+        assert "CRC" not in str(plain.value) and "CRC" not in str(strict.value)
+        assert archive.screen_file_id(data).file_type == "monitoring_b"
+    assert len(fit_parser.decode(walkable)) > 1
+
+    log: list[list[str]] = []
+    monkeypatch.setattr(fitdecode, "FitReader", _recording_reader(log))
+    path = _write_zip(
+        tmp_path / "a.zip",
+        [
+            ("undefined.fit", undefined),
+            ("walkable.fit", walkable),
+            (OWN, _zip([("cut_short.fit", cut_short), ("run.fit", _activity(2020))])),
+        ],
+    )
+    scan = archive.scan(path, work_dir, hold_monitoring=True)
+    print(_held(scan), scan.failed, scan.non_activity, log)
+    assert _held(scan) == ["undefined.fit", "walkable.fit", f"{OWN}!cut_short.fit"]
+    assert [m.path.read_bytes() for m in scan.monitoring] == [undefined, walkable, cut_short]
+    assert scan.failed == [] and scan.non_activity == {}
+    # One reader per FIT file, and each stopped at file_id: the last event is file_id itself, not a
+    # request after it and not a later frame.
+    assert len(log) == scan.fit_files_scanned == 4
+    assert [events[-1] for events in log] == ["file_id"] * 4
+    assert all(events.count("file_id") == 1 for events in log)
+
+
+def test_with_the_switch_off_and_a_progress_callback_no_file_is_held(tmp_path: Path) -> None:
+    """A progress callback is not the switch: with it and without ``hold_monitoring`` the scan holds nothing."""
+    path = _write_zip(
+        tmp_path / "a.zip",
+        [("loose.fit", _monitoring(1)), (OWN, _zip([("m.fit", MINIMAL), ("run.fit", _activity(2020))]))],
+    )
+    for name, kwargs in (("default", {}), ("off", {"hold_monitoring": False})):
+        work = _work(tmp_path, name)
+        seen: list[int] = []
+        scan = archive.scan(path, work, progress=seen.append, **kwargs)
+        print(name, scan.monitoring, scan.non_activity, seen, sorted(p.name for p in work.iterdir()))
+        assert scan.monitoring == []
+        assert scan.non_activity == {"monitoring_b": 2}
+        assert seen == [1, 2, 3] and scan.fit_files_scanned == 3
+        # Only the activity is written (the inner zip's copy took the first generated name).
+        assert sorted(p.name for p in work.iterdir()) == ["000002.fit"]
