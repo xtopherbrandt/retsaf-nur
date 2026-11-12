@@ -23,6 +23,10 @@ How the tests are built:
   aborts the write of one day, and the order of the writes is read from a ``TEMP`` trigger's log,
   so neither depends on how the store function is split into helpers. The lock a write takes is
   shown with a second connection that holds the write lock.
+- **A fault that is not SQLite's** is a stored date-time text that cannot be read back, an
+  interrupt raised from the rank comparison, or an exception a hook raises.
+- **What a hook writes** goes to ``hook_notes``, a table the test makes in the temporary store,
+  so the write can be looked for from the writing connection and from a second one.
 - **The rank steps** (``RANK_STEPS``) are typed from the reference's rank row, each with a lower
   and a higher value; nothing in the table is read from the rule module.
 - **The stored row read back as a reading** is ``db._stored_resting_hr``, the read the write
@@ -451,6 +455,50 @@ def test_a_fault_puts_a_replaced_row_back(conn):
     assert db.list_resting_hr(conn) == [as_row(stood_3), as_row(stood_6)]
 
 
+def test_a_fault_that_is_not_sqlites_rolls_the_file_back(conn, isolated_data_dir):
+    """A stored row whose date-time text cannot be read makes the read-back raise ``ValueError``
+    on the file's second day: the first day's row goes with it."""
+    stood = on(DAY_6)
+    db.persist_resting_hr(conn, [stood])
+    conn.execute(f"UPDATE {TABLE} SET reading_time = 'not a time' WHERE day = ?", (DAY_6.isoformat(),))
+    conn.commit()
+
+    with pytest.raises(ValueError, match="not a time") as raised:
+        db.persist_resting_hr(conn, [on(DAY_3), on(DAY_6, state=SETTLED)])
+
+    assert not isinstance(raised.value, sqlite3.Error)
+    assert conn.in_transaction is False
+    assert [row["day"] for row in db.list_resting_hr(conn)] == ["2031-05-06"]
+    other = _open(isolated_data_dir)
+    try:
+        assert [row["day"] for row in db.list_resting_hr(other)] == ["2031-05-06"]
+    finally:
+        other.close()
+
+
+def test_an_interrupt_rolls_the_file_back(conn, isolated_data_dir, monkeypatch):
+    """An interrupt is no ``Exception``: raised while the file's second day is compared, it
+    still takes the first day's row with it."""
+    stood = on(DAY_6)
+    db.persist_resting_hr(conn, [stood])
+
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(db, "_outranks", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        db.persist_resting_hr(conn, [on(DAY_3), on(DAY_6, state=SETTLED)])
+
+    assert conn.in_transaction is False
+    assert db.list_resting_hr(conn) == [as_row(stood)]
+    other = _open(isolated_data_dir)
+    try:
+        assert db.list_resting_hr(other) == [as_row(stood)]
+    finally:
+        other.close()
+
+
 def test_an_empty_list_writes_nothing_and_opens_no_transaction(conn, isolated_data_dir):
     db.persist_resting_hr(conn, [a_reading()])
     before = db.list_resting_hr(conn)
@@ -511,6 +559,48 @@ def test_the_first_statement_of_a_write_is_begin_immediate(conn):
     ]
 
 
+#: The read of one day's stored row, as SQLite reports it with its values filled in.
+ROW_READ = (
+    "SELECT day, watch_serial, watch, state, garmin_day_bpm, garmin_7day_avg_bpm, reading_time, "
+    "utc_offset_s, file_time_created FROM daily_resting_hr WHERE day = '{day}' AND watch_serial = 2750018364"
+)
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [{}, {"after_write": None}, {"after_write": lambda connection, changes: None}],
+    ids=["no_hook", "a_hook_of_none", "a_hook_that_runs_nothing"],
+)
+def test_the_statements_of_a_write_are_its_readings_and_no_other(conn, hook):
+    """A file with an unchanged, an updated and a stored day runs these statements, typed out
+    from a trace of the function as it was before it took a hook; a hook adds none of its own."""
+    db.persist_resting_hr(conn, [on(DAY_3, state=SETTLED), on(DAY_6)])
+    statements = _statements(conn)
+
+    changes = db.persist_resting_hr(conn, [on(DAY_9), on(DAY_3), on(DAY_6, state=SETTLED)], **hook)
+
+    assert [change for _, change in changes] == [UNCHANGED, UPDATED, STORED]
+    assert [" ".join(text.split()) for text in statements] == [
+        "BEGIN IMMEDIATE",
+        ROW_READ.format(day="2031-05-03"),
+        ROW_READ.format(day="2031-05-06"),
+        (
+            "UPDATE daily_resting_hr SET watch = 'watch_one', state = 'settled', garmin_day_bpm = 73, "
+            "garmin_7day_avg_bpm = 84, reading_time = '2031-05-04T19:42:17+00:00', utc_offset_s = 12600, "
+            "file_time_created = '2031-05-04T21:05:44+00:00' "
+            "WHERE day = '2031-05-06' AND watch_serial = 2750018364"
+        ),
+        ROW_READ.format(day="2031-05-09"),
+        (
+            "INSERT INTO daily_resting_hr (day, watch_serial, watch, state, garmin_day_bpm, "
+            "garmin_7day_avg_bpm, reading_time, utc_offset_s, file_time_created) VALUES ('2031-05-09', "
+            "2750018364, 'watch_one', 'not_final', 73, 84, '2031-05-04T19:42:17+00:00', 12600, "
+            "'2031-05-04T21:05:44+00:00')"
+        ),
+        "COMMIT",
+    ]
+
+
 def test_two_readings_of_one_day_in_one_list_leave_the_higher(conn):
     """``day_readings`` gives one reading per day; a list with two is still judged one by one."""
     lower, higher = a_reading(), a_reading(state=SETTLED)
@@ -522,6 +612,24 @@ def test_two_readings_of_one_day_in_one_list_leave_the_higher(conn):
     conn.commit()
     assert db.persist_resting_hr(conn, [higher, lower]) == [(higher, STORED), (lower, UNCHANGED)]
     assert db.list_resting_hr(conn) == [as_row(higher)]
+
+
+def test_two_readings_of_one_day_over_a_stored_row_leave_the_highest(conn):
+    """Each reading is compared with the row as the one before it left it, not as it stood
+    before the file: the second of two that both outrank the stored row changes nothing."""
+    stood = a_reading()
+    middle, highest = a_reading(state=SETTLED, garmin_day_bpm=74), a_reading(state=SETTLED, garmin_day_bpm=75)
+    db.persist_resting_hr(conn, [stood])
+
+    assert db.persist_resting_hr(conn, [highest, middle]) == [(highest, UPDATED), (middle, UNCHANGED)]
+    assert db.list_resting_hr(conn) == [as_row(highest)]
+    assert [row["garmin_day_bpm"] for row in db.list_resting_hr(conn)] == [75]
+
+    conn.execute(f"DELETE FROM {TABLE}")
+    conn.commit()
+    db.persist_resting_hr(conn, [stood])
+    assert db.persist_resting_hr(conn, [middle, highest]) == [(middle, UPDATED), (highest, UPDATED)]
+    assert db.list_resting_hr(conn) == [as_row(highest)]
 
 
 def test_any_order_of_the_same_files_leaves_the_same_table(conn):
@@ -550,6 +658,208 @@ def test_any_order_of_the_same_files_leaves_the_same_table(conn):
         for index in order:
             db.persist_resting_hr(conn, files[index])
         assert db.list_resting_hr(conn) == expected, order
+
+
+# --- the hook -------------------------------------------------------------------------------
+
+NOTES = "hook_notes"
+HOOK_WRITE = f"INSERT INTO {NOTES} (note) VALUES ('from the hook')"
+
+
+def _make_notes(connection: sqlite3.Connection) -> None:
+    """A table of the test's own in the temporary store, for what a hook writes."""
+    connection.execute(f"CREATE TABLE {NOTES} (note TEXT)")
+    connection.commit()
+
+
+def _notes(connection: sqlite3.Connection) -> list[str]:
+    return [row["note"] for row in connection.execute(f"SELECT note FROM {NOTES} ORDER BY rowid")]
+
+
+def test_the_hook_is_called_once_with_the_connection_and_the_changes_in_day_order(conn):
+    db.persist_resting_hr(conn, [on(DAY_3, state=SETTLED), on(DAY_6)])
+    newest, oldest, middle = on(DAY_9), on(DAY_3), on(DAY_6, state=SETTLED)
+    calls: list[tuple] = []
+
+    def hook(connection, changes):
+        # The list it is given, and beside it the pairs the list holds at the call.
+        calls.append((connection, changes, list(changes)))
+
+    returned = db.persist_resting_hr(conn, [newest, oldest, middle], after_write=hook)
+
+    in_day_order = [(oldest, UNCHANGED), (middle, UPDATED), (newest, STORED)]
+    assert returned == in_day_order
+    assert len(calls) == 1
+    connection, given, pairs_at_the_call = calls[0]
+    assert connection is conn
+    assert pairs_at_the_call == in_day_order
+    # The list the call returns, not a copy of it.
+    assert given is returned
+
+
+def test_the_hook_is_given_by_keyword_only(conn):
+    calls: list[tuple] = []
+
+    with pytest.raises(TypeError):
+        db.persist_resting_hr(conn, [a_reading()], lambda *given: calls.append(given))
+
+    assert calls == []
+    assert conn.in_transaction is False
+    assert db.list_resting_hr(conn) == []
+
+
+def test_the_hook_runs_last_inside_the_transaction(conn):
+    db.persist_resting_hr(conn, [on(DAY_3)])
+    _make_notes(conn)
+    first, second = on(DAY_3, state=SETTLED), on(DAY_6)
+    open_at_the_call: list[bool] = []
+
+    def hook(connection, changes):
+        open_at_the_call.append(connection.in_transaction)
+        connection.execute(HOOK_WRITE)
+
+    statements = _statements(conn)
+
+    db.persist_resting_hr(conn, [first, second], after_write=hook)
+
+    assert open_at_the_call == [True]
+    # Each reading's read and write, then the hook's statement, then the commit.
+    assert [text.split()[0] for text in statements] == [
+        "BEGIN",
+        "SELECT",
+        "UPDATE",
+        "SELECT",
+        "INSERT",
+        "INSERT",
+        "COMMIT",
+    ]
+    assert statements[0] == "BEGIN IMMEDIATE"
+    assert all(TABLE in text for text in statements[1:5])
+    assert statements[5:] == [HOOK_WRITE, "COMMIT"]
+
+
+def test_what_the_hook_writes_is_committed_with_the_files_rows(conn, isolated_data_dir):
+    _make_notes(conn)
+    first, second = on(DAY_3), on(DAY_6)
+    rows = [as_row(first), as_row(second)]
+    at_the_call: dict[str, tuple] = {}
+
+    def hook(connection, changes):
+        connection.execute(HOOK_WRITE)
+        # The writing connection reads the file's rows and the hook's own inside the transaction ...
+        at_the_call["writer"] = (connection.in_transaction, db.list_resting_hr(connection), _notes(connection))
+        # ... and a second connection sees neither before the commit.
+        other = _open(isolated_data_dir)
+        try:
+            at_the_call["other"] = (db.list_resting_hr(other), _notes(other))
+        finally:
+            other.close()
+
+    assert db.persist_resting_hr(conn, [first, second], after_write=hook) == [(first, STORED), (second, STORED)]
+
+    assert at_the_call == {"writer": (True, rows, ["from the hook"]), "other": ([], [])}
+    assert conn.in_transaction is False
+    other = _open(isolated_data_dir)
+    try:
+        assert db.list_resting_hr(other) == rows
+        assert _notes(other) == ["from the hook"]
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("kind", [RuntimeError, KeyboardInterrupt], ids=["an_error", "an_interrupt"])
+def test_a_fault_in_the_hook_rolls_the_file_and_the_hooks_write_back(conn, isolated_data_dir, kind):
+    stood = on(DAY_6)
+    db.persist_resting_hr(conn, [stood])
+    _make_notes(conn)
+    file = [on(DAY_3), on(DAY_6, state=SETTLED)]
+    fault = kind("hook failed")
+    seen: list[tuple] = []
+
+    def hook(connection, changes):
+        connection.execute(HOOK_WRITE)
+        seen.append((db.list_resting_hr(connection), _notes(connection)))
+        raise fault
+
+    with pytest.raises(kind) as raised:
+        db.persist_resting_hr(conn, file, after_write=hook)
+
+    # Both of the file's rows and the hook's row were written when the hook raised ...
+    assert seen == [([as_row(file[0]), as_row(file[1])], ["from the hook"])]
+    # ... the exception that comes out is the hook's own, and nothing of the three is left.
+    assert raised.value is fault
+    assert conn.in_transaction is False
+    assert db.list_resting_hr(conn) == [as_row(stood)]
+    assert _notes(conn) == []
+    other = _open(isolated_data_dir)
+    try:
+        assert db.list_resting_hr(other) == [as_row(stood)]
+        assert _notes(other) == []
+        # The store is as usable as before: the same file goes in whole through another connection.
+        assert db.persist_resting_hr(other, file) == [(file[0], STORED), (file[1], UPDATED)]
+    finally:
+        other.close()
+
+
+def test_the_hook_runs_when_every_change_is_unchanged(conn, isolated_data_dir):
+    first, second = on(DAY_3), on(DAY_6)
+    db.persist_resting_hr(conn, [first, second])
+    _make_notes(conn)
+    written = conn.total_changes
+    calls: list[tuple] = []
+
+    def hook(connection, changes):
+        calls.append((list(changes), connection.in_transaction, connection.total_changes))
+        connection.execute(HOOK_WRITE)
+
+    changes = db.persist_resting_hr(conn, [second, first], after_write=hook)
+
+    assert changes == [(first, UNCHANGED), (second, UNCHANGED)]
+    # Called once, inside the transaction the file opened, with no row written before it.
+    assert calls == [(changes, True, written)]
+    assert conn.in_transaction is False
+    assert db.list_resting_hr(conn) == [as_row(first), as_row(second)]
+    other = _open(isolated_data_dir)
+    try:
+        assert _notes(other) == ["from the hook"]
+    finally:
+        other.close()
+
+
+def test_an_empty_list_does_not_call_the_hook(conn):
+    db.persist_resting_hr(conn, [a_reading()])
+    before = db.list_resting_hr(conn)
+    calls: list[tuple] = []
+    statements = _statements(conn)
+
+    assert db.persist_resting_hr(conn, [], after_write=lambda *given: calls.append(given)) == []
+    assert db.persist_resting_hr(conn, (), after_write=lambda *given: calls.append(given)) == []
+
+    assert calls == []
+    assert statements == []
+    assert conn.in_transaction is False
+    assert db.list_resting_hr(conn) == before
+
+
+@pytest.mark.parametrize("column", ["reading_time", "file_time_created"])
+def test_a_refused_file_does_not_call_the_hook(conn, column):
+    """A date-time that names no offset is refused before the transaction opens, so there is
+    no transaction for a hook to run in."""
+    stood = on(DAY_3)
+    db.persist_resting_hr(conn, [stood])
+    naive = on(DAY_6, **{column: at(6, 19, 42, 17).replace(tzinfo=None)})
+    calls: list[tuple] = []
+    statements = _statements(conn)
+
+    with pytest.raises(ValueError, match="UTC offset"):
+        db.persist_resting_hr(
+            conn, [on(DAY_3, state=SETTLED), naive], after_write=lambda *given: calls.append(given)
+        )
+
+    assert calls == []
+    assert statements == []
+    assert conn.in_transaction is False
+    assert db.list_resting_hr(conn) == [as_row(stood)]
 
 
 # --- two watches ----------------------------------------------------------------------------

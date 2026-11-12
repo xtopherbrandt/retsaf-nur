@@ -3554,7 +3554,10 @@ def _stored_resting_hr(conn: sqlite3.Connection, day: date, watch_serial: int) -
 
 
 def persist_resting_hr(
-    conn: sqlite3.Connection, readings: Sequence[DayReading]
+    conn: sqlite3.Connection,
+    readings: Sequence[DayReading],
+    *,
+    after_write: Callable[[sqlite3.Connection, list[tuple[DayReading, str]]], None] | None = None,
 ) -> list[tuple[DayReading, str]]:
     """Store one file's readings and return each with what was done, in ``day`` order (F036
     reference section 2, the ``write`` row).
@@ -3566,9 +3569,17 @@ def persist_resting_hr(
     (``unchanged``). The stored row is read inside the write lock, so no other upload can write
     between the comparison and the write. Any exception rolls the whole file back and propagates.
 
-    An empty ``readings`` returns ``[]`` and runs no statement. A reading whose date-time names no
-    UTC offset raises ``ValueError`` before the transaction opens, so nothing of its file is
-    written."""
+    ``after_write(conn, changes)``, when given, runs once, last inside that transaction: after
+    every reading has been judged and written and before the commit, as ``persist_night``'s hook
+    does. ``changes`` is the list this call returns. What the hook writes on ``conn`` is committed
+    with the file's rows, and no other connection sees either before that. An exception the hook
+    raises rolls the readings' rows and the hook's own writes back and propagates unchanged,
+    leaving no transaction open. The hook runs when every change is ``unchanged`` too: the
+    transaction is open all the same.
+
+    An empty ``readings`` returns ``[]``, runs no statement and does not call the hook. A reading
+    whose date-time names no UTC offset raises ``ValueError`` before the transaction opens, so
+    nothing of its file is written and the hook is not called."""
     ordered = sorted(readings, key=lambda reading: reading.day)
     if not ordered:
         return []
@@ -3596,6 +3607,8 @@ def persist_resting_hr(
             else:
                 change = RESTING_HR_UNCHANGED
             changes.append((reading, change))
+        if after_write is not None:
+            after_write(conn, changes)
     except BaseException:
         conn.rollback()
         raise
