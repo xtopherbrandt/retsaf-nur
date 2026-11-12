@@ -7,30 +7,44 @@ builder writes, in memory or in ``tmp_path``; no committed fixture is read or
 written.
 
 - **The trim.** A built file with a fourth kind of message trims to
-  ``file_id``, ``monitoring_info`` and ``monitoring_hr_data``; the kept
-  messages equal the source's field by field; the record bytes kept are the
-  source's own (located by this file's walk, not the script's); a local
-  message number that is redefined is followed; the copy decodes with the
-  shipped strict decoder under a 14-byte and a 12-byte header; a second trim
-  changes nothing.
+  ``file_id``, ``monitoring_info`` and ``monitoring_hr_data``; on a source
+  with no field outside the read fields the kept messages equal the source's
+  field by field and the record bytes kept are the source's own (located by
+  this file's walk, not the script's); a local message number that is
+  redefined is followed; the copy decodes with the shipped strict decoder
+  under a 14-byte and a 12-byte header; a second trim changes nothing.
+- **Blanking.** On a source whose three kinds carry more fields than the
+  feature reads, every read field decodes to the source's value and every
+  other field holds no value: a field the profile names, one it does not, an
+  array, a signed field, in either byte order, of every base type the decoder
+  knows, and after a local number is redefined. The copy is compared byte for
+  byte with one blanked by this file's own walk, read-field table and marker
+  table. Those two tables are typed here from the FIT profile and protocol,
+  alongside the script's and not before it; what is independent is that they
+  are literals and the script's numbers are looked up by name.
 - **Refusals.** A file CRC that does not match, a compressed-timestamp record
   header, a definition with developer fields, a size that disagrees with the
   header, a data record with no definition and a truncated record are each a
-  ``TrimError``, never a bare ``struct.error`` or ``IndexError``.
+  ``TrimError``, never a bare ``struct.error`` or ``IndexError``. So is a kept
+  kind's definition with a field outside the read fields that cannot be
+  blanked, or with one field number twice.
 - **The command line.** It prints counts and sizes and no field value, under
   ``python -I`` as well, and refuses a destination that exists or cannot be
   created. Its check after writing is driven down each failing branch: a copy
-  that still holds a fourth kind, one whose counts differ, one the strict
-  decoder rejects, and a check or a write that ends in any other exception
-  each leave no destination on disk. A decoder that cannot be imported stops
-  it before anything is written. No path prints the source file's name.
-- **The builder.** It writes what it was asked, in the order asked; an absent
-  serial, ``time_created``, stamp or figure decodes as ``None``; a raw stamp
-  below ``0x10000000`` decodes as an integer.
+  that still holds a fourth kind, one whose counts differ, one that holds a
+  value outside the read fields, one the strict decoder rejects, a copy that
+  is one thing in memory and another on disk, and a check or a write that
+  ends in any other exception each leave no destination on disk. A decoder
+  that cannot be imported stops it before anything is written. No path prints
+  the source file's name.
+- **The builder.** It writes what it was asked, in the order asked, extra
+  fields included; a call with no extra field writes the bytes it wrote before
+  it could write one; an absent serial, ``time_created``, stamp or figure
+  decodes as ``None``; a raw stamp below ``0x10000000`` decodes as an integer.
 - **The cut.** ``first_reading_end`` is the offset just past the first
   resting-HR data record: the file cut there no longer decodes.
 
-Every serial, stamp and figure here is made up for the test.
+Every serial, stamp, figure and extra field value here is made up for the test.
 """
 
 from __future__ import annotations
@@ -44,9 +58,11 @@ from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fitdecode import profile
+from fitdecode import types as fit_types
 from fitdecode.utils import compute_crc
 from runcoach_api.ingestion import fit_parser
 
@@ -68,9 +84,40 @@ built = _load("monitoring_fit")
 TrimError = trim.TrimError
 Info = built.MonitoringInfo
 Reading = built.Reading
+Extra = built.Extra
 
 KEPT = ("file_id", "monitoring_info", "monitoring_hr_data")
 GLOBAL = {m.name: g for g, m in profile.MESSAGE_TYPES.items()}
+
+#: The read fields by field definition number, typed here from the FIT profile: the script
+#: looks its numbers up by name, so this table does not come from that look-up.
+READ_NUMBERS: dict[str, frozenset[int]] = {
+    "file_id": frozenset({0, 1, 2, 3, 4}),
+    "monitoring_info": frozenset({253, 0}),
+    "monitoring_hr_data": frozenset({253, 0, 1}),
+}
+
+#: FIT base type byte -> one element's no-value marker as little-endian bytes, typed here
+#: from the FIT protocol's table of invalid values.
+MARKER_LE: dict[int, bytes] = {
+    0x00: b"\xff",
+    0x01: b"\x7f",
+    0x02: b"\xff",
+    0x83: b"\xff\x7f",
+    0x84: b"\xff\xff",
+    0x85: b"\xff\xff\xff\x7f",
+    0x86: b"\xff\xff\xff\xff",
+    0x07: b"\x00",
+    0x88: b"\xff\xff\xff\xff",
+    0x89: b"\xff\xff\xff\xff\xff\xff\xff\xff",
+    0x0A: b"\x00",
+    0x8B: b"\x00\x00",
+    0x8C: b"\x00\x00\x00\x00",
+    0x0D: b"\xff",
+    0x8E: b"\xff\xff\xff\xff\xff\xff\xff\x7f",
+    0x8F: b"\xff\xff\xff\xff\xff\xff\xff\xff",
+    0x90: b"\x00\x00\x00\x00\x00\x00\x00\x00",
+}
 
 # Made-up values. The figures and the serial are chosen so that none can
 # appear in a record count or a byte size the command line prints.
@@ -96,6 +143,51 @@ def _file(**options) -> bytes:
     return built.monitoring_file(SERIAL, PRODUCT, CREATED, _messages(), **options)
 
 
+# Fields the feature does not read, with made-up values. Between them: a field the profile
+# names (scalar), an array of two or more elements, a field number the profile does not
+# name, and a signed field of more than one byte. Some sit before the kind's own fields.
+FILE_ID_EXTRAS = (
+    Extra(6, 0x85, (-1357924680,), first=True),  # unnamed, sint32
+    Extra(5, 0x84, (43981,)),  # number, uint16
+    Extra(8, 0x07, b"plover-watch\x00"),  # product_name, string
+    Extra(7, 0x8C, (305419896, 2596069104)),  # unnamed, an array of uint32z
+)
+INFO_EXTRAS = (
+    Extra(1, 0x00, (238, 239, 241)),  # activity_type, an array of enum
+    Extra(3, 0x84, (40321, 50123, 61234)),  # cycles_to_distance, an array of uint16
+    Extra(4, 0x84, (12321, 23432, 34543)),  # cycles_to_calories, an array of uint16
+    Extra(5, 0x84, (1789,)),  # resting_metabolic_rate, uint16
+    Extra(7, 0x02, (173,)),  # unnamed, uint8
+)
+READING_EXTRAS = (
+    Extra(2, 0x83, (-12345,), first=True),  # unnamed, sint16
+    Extra(9, 0x85, (-246813579, 135792468)),  # unnamed, an array of sint32
+    Extra(10, 0x0D, (181, 191, 201)),  # unnamed, bytes
+)
+ALL_EXTRAS = FILE_ID_EXTRAS + INFO_EXTRAS + READING_EXTRAS
+#: Every extra number, as it would print in decimal (a negative one without its sign).
+EXTRA_NUMBERS = frozenset(
+    abs(value) for extra in ALL_EXTRAS if not isinstance(extra.values, bytes) for value in extra.values
+)
+EXTRA_TEXT = "plover"
+
+
+def _extras_file(**options) -> bytes:
+    """A file whose three kinds each carry fields the feature does not read; one reading carries none."""
+    return built.monitoring_file(
+        SERIAL,
+        PRODUCT,
+        CREATED,
+        [
+            Info(INFO_UTC, INFO_LOCAL, extras=INFO_EXTRAS),
+            Reading(DAYTIME, DAY_BPM, WEEK_BPM, extras=READING_EXTRAS),
+            Reading(CLOSING, CLOSING_BPM, CLOSING_WEEK_BPM),
+        ],
+        file_id_extras=FILE_ID_EXTRAS,
+        **options,
+    )
+
+
 def _wrap(body: bytes, *, header_size: int = 14) -> bytes:
     """A FIT file around ``body``: this file's own header and CRC writer."""
     header = bytearray(struct.pack("<BBHI4s", header_size, 0x20, 2132, len(body), b".FIT"))
@@ -112,8 +204,8 @@ def _body(data: bytes) -> bytes:
 def _records(data: bytes) -> list[tuple[bool, int, int, bytes]]:
     """``(is_definition, local, global, bytes)`` per record: this file's own walk.
 
-    It shares nothing with the script's and handles only what the builder
-    writes (little-endian definitions, no developer fields).
+    It shares nothing with the script's and handles only what the builder and
+    ``_hand_record`` write (no developer fields, no compressed timestamp).
     """
     end = data[0] + struct.unpack_from("<I", data, 4)[0]
     pos = data[0]
@@ -123,7 +215,7 @@ def _records(data: bytes) -> list[tuple[bool, int, int, bytes]]:
         head = data[pos]
         local = head & 0x0F
         if head & 0x40:
-            global_num = struct.unpack_from("<H", data, pos + 3)[0]
+            global_num = struct.unpack_from(">H" if data[pos + 2] else "<H", data, pos + 3)[0]
             n_fields = data[pos + 5]
             length = 6 + 3 * n_fields
             size = sum(data[pos + 6 + 3 * i + 1] for i in range(n_fields))
@@ -136,6 +228,85 @@ def _records(data: bytes) -> list[tuple[bool, int, int, bytes]]:
         pos += length
     assert pos == end
     return out
+
+
+def _field_windows(data: bytes) -> list[tuple[int, int, int, bool, int, int]]:
+    """``(global, field number, base type, big-endian, start, stop)`` per field of every data record.
+
+    This file's own walk again: ``data[start:stop]`` is one field's bytes in one data record.
+    """
+    end = data[0] + struct.unpack_from("<I", data, 4)[0]
+    pos = data[0]
+    definitions: dict[int, tuple[int, bool, list[tuple[int, int, int]]]] = {}
+    out = []
+    while pos < end:
+        head = data[pos]
+        local = head & 0x0F
+        if head & 0x40:
+            big_endian = bool(data[pos + 2])
+            global_num = struct.unpack_from(">H" if big_endian else "<H", data, pos + 3)[0]
+            n_fields = data[pos + 5]
+            fields = [tuple(data[pos + 6 + 3 * i : pos + 9 + 3 * i]) for i in range(n_fields)]
+            definitions[local] = (global_num, big_endian, fields)
+            pos += 6 + 3 * n_fields
+        else:
+            global_num, big_endian, fields = definitions[local]
+            pos += 1
+            for number, size, base_type in fields:
+                out.append((global_num, number, base_type, big_endian, pos, pos + size))
+                pos += size
+    assert pos == end
+    return out
+
+
+def _hand_record(
+    local: int, kind: str, fields: list[tuple[int, int, bytes]], *, big_endian: bool = False
+) -> tuple[bytes, bytes]:
+    """A definition and one data record of ``kind``, written here: ``fields`` is ``(number, base type, bytes)``."""
+    order = ">" if big_endian else "<"
+    definition = struct.pack(order + "BBBHB", 0x40 | local, 0, 1 if big_endian else 0, GLOBAL[kind], len(fields))
+    definition += b"".join(bytes([number, len(raw), base_type]) for number, base_type, raw in fields)
+    return definition, bytes([local]) + b"".join(raw for _, _, raw in fields)
+
+
+def _kept_by_hand(source: bytes) -> bytes:
+    """The three kinds' records of ``source``, unblanked, found by this file's walk (a 14-byte header)."""
+    kept_globals = {GLOBAL[name] for name in KEPT}
+    return _wrap(b"".join(raw for _, _, g, raw in _records(source) if g in kept_globals))
+
+
+def _blanked_by_hand(unblanked: bytes) -> bytes:
+    """``unblanked`` with every field outside ``READ_NUMBERS`` overwritten from ``MARKER_LE``."""
+    kind = {GLOBAL[name]: name for name in KEPT}
+    out = bytearray(unblanked)
+    for global_num, number, base_type, big_endian, start, stop in _field_windows(unblanked):
+        if number in READ_NUMBERS[kind[global_num]]:
+            continue
+        marker = MARKER_LE[base_type][::-1] if big_endian else MARKER_LE[base_type]
+        elements, rest = divmod(stop - start, len(marker))
+        assert rest == 0
+        out[start:stop] = marker * elements
+    return _wrap(_body(bytes(out)))
+
+
+def _by_number(data: bytes) -> list[tuple[str, dict[int, object]]]:
+    """Every message the strict decoder reads, as ``(name, {field definition number: decoded field})``."""
+    out = []
+    for frame in fit_parser.decode(data):
+        fields = {field.def_num: field for field in frame.fields}
+        assert len(fields) == len(frame.fields)
+        out.append((frame.name, fields))
+    return out
+
+
+def _values_outside_the_read_fields(data: bytes) -> list[tuple[str, int]]:
+    """``(kind, field number)`` of every decoded field outside ``READ_NUMBERS`` that holds a value."""
+    return [
+        (name, number)
+        for name, fields in _by_number(data)
+        for number, field in fields.items()
+        if number not in READ_NUMBERS[name] and trim.holds_a_value(field)
+    ]
 
 
 def _fields(data: bytes) -> list[tuple[str, list[tuple]]]:
@@ -152,6 +323,27 @@ def _names(data: bytes) -> list[str]:
 
 def _absent(text: str, number: int) -> bool:
     return re.search(rf"(?<!\d){number}(?!\d)", text) is None
+
+
+def _window(data: bytes, kind: str, number: int, *, nth: int = 0) -> tuple[int, int]:
+    """Where field ``number`` sits in the ``nth`` data record of ``kind`` that carries it."""
+    windows = [(start, stop) for g, n, _, _, start, stop in _field_windows(data) if (g, n) == (GLOBAL[kind], number)]
+    return windows[nth]
+
+
+def _with_file_crc(data: bytes | bytearray) -> bytes:
+    """``data`` with its last two bytes rewritten as the CRC of what comes before them."""
+    return bytes(data[:-2]) + struct.pack("<H", compute_crc(bytes(data[:-2])))
+
+
+def _as_decoded(extra) -> object:
+    """An extra field's value as the strict decoder presents its raw value."""
+    if isinstance(extra.values, bytes):
+        return extra.values.rstrip(b"\x00").decode("ascii")
+    return extra.values[0] if len(extra.values) == 1 else tuple(extra.values)
+
+
+EXTRAS_OF = {"file_id": FILE_ID_EXTRAS, "monitoring_info": INFO_EXTRAS, "monitoring_hr_data": READING_EXTRAS}
 
 
 # ---------------------------------------------------------------- the trim
@@ -172,7 +364,8 @@ def test_a_built_file_trims_to_the_three_kinds():
     assert struct.unpack_from("<H", trimmed, len(trimmed) - 2)[0] == compute_crc(trimmed, start=0, end=len(trimmed) - 2)
     # Nothing but the size moves in the first 12 header bytes.
     assert trimmed[:4] == source[:4] and trimmed[8:12] == source[8:12]
-    # The records kept are the source's own bytes, in the source's order.
+    # This source holds no field outside the read fields, so the records kept are the
+    # source's own bytes, in the source's order.
     kept_globals = {GLOBAL[name] for name in KEPT}
     assert _body(trimmed) == b"".join(raw for _, _, g, raw in _records(source) if g in kept_globals)
     dropped = [g for _, _, g, _ in _records(source) if g not in kept_globals]
@@ -180,11 +373,329 @@ def test_a_built_file_trims_to_the_three_kinds():
 
 
 def test_the_kept_messages_equal_the_sources_field_by_field():
+    """On a source whose kept messages hold read fields and no other: nothing in them is blanked.
+
+    A source with more fields is ``test_a_field_the_feature_does_not_read_is_blanked``.
+    """
     source = _file(other_at=2)
     kept_in_source = [message for message in _fields(source) if message[0] in KEPT]
     assert len(kept_in_source) == 4 and len(_fields(source)) == 5
+    for name, fields in kept_in_source:
+        assert {number for _, number, _, _ in fields} == READ_NUMBERS[name]
 
     assert _fields(trim.trim_monitoring(source)) == kept_in_source
+
+
+def test_the_read_fields_are_the_ones_typed_here():
+    """The script's look-up by name gives the numbers, and its marker table the bytes, typed in this file."""
+    assert trim.READ_FIELDS == {
+        "file_id": ("type", "manufacturer", "product", "serial_number", "time_created"),
+        "monitoring_info": ("timestamp", "local_timestamp"),
+        "monitoring_hr_data": ("timestamp", "resting_heart_rate", "current_day_resting_heart_rate"),
+    }
+    assert trim.KEPT_NAMES == tuple(trim.READ_FIELDS) == KEPT
+    assert trim.read_field_numbers() == READ_NUMBERS
+    # A marker for every base type the decoder knows, and for no other.
+    assert set(trim.NO_VALUE) == set(MARKER_LE) == set(fit_types.BASE_TYPES)
+    for base_type, (element_size, marker) in trim.NO_VALUE.items():
+        assert element_size == fit_types.BASE_TYPES[base_type].size == len(MARKER_LE[base_type])
+        assert marker.to_bytes(element_size, "little") == MARKER_LE[base_type]
+
+
+def test_a_name_the_profile_does_not_have_is_refused(tmp_path, capsys, monkeypatch):
+    source = _file(other_at=1)
+    monkeypatch.setitem(trim.READ_FIELDS, "monitoring_info", ("timestamp", "no_such_field"))
+    with pytest.raises(TrimError, match="does not name monitoring_info field no_such_field"):
+        trim.read_field_numbers()
+    with pytest.raises(TrimError, match="no_such_field"):
+        trim.trim_monitoring(source)
+    # The command line refuses before it writes anything.
+    src, dst = tmp_path / "source.fit", tmp_path / "copy.fit"
+    src.write_bytes(source)
+    assert trim.main(["trim_fit_monitoring.py", str(src), str(dst)]) == 2
+    assert not dst.exists() and "no_such_field" in capsys.readouterr().err
+
+    monkeypatch.setattr(trim, "READ_FIELDS", {"no_such_kind": ("timestamp",)})
+    with pytest.raises(TrimError, match="does not name no_such_kind"):
+        trim.read_field_numbers()
+
+
+# ---------------------------------------------------------------- blanking
+
+
+def test_a_field_the_feature_does_not_read_is_blanked():
+    source = _extras_file(other_at=1)
+    in_source = [message for message in _by_number(source) if message[0] in KEPT]
+    assert [name for name, _ in in_source] == ["file_id", "monitoring_info", "monitoring_hr_data", "monitoring_hr_data"]
+    # The source: each of the three kinds carries extra fields, and each decodes to the value it was built with.
+    carriers = dict(reversed(in_source))  # the first message of each kind
+    shapes = set()
+    for kind, extras in EXTRAS_OF.items():
+        assert extras
+        for extra in extras:
+            assert extra.number not in READ_NUMBERS[kind]
+            field = carriers[kind][extra.number]
+            assert field.raw_value == _as_decoded(extra)
+            assert trim.holds_a_value(field)
+            named = not field.name.startswith("unknown_")
+            elements = len(extra.packed()) // len(MARKER_LE[extra.base_type])
+            shapes.add("named scalar" if named and elements == 1 else None)
+            shapes.add("array" if elements >= 2 and extra.base_type != 0x07 else None)
+            shapes.add(None if named else "unnamed")
+            shapes.add("signed multi-byte" if extra.base_type in (0x83, 0x85) else None)
+    assert shapes == {"named scalar", "array", "unnamed", "signed multi-byte", None}
+    assert len(_values_outside_the_read_fields(_kept_by_hand(source))) == len(ALL_EXTRAS)
+
+    trimmed = trim.trim_monitoring(source)
+
+    after = _by_number(trimmed)
+    assert [name for name, _ in after] == [name for name, _ in in_source]
+    for (name, before_fields), (_, after_fields) in zip(in_source, after, strict=True):
+        assert list(after_fields) == list(before_fields), "no field is added, removed or moved"
+        for number, field in after_fields.items():
+            before = before_fields[number]
+            if number in READ_NUMBERS[name]:
+                # Every read field decodes to the source's value.
+                assert (field.name, field.raw_value, field.value) == (before.name, before.raw_value, before.value)
+                assert trim.holds_a_value(field)
+            else:
+                assert not trim.holds_a_value(field), f"{name} field {number} still holds a value"
+    assert _values_outside_the_read_fields(trimmed) == []
+    # The read fields' values are the ones the file was built with, not only the source's decoding of them.
+    file_id, info, reading, closing = fit_parser.decode(trimmed)
+    assert file_id.get_value("type") == "monitoring_b" and file_id.get_value("manufacturer") == "garmin"
+    assert (file_id.get_raw_value("product"), file_id.get_value("serial_number")) == (PRODUCT, SERIAL)
+    assert file_id.get_value("time_created") == CREATED
+    assert (info.get_value("timestamp"), info.get_value("local_timestamp")) == (INFO_UTC, INFO_LOCAL)
+    assert reading.get_value("timestamp") == DAYTIME and closing.get_value("timestamp") == CLOSING
+    assert (reading.get_value("current_day_resting_heart_rate"), reading.get_value("resting_heart_rate")) == (
+        DAY_BPM,
+        WEEK_BPM,
+    )
+    assert (closing.get_value("current_day_resting_heart_rate"), closing.get_value("resting_heart_rate")) == (
+        CLOSING_BPM,
+        CLOSING_WEEK_BPM,
+    )
+
+    # The file is as long as the same trim without blanking; no definition changes and no byte moves.
+    unblanked = _kept_by_hand(source)
+    assert len(trimmed) == len(unblanked) and trimmed != unblanked
+    assert trimmed[:14] == unblanked[:14]
+    for (is_definition, local, global_num, raw), theirs in zip(_records(trimmed), _records(unblanked), strict=True):
+        assert (is_definition, local, global_num, len(raw)) == (theirs[0], theirs[1], theirs[2], len(theirs[3]))
+        assert not is_definition or raw == theirs[3]
+    blankable = {
+        offset
+        for global_num, number, _, _, start, stop in _field_windows(unblanked)
+        if number not in READ_NUMBERS[{GLOBAL[name]: name for name in KEPT}[global_num]]
+        for offset in range(start, stop)
+    }
+    changed = {offset for offset in range(len(trimmed) - 2) if trimmed[offset] != unblanked[offset]}
+    assert changed and changed <= blankable
+    # Byte for byte, the copy is the one this file's own walk and tables blank.
+    assert trimmed == _blanked_by_hand(unblanked)
+
+    # The marker bytes themselves, little-endian: sint16 0x7FFF, sint32 0x7FFFFFFF, once per element.
+    def written(data: bytes, kind: str, number: int) -> bytes:
+        start, stop = _window(data, kind, number)
+        return data[start:stop]
+
+    assert written(unblanked, "monitoring_hr_data", 2) == struct.pack("<h", -12345)
+    assert written(trimmed, "monitoring_hr_data", 2) == b"\xff\x7f"
+    assert written(trimmed, "monitoring_hr_data", 9) == b"\xff\xff\xff\x7f" * 2
+    assert written(trimmed, "file_id", 6) == b"\xff\xff\xff\x7f"
+    assert written(trimmed, "monitoring_info", 3) == b"\xff\xff" * 3
+    assert written(trimmed, "monitoring_info", 1) == b"\xff" * 3
+    assert written(trimmed, "file_id", 7) == b"\x00" * 8
+    assert written(trimmed, "file_id", 8) == b"\x00" * 13
+
+    # And big-endian: the same markers with their bytes the other way round.
+    stamp = struct.pack(">I", built.fit_seconds(CLOSING))
+    definition, record = _hand_record(
+        5,
+        "monitoring_hr_data",
+        [
+            (253, 0x86, stamp),
+            (2, 0x83, struct.pack(">h", -2345)),
+            (1, 0x02, bytes([CLOSING_BPM])),
+            (9, 0x85, struct.pack(">ii", -19283746, 91827364)),
+            (0, 0x02, bytes([CLOSING_WEEK_BPM])),
+        ],
+        big_endian=True,
+    )
+    big_endian_source = _wrap(_body(source) + definition + record)
+    last = fit_parser.decode(big_endian_source)[-1]
+    assert [field.raw_value for field in last.fields if field.def_num in (2, 9)] == [-2345, (-19283746, 91827364)]
+
+    big_endian_trimmed = trim.trim_monitoring(big_endian_source)
+
+    blanked_record = bytes([5]) + stamp + b"\x7f\xff" + bytes([CLOSING_BPM]) + b"\x7f\xff\xff\xff" * 2
+    blanked_record += bytes([CLOSING_WEEK_BPM])
+    assert _body(big_endian_trimmed) == _body(trimmed) + definition + blanked_record
+    assert big_endian_trimmed == _blanked_by_hand(_kept_by_hand(big_endian_source))
+    last = fit_parser.decode(big_endian_trimmed)[-1]
+    assert last.get_value("timestamp") == CLOSING
+    assert (last.get_value("current_day_resting_heart_rate"), last.get_value("resting_heart_rate")) == (
+        CLOSING_BPM,
+        CLOSING_WEEK_BPM,
+    )
+    assert _values_outside_the_read_fields(big_endian_trimmed) == []
+
+
+@pytest.mark.parametrize("big_endian", [False, True], ids=["little-endian", "big-endian"])
+@pytest.mark.parametrize("base_type", sorted(fit_types.BASE_TYPES), ids=lambda base_type: f"{base_type:#04x}")
+@pytest.mark.parametrize("kind", ["monitoring_info", "monitoring_hr_data", "file_id"])
+def test_a_field_of_every_base_type_is_blanked_in_either_byte_order(kind, base_type, big_endian):
+    """Field 40, which the profile names for none of the three kinds, between two read fields of its kind."""
+    order = ">" if big_endian else "<"
+    element = len(MARKER_LE[base_type])
+    raw = (
+        b"plover\x00" if base_type == 0x07 else bytes(range(0x11, 0x11 + element)) + bytes(range(0x21, 0x21 + element))
+    )
+    before, after = {
+        "monitoring_info": (
+            (253, 0x86, struct.pack(order + "I", 1100000000)),
+            (0, 0x86, struct.pack(order + "I", 1100003600)),
+        ),
+        "monitoring_hr_data": ((253, 0x86, struct.pack(order + "I", 1100000000)), (1, 0x02, bytes([DAY_BPM]))),
+        "file_id": ((0, 0x00, bytes([32])), (3, 0x8C, struct.pack(order + "I", SERIAL))),
+    }[kind]
+    definition, record = _hand_record(5, kind, [before, (40, base_type, raw), after], big_endian=big_endian)
+    source = _wrap(_body(_file()) + definition + record)
+    in_source = _by_number(source)[-1][1]
+    assert trim.holds_a_value(in_source[40])
+
+    trimmed = trim.trim_monitoring(source)
+
+    marker = MARKER_LE[base_type][::-1] if big_endian else MARKER_LE[base_type]
+    assert trimmed[-2 - len(record) : -2] == bytes([5]) + before[2] + marker * (len(raw) // element) + after[2]
+    assert (
+        len(trimmed) == len(source)
+        and trimmed[: -2 - len(raw) - len(after[2])] == source[: -2 - len(raw) - len(after[2])]
+    )
+    name, fields = _by_number(trimmed)[-1]
+    assert name == kind and list(fields) == [before[0], 40, after[0]]
+    assert not trim.holds_a_value(fields[40])
+    for number in (before[0], after[0]):
+        assert (fields[number].raw_value, fields[number].value) == (
+            in_source[number].raw_value,
+            in_source[number].value,
+        )
+        assert trim.holds_a_value(fields[number])
+    assert trimmed == _blanked_by_hand(source)
+
+
+def test_a_field_is_blanked_by_the_definition_its_local_number_has_at_that_point():
+    # Under one local number: the kinds' definitions follow one another, and the reading's
+    # is written twice, once with its extra fields and once without.
+    for other_at in (1, 2, 3):
+        source = _extras_file(other_at=other_at, one_local_number=True)
+        assert {local for _, local, _, _ in _records(source)} == {0}
+        reading_definitions = [
+            raw for is_def, _, g, raw in _records(source) if is_def and g == GLOBAL["monitoring_hr_data"]
+        ]
+        assert len(reading_definitions) == len(set(reading_definitions)) == 2
+
+        trimmed = trim.trim_monitoring(source)
+
+        assert trimmed == _blanked_by_hand(_kept_by_hand(source))
+        assert _values_outside_the_read_fields(trimmed) == []
+        closing = fit_parser.decode(trimmed)[-1]
+        assert (closing.get_value("current_day_resting_heart_rate"), closing.get_value("resting_heart_rate")) == (
+            CLOSING_BPM,
+            CLOSING_WEEK_BPM,
+        )
+
+    # One kind, one local number, two layouts of the same fields and the same record size:
+    # only the definition in force says which bytes of a record are the extra field's.
+    stamp = struct.pack("<I", built.fit_seconds(DAYTIME))
+    extra = struct.pack("<h", -12345)
+    first_definition, first_record = _hand_record(
+        5,
+        "monitoring_hr_data",
+        [(253, 0x86, stamp), (2, 0x83, extra), (1, 0x02, bytes([DAY_BPM])), (0, 0x02, bytes([WEEK_BPM]))],
+    )
+    second_definition, second_record = _hand_record(
+        5,
+        "monitoring_hr_data",
+        [(253, 0x86, stamp), (0, 0x02, bytes([CLOSING_WEEK_BPM])), (1, 0x02, bytes([CLOSING_BPM])), (2, 0x83, extra)],
+    )
+    assert len(first_record) == len(second_record) and first_definition != second_definition
+    source = _wrap(_body(_file()) + first_definition + first_record + second_definition + second_record + second_record)
+
+    trimmed = trim.trim_monitoring(source)
+
+    blank = b"\xff\x7f"
+    assert _body(trimmed) == (
+        _body(_file())
+        + first_definition
+        + bytes([5]) + stamp + blank + bytes([DAY_BPM, WEEK_BPM])
+        + second_definition
+        + (bytes([5]) + stamp + bytes([CLOSING_WEEK_BPM, CLOSING_BPM]) + blank) * 2
+    )  # fmt: skip
+    assert trimmed == _blanked_by_hand(source)
+    first, second, third = fit_parser.decode(trimmed)[-3:]
+    assert (first.get_value("current_day_resting_heart_rate"), first.get_value("resting_heart_rate")) == (
+        DAY_BPM,
+        WEEK_BPM,
+    )
+    for later in (second, third):
+        assert (later.get_value("current_day_resting_heart_rate"), later.get_value("resting_heart_rate")) == (
+            CLOSING_BPM,
+            CLOSING_WEEK_BPM,
+        )
+    assert _values_outside_the_read_fields(trimmed) == []
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "value", "holds"),
+    [
+        (None, None, False),
+        ((None, None), (None, None), False),
+        ((None, None), None, False),
+        ([None], [None], False),
+        ((), (), False),
+        (0, 0, True),
+        (0.0, 0.0, True),
+        ("", "", True),
+        (False, False, True),
+        ((None, 0), (None, 0), True),
+        ((None, 7, None), (None, 7, None), True),
+        (None, 7, True),
+        (7, None, True),
+        ((None, None), (None, 7), True),
+        (b"\xff", b"\xff", True),
+    ],
+)
+def test_what_holding_a_value_means(raw_value, value, holds):
+    """``None``, or an array of nothing but ``None``, is no value; anything else is one, a zero included."""
+    assert trim.holds_a_value(SimpleNamespace(raw_value=raw_value, value=value)) is holds
+
+
+def test_the_decoder_presents_a_marker_as_none():
+    """What the definition above rests on: how the shipped decoder presents a blanked field and array."""
+    definition, record = _hand_record(
+        5,
+        "monitoring_info",
+        [
+            (253, 0x86, struct.pack("<I", 1100000000)),
+            (5, 0x84, b"\xff\xff"),
+            (3, 0x84, b"\xff\xff" * 3),
+            (4, 0x84, b"\xff\xff\x07\x00"),
+        ],
+    )
+    info = fit_parser.decode(_wrap(_body(_file()) + definition + record))[-1]
+    by_number = {field.def_num: field for field in info.fields}
+
+    assert (by_number[5].raw_value, by_number[5].value) == (None, None)
+    assert by_number[3].raw_value == (None, None, None)
+    assert not trim.holds_a_value(by_number[5]) and not trim.holds_a_value(by_number[3])
+    # One element that is not the marker is a value.
+    assert by_number[4].raw_value == (None, 7)
+    assert trim.holds_a_value(by_number[4])
+    assert trim.values_outside_read_fields([info], READ_NUMBERS) == 1
+    # A kind the table does not know has no read field: every value in it counts.
+    assert trim.values_outside_read_fields([info], {}) == 2
 
 
 def test_a_redefined_local_number_is_followed():
@@ -283,10 +794,22 @@ def test_a_big_endian_definition_is_read():
 def test_trimming_a_trimmed_file_changes_nothing():
     once = trim.trim_monitoring(_file(other_at=1))
     assert trim.trim_monitoring(once) == once
-    # A file that holds only the three kinds comes back byte for byte.
+    # A file that holds only the three kinds, and in them only read fields, comes back byte for byte.
     plain = _file()
     assert trim.trim_monitoring(plain) == plain
     assert once == plain
+
+    # A file with more fields: the first trim blanks them, the second finds nothing to blank or drop.
+    for options in ({"other_at": 1}, {"other_at": 2, "one_local_number": True}):
+        source = _extras_file(**options)
+        first = trim._trim(source)
+        assert (first.blanked_fields, first.blanked_records) == (len(ALL_EXTRAS), 3)
+        assert first.data != _kept_by_hand(source)
+        second = trim._trim(first.data)
+        assert second.data == first.data
+        assert (second.blanked_fields, second.blanked_records) == (0, 0)
+        assert (second.dropped_data_records, second.dropped_kinds, second.dropped_definitions) == (0, 0, 0)
+        assert second.kept == first.kept == Counter(file_id=1, monitoring_info=1, monitoring_hr_data=2)
 
 
 # ---------------------------------------------------------------- refusals
@@ -367,6 +890,106 @@ def test_a_truncated_record_is_refused(tail):
         trim.trim_monitoring(source)
 
 
+# A kept kind's definition that the trim cannot blank safely. Each is a definition and one
+# data record written by hand after a plain built file, under a size and a CRC that agree.
+_UNBLANKABLE = {
+    "a-size-that-is-no-whole-number-of-elements": (
+        [(40, 0x84, b"\x11\x12\x13")],
+        "field 40 a size of 3, not a whole number of 2-byte",
+    ),
+    "a-wide-size-that-is-no-whole-number-of-elements": (
+        [(40, 0x8E, b"\x11" * 12)],
+        "field 40 a size of 12, not a whole number of 8-byte",
+    ),
+    "a-base-type-with-no-marker": ([(40, 0x03, b"\x11")], "field 40 base type 0x03, which has no no-value marker"),
+    "a-base-type-without-its-endian-bit": (
+        [(40, 0x04, b"\x11\x12")],
+        "field 40 base type 0x04, which has no no-value marker",
+    ),
+    "a-field-number-twice": ([(40, 0x02, b"\x11"), (40, 0x02, b"\x12")], "names field 40 twice"),
+    "a-read-field-number-twice": ([(253, 0x86, b"\x11\x12\x13\x14")], "names field 253 twice"),
+}
+
+
+def _unblankable(kind: str, shape: str, *, data_record: bool = True, big_endian: bool = False) -> bytes:
+    order = ">" if big_endian else "<"
+    fields = [(253, 0x86, struct.pack(order + "I", 1100000000)), *_UNBLANKABLE[shape][0]]
+    definition, record = _hand_record(5, kind, fields, big_endian=big_endian)
+    return _wrap(_body(_file()) + definition + (record if data_record else b""))
+
+
+@pytest.mark.parametrize("big_endian", [False, True], ids=["little-endian", "big-endian"])
+@pytest.mark.parametrize("data_record", [True, False], ids=["with-a-data-record", "the-definition-alone"])
+@pytest.mark.parametrize("shape", list(_UNBLANKABLE))
+@pytest.mark.parametrize("kind", ["monitoring_info", "monitoring_hr_data"])
+def test_a_field_that_cannot_be_blanked_is_refused(kind, shape, data_record, big_endian):
+    source = _unblankable(kind, shape, data_record=data_record, big_endian=big_endian)
+
+    with pytest.raises(TrimError, match=re.escape(_UNBLANKABLE[shape][1])) as refusal:
+        trim.trim_monitoring(source)
+
+    assert f"the {kind} definition at offset {len(_file()) - 2}" in str(refusal.value)
+    # The cut is made under the walk's checks alone: it does not blank, so it does not refuse these.
+    assert trim.first_reading_end(source) == trim.first_reading_end(_file())
+
+
+@pytest.mark.parametrize("shape", list(_UNBLANKABLE))
+def test_a_field_that_cannot_be_blanked_is_refused_in_file_id_too(shape):
+    fields = [(0, 0x00, bytes([32])), *_UNBLANKABLE[shape][0]]
+    if shape == "a-read-field-number-twice":
+        fields = [(253, 0x86, b"\x11\x12\x13\x14"), (253, 0x86, b"\x11\x12\x13\x14")]
+    definition, record = _hand_record(5, "file_id", fields)
+    with pytest.raises(TrimError, match=re.escape(_UNBLANKABLE[shape][1])):
+        trim.trim_monitoring(_wrap(_body(_file()) + definition + record))
+
+
+@pytest.mark.parametrize("shape", list(_UNBLANKABLE))
+def test_a_dropped_kind_is_never_asked_whether_it_can_be_blanked(shape):
+    """The same shapes in the fourth kind, which the copy does not keep: the trim is the plain file."""
+    source = _unblankable("monitoring", shape)
+    assert [g for _, _, g, _ in _records(source)][-2:] == [GLOBAL["monitoring"]] * 2
+
+    assert trim.trim_monitoring(source) == _file()
+
+
+def test_a_read_field_is_kept_whatever_its_definition_says(tmp_path, capsys):
+    """The size and base-type refusals are for a field that would be blanked.
+
+    A read field is the strict decoder's to judge.
+    """
+    plain = _file()
+    # A reading whose week figure is declared with a base type byte the protocol does not define.
+    definition, record = _hand_record(
+        5, "monitoring_hr_data", [(253, 0x86, struct.pack("<I", 1100000000)), (0, 0x03, bytes([WEEK_BPM]))]
+    )
+    source = _wrap(_body(plain) + definition + record)
+    assert trim.trim_monitoring(source) == source
+    # The decoder reads a base type it does not know as bytes: the figure is there, as written.
+    assert fit_parser.decode(source)[-1].get_raw_value("resting_heart_rate") == (WEEK_BPM,)
+
+    # A reading whose stamp is three bytes of a four-byte type: the trim keeps the bytes, the
+    # strict decoder refuses the copy, and the command line removes it.
+    definition, record = _hand_record(
+        5, "monitoring_hr_data", [(253, 0x86, b"\x11\x12\x13"), (0, 0x02, bytes([WEEK_BPM]))]
+    )
+    odd = _wrap(_body(plain) + definition + record)
+    assert trim.trim_monitoring(odd) == odd
+    # A field outside the read fields with no bytes at all has nothing to blank.
+    definition, record = _hand_record(
+        5, "monitoring_hr_data", [(253, 0x86, struct.pack("<I", 1100000000)), (40, 0x84, b"")]
+    )
+    empty = _wrap(_body(plain) + definition + record)
+    assert trim.trim_monitoring(empty) == empty
+    for number, refused_source in enumerate((odd, empty)):
+        with pytest.raises(fit_parser.FitParseFailure):
+            fit_parser.decode(refused_source)
+        src, dst = tmp_path / f"source-{number}.fit", tmp_path / f"copy-{number}.fit"
+        src.write_bytes(refused_source)
+        assert trim.main(["trim_fit_monitoring.py", str(src), str(dst)]) == 2
+        assert not dst.exists()
+        _refused(capsys, "does not decode strictly", "(FitParseFailure)", "it was removed")
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -394,6 +1017,15 @@ def _values_absent(text: str, *, counts_and_sizes: frozenset[int] = frozenset())
     assert re.search(r"(?i)\b(0x)?[0-9a-f]{6,}\b", text) is None, "a run of hex digits is printed"
     for number in (SERIAL, PRODUCT, DAY_BPM, WEEK_BPM, CLOSING_BPM, CLOSING_WEEK_BPM):
         assert _absent(text, number), f"a field value is printed: {number}"
+    # The fields the feature does not read: as written, as the unsigned number of the same
+    # bytes, and the text of the string one.
+    for extra in ALL_EXTRAS:
+        if isinstance(extra.values, bytes):
+            continue
+        bits = 8 * len(MARKER_LE[extra.base_type])
+        for value in extra.values:
+            assert _absent(text, abs(value)) and _absent(text, value % (1 << bits)), "an extra field's value is printed"
+    assert EXTRA_TEXT not in text.lower(), "an extra field's text is printed"
     for stamp in (CREATED, INFO_UTC, INFO_LOCAL, DAYTIME, CLOSING):
         raw = built.fit_seconds(stamp)
         assert _absent(text, raw), "a raw stamp is printed"
@@ -404,22 +1036,40 @@ def _values_absent(text: str, *, counts_and_sizes: frozenset[int] = frozenset())
 
 
 def test_main_prints_no_field_value(tmp_path, capsys):
-    source = _file(other_at=1)
+    # The source's three kinds carry fields the feature does not read; their values must not be printed either.
+    source = _extras_file(other_at=1)
+    assert len(_values_outside_the_read_fields(_kept_by_hand(source))) == len(ALL_EXTRAS) == 12
     src, dst = tmp_path / "source.fit", tmp_path / "copy.fit"
     src.write_bytes(source)
 
     assert trim.main(["trim_fit_monitoring.py", str(src), str(dst)]) == 0
 
     assert dst.read_bytes() == trim.trim_monitoring(source)
+    assert _values_outside_the_read_fields(dst.read_bytes()) == []
     assert src.read_bytes() == source
     captured = capsys.readouterr()
     printed = captured.out + captured.err
-    # Counts and sizes are printed: 4 data records kept, 1 dropped, both byte sizes.
+    # Counts and sizes are printed: 4 data records kept, 12 fields blanked in 3 of them, 1 dropped, both byte sizes.
     assert _absent(printed, len(source)) is False and _absent(printed, len(dst.read_bytes())) is False
     assert "monitoring_hr_data 2" in printed
-    # 4 data records kept (1, 1, 2); 1 data record of 1 other kind and 1 definition dropped.
-    allowed = frozenset({4, 1, 2, len(source), len(dst.read_bytes())})
+    assert "blanked 12 fields outside the read fields in 3 of those records" in printed
+    # 4 data records kept (1, 1, 2); 12 fields blanked in 3 records; 1 data record of 1 other
+    # kind and 1 definition dropped.
+    allowed = frozenset({4, 1, 2, 12, 3, len(source), len(dst.read_bytes())})
+    # No number that may be printed is a value the file holds, so a printed value cannot hide among them.
+    values = {SERIAL, PRODUCT, DAY_BPM, WEEK_BPM, CLOSING_BPM, CLOSING_WEEK_BPM} | EXTRA_NUMBERS
+    assert not allowed & values
     _values_absent(printed, counts_and_sizes=allowed)
+
+    # A source with nothing to blank says so with two zeros.
+    plain_src, plain_dst = tmp_path / "plain.fit", tmp_path / "plain_copy.fit"
+    plain_src.write_bytes(_file(other_at=1))
+    assert trim.main(["trim_fit_monitoring.py", str(plain_src), str(plain_dst)]) == 0
+    captured = capsys.readouterr()
+    assert "blanked 0 fields outside the read fields in 0 of those records" in captured.out
+    plain_sizes = {len(_file(other_at=1)), len(plain_dst.read_bytes())}
+    assert not plain_sizes & values
+    _values_absent(captured.out + captured.err, counts_and_sizes=frozenset({4, 1, 2, 0}) | plain_sizes)
 
     # A refused source prints its reason, no value, and writes nothing.
     damaged = bytearray(source)
@@ -568,10 +1218,12 @@ def test_main_never_prints_the_source_files_name(tmp_path, capsys):
 
 # ---------------------------------------------------------------- the check after writing
 #
-# ``main`` judges the copy it wrote with the shipped strict decoder. A real
-# trim never fails that check, so each test below makes the trim step hand
-# ``main`` something else (the builder's bytes, never a mock of the decoder's
-# verdict) or makes the decoder raise, and asserts the copy is gone.
+# ``main`` judges the copy it wrote, as it reads back from disk, with the
+# shipped strict decoder. A real trim of a file the builder writes never fails
+# that check, so each test below makes the trim step hand ``main`` something
+# else (the builder's bytes, never a mock of the decoder's verdict), makes the
+# walk leave a value in place, makes the disk hold other bytes than the ones
+# written, or makes the decoder raise, and asserts the copy is gone.
 
 
 def _hand_main(monkeypatch, handed) -> None:
@@ -623,6 +1275,135 @@ def test_main_removes_a_copy_whose_decoded_messages_are_not_the_kept_records(
     assert not dst.exists()
     assert list(tmp_path.iterdir()) == [src]
     _refused(capsys, "not the kept records", "it was removed")
+
+
+def _leave_in_place(monkeypatch, kind: str, number: int) -> None:
+    """Make the walk's blanking step skip field ``number`` of ``kind``; nothing else changes."""
+    real_blank = trim._blank
+
+    def blank(record, definition, read):
+        if definition.global_num == GLOBAL[kind]:
+            read = read | {number}
+        return real_blank(record, definition, read)
+
+    monkeypatch.setattr(trim, "_blank", blank)
+
+
+@pytest.mark.parametrize(
+    ("kind", "number"),
+    [(kind, extra.number) for kind, extras in EXTRAS_OF.items() for extra in extras],
+    ids=lambda item: str(item),
+)
+def test_main_removes_a_copy_that_holds_a_value_outside_the_read_fields(kind, number, tmp_path, capsys, monkeypatch):
+    """Each extra field in turn, of every kind and shape, is the one value the walk leaves in place."""
+    source = _extras_file(other_at=1)
+    clean = trim.trim_monitoring(source)
+    _leave_in_place(monkeypatch, kind, number)
+    left = trim.trim_monitoring(source)
+    # One field of one message differs from the clean copy, and the decoder reads a value in it.
+    start, stop = _window(left, kind, number)
+    assert left[:start] == clean[:start] and left[stop:-2] == clean[stop:-2] and left[start:stop] != clean[start:stop]
+    assert _values_outside_the_read_fields(left) == [(kind, number)]
+    assert _names(left) == _names(clean)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    assert _run_main(src, dst) == 2
+
+    assert not dst.exists()
+    assert list(tmp_path.iterdir()) == [src]
+    # A fixed phrase: neither the field nor its value is on stdout or stderr.
+    refusal = _refused(capsys, "the copy holds a value outside the read fields", "it was removed")
+    assert not re.search(r"\d", refusal)
+
+
+def test_main_removes_a_copy_that_holds_one_element_of_an_array_outside_the_read_fields(tmp_path, capsys, monkeypatch):
+    source = _extras_file(other_at=1)
+    real = trim._trim(source)
+    # The middle element of a three-element array is put back; the other two stay blanked.
+    start, _ = _window(real.data, "monitoring_info", 3)
+    left = bytearray(real.data)
+    left[start + 2 : start + 4] = struct.pack("<H", 50123)
+    left = _with_file_crc(left)
+    info = fit_parser.decode(left)[1]
+    assert [field.raw_value for field in info.fields if field.def_num == 3] == [(None, 50123, None)]
+    assert _values_outside_the_read_fields(left) == [("monitoring_info", 3)]
+    _hand_main(monkeypatch, replace(real, data=left))
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    assert _run_main(src, dst) == 2
+
+    assert not dst.exists()
+    _refused(capsys, "the copy holds a value outside the read fields", "it was removed")
+
+
+class _WritesOtherBytes:
+    """A file handle that puts ``data`` on disk whatever it is asked to write."""
+
+    def __init__(self, handle, data: bytes) -> None:
+        self._handle, self._data = handle, data
+
+    def __enter__(self):
+        self._handle.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        return self._handle.__exit__(*exc_info)
+
+    def write(self, _data: bytes) -> int:
+        return self._handle.write(self._data)
+
+
+@pytest.mark.parametrize(
+    ("on_disk", "phrases"),
+    [
+        ("the-trim", None),
+        ("the-whole-source", ("not the kept records",)),
+        ("the-trim-with-nothing-blanked", ("the copy holds a value outside the read fields",)),
+        ("the-trim-with-one-value-left", ("the copy holds a value outside the read fields",)),
+        ("the-trim-with-one-crc-byte-flipped", ("does not decode strictly", "(FitParseFailure)")),
+        ("no-fit-file", ("does not decode strictly", "(NotAFitFileError)")),
+    ],
+)
+def test_main_judges_the_copy_on_disk_not_the_one_in_memory(on_disk, phrases, tmp_path, capsys, monkeypatch):
+    """The trim in memory is a good one each time; what the destination holds after the write is not."""
+    source = _extras_file(other_at=1)
+    good = trim.trim_monitoring(source)
+    start, stop = _window(good, "monitoring_hr_data", 2)
+    stored = {
+        "the-trim": good,
+        "the-whole-source": source,
+        "the-trim-with-nothing-blanked": _kept_by_hand(source),
+        "the-trim-with-one-value-left": _with_file_crc(good[:start] + struct.pack("<h", -12345) + good[stop:]),
+        "the-trim-with-one-crc-byte-flipped": good[:-1] + bytes([good[-1] ^ 0x01]),
+        "no-fit-file": b"no FIT header here",
+    }[on_disk]
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+    real_open = Path.open
+    written = []
+
+    def open_(self, mode="r", *args, **kwargs):
+        handle = real_open(self, mode, *args, **kwargs)
+        if self == dst and mode == "xb":
+            written.append(mode)
+            return _WritesOtherBytes(handle, stored)
+        return handle
+
+    monkeypatch.setattr(Path, "open", open_)
+
+    status = _run_main(src, dst)
+
+    assert written == ["xb"], "the destination was not written through the handle this test swaps"
+    if phrases is None:
+        # The control: the same harness storing the trim itself leaves the copy.
+        assert status == 0 and dst.read_bytes() == good
+        return
+    assert status == 2
+    assert not dst.exists()
+    assert list(tmp_path.iterdir()) == [src]
+    _refused(capsys, *phrases, "it was removed")
 
 
 @pytest.mark.parametrize(
@@ -705,6 +1486,25 @@ def test_main_removes_a_copy_when_the_check_is_interrupted(tmp_path, capsys, mon
         _run_main(src, dst)
 
     assert not dst.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    _source_name_absent(captured.err)
+
+
+@pytest.mark.parametrize("code", [0, 3, "a message"])
+def test_main_removes_a_copy_when_the_check_ends_in_a_system_exit(code, tmp_path, capsys, monkeypatch):
+    """A ``SystemExit`` is no ``Exception``: the copy still goes, and the exit carries on with its code."""
+    source = _file(other_at=1)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+    _decoder_raising(monkeypatch, SystemExit(code))
+
+    with pytest.raises(SystemExit) as raised:
+        _run_main(src, dst)
+
+    assert raised.value.code == code
+    assert not dst.exists()
+    assert list(tmp_path.iterdir()) == [src]
     captured = capsys.readouterr()
     assert captured.out == ""
     _source_name_absent(captured.err)
@@ -825,6 +1625,134 @@ def test_the_builder_writes_what_it_was_asked():
     with_other = built.monitoring_file(SERIAL, PRODUCT, CREATED, _messages(), other_at=3)
     assert _names(with_other) == ["file_id", "monitoring_info", "monitoring_hr_data", "monitoring_hr_data", "monitoring"]
     assert _names(built.monitoring_file(SERIAL, PRODUCT, CREATED, [])) == ["file_id"]
+
+
+#: ``monitoring_file(SERIAL, PRODUCT, CREATED, _messages(), other_at=1)`` as the builder wrote
+#: it before it could write an extra field, in hex.
+_BEFORE_EXTRAS = (
+    "0e205408670000002e464954fe1f"
+    "40000000000500010001028402028403048c040486002001007f0964b005a2bfc4714d"
+    "410000670002fd04860004860190fb714d2099714d"
+    "430000370002fd04861b010203006d7c4d8c"
+    "420000d30003fd04860001020101020258ab724dc5d502f030734dc7d3"
+    "9a86"
+)
+
+
+def test_a_call_with_no_extra_field_writes_what_it_wrote_before():
+    data = built.monitoring_file(SERIAL, PRODUCT, CREATED, _messages(), other_at=1)
+    assert data.hex() == _BEFORE_EXTRAS
+    # Naming no extra and naming none are the same call.
+    assert data == built.monitoring_file(
+        SERIAL,
+        PRODUCT,
+        CREATED,
+        [
+            Info(INFO_UTC, INFO_LOCAL, extras=()),
+            Reading(DAYTIME, DAY_BPM, WEEK_BPM, extras=()),
+            Reading(CLOSING, CLOSING_BPM, CLOSING_WEEK_BPM, extras=()),
+        ],
+        other_at=1,
+        file_id_extras=(),
+    )
+
+
+def test_the_builder_writes_the_extra_fields_it_was_asked():
+    data = _extras_file()
+    file_id, info, reading, closing = _by_number(data)
+
+    # Every extra decodes to what was asked, under the field number asked.
+    for (name, fields), extras in zip((file_id, info, reading), EXTRAS_OF.values(), strict=True):
+        assert name in EXTRAS_OF and EXTRAS_OF[name] is extras
+        for extra in extras:
+            assert fields[extra.number].raw_value == _as_decoded(extra)
+    # An extra is after the message's own fields, or before them when asked, in the order given.
+    assert list(file_id[1]) == [6, 0, 1, 2, 3, 4, 5, 8, 7]
+    assert list(info[1]) == [253, 0, 1, 3, 4, 5, 7]
+    assert list(reading[1]) == [2, 253, 0, 1, 9, 10]
+    assert list(closing[1]) == [253, 0, 1]
+    # The profile names some of them and not the others.
+    assert file_id[1][5].name == "number" and file_id[1][8].name == "product_name"
+    assert [info[1][number].name for number in (1, 3, 4, 5)] == [
+        "activity_type",
+        "cycles_to_distance",
+        "cycles_to_calories",
+        "resting_metabolic_rate",
+    ]
+    for fields, number in (
+        (file_id[1], 6),
+        (file_id[1], 7),
+        (info[1], 7),
+        (reading[1], 2),
+        (reading[1], 9),
+        (reading[1], 10),
+    ):
+        assert fields[number].name == f"unknown_{number}"
+    # The message's own fields are what they are without extras.
+    plain = _by_number(_file())
+    for (name, fields), (plain_name, plain_fields) in zip((file_id, info, reading, closing), plain, strict=True):
+        assert name == plain_name
+        for number, field in plain_fields.items():
+            assert (fields[number].raw_value, fields[number].value) == (field.raw_value, field.value)
+    # A reading with extras and one without are two definitions; two with the same extras are one.
+    definitions = [g for is_def, _, g, _ in _records(data) if is_def]
+    assert definitions.count(GLOBAL["monitoring_hr_data"]) == 2
+    twice = built.monitoring_file(
+        SERIAL,
+        PRODUCT,
+        CREATED,
+        [
+            Reading(DAYTIME, DAY_BPM, WEEK_BPM, extras=READING_EXTRAS),
+            Reading(CLOSING, CLOSING_BPM, None, extras=READING_EXTRAS),
+        ],
+    )
+    assert [g for is_def, _, g, _ in _records(twice) if is_def].count(GLOBAL["monitoring_hr_data"]) == 1
+    # The field's bytes are the values packed little-endian, one element each; bytes are written as given.
+    start, stop = _window(data, "monitoring_hr_data", 9)
+    assert data[start:stop] == struct.pack("<ii", -246813579, 135792468)
+    assert Extra(40, 0x84, b"\x11\x12\x13").packed() == b"\x11\x12\x13"
+    assert Extra(40, 0x03, b"\x11").packed() == b"\x11"
+
+
+def test_the_builder_refuses_an_extra_field_it_cannot_write():
+    def with_extras(*extras, on="monitoring_info"):
+        if on == "file_id":
+            return built.monitoring_file(SERIAL, PRODUCT, CREATED, [], file_id_extras=extras)
+        message = (
+            Info(INFO_UTC, INFO_LOCAL, extras=extras)
+            if on == "monitoring_info"
+            else Reading(DAYTIME, 50, 50, extras=extras)
+        )
+        return built.monitoring_file(SERIAL, PRODUCT, CREATED, [message])
+
+    # A number the kind's own fields already have, or one given twice.
+    for on, own in (("file_id", 3), ("monitoring_info", 253), ("monitoring_info", 0), ("monitoring_hr_data", 1)):
+        with pytest.raises(ValueError, match=str(own)):
+            with_extras(Extra(own, 0x02, (1,)), on=on)
+    with pytest.raises(ValueError, match="40"):
+        with_extras(Extra(40, 0x02, (1,)), Extra(40, 0x84, (2,)))
+    # A number or a base type that is no single byte; 255 is the protocol's own "no field".
+    for number in (-1, 255, 256):
+        with pytest.raises(ValueError):
+            with_extras(Extra(number, 0x02, (1,)))
+    for base_type in (-1, 256):
+        with pytest.raises(ValueError):
+            with_extras(Extra(40, base_type, b"\x01"))
+    # An integer that does not fit its element, a base type that packs no integer, no bytes, too many.
+    with pytest.raises(ValueError, match="extra field 40"):
+        with_extras(Extra(40, 0x84, (65536,)))
+    with pytest.raises(ValueError, match="packs no integer"):
+        with_extras(Extra(40, 0x07, (1,)))
+    with pytest.raises(ValueError, match="packs no integer"):
+        with_extras(Extra(40, 0x88, (1,)))
+    with pytest.raises(ValueError, match="0 bytes"):
+        with_extras(Extra(40, 0x84, ()))
+    with pytest.raises(ValueError, match="256 bytes"):
+        with_extras(Extra(40, 0x0D, b"\x01" * 256))
+    with pytest.raises(TypeError):
+        with_extras((40, 0x02, (1,)))
+    # The widest field there is, is written.
+    assert _by_number(with_extras(Extra(40, 0x0D, b"\x01" * 255)))[-1][1][40].raw_value == (1,) * 255
 
 
 def test_the_builder_refuses_what_it_cannot_write():
