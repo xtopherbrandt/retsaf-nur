@@ -32,7 +32,8 @@ written.
   ``python -I`` as well, and refuses a destination that exists or cannot be
   created. Its check after writing is driven down each failing branch: a copy
   that still holds a fourth kind, one whose counts differ, one that holds a
-  value outside the read fields, one the strict decoder rejects, a copy that
+  value outside the read fields (in the first message of its kind, and in
+  one message of three only), one the strict decoder rejects, a copy that
   is one thing in memory and another on disk, and a check or a write that
   ends in any other exception each leave no destination on disk. A decoder
   that cannot be imported stops it before anything is written. No path prints
@@ -56,7 +57,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1315,6 +1316,83 @@ def test_main_removes_a_copy_that_holds_a_value_outside_the_read_fields(kind, nu
     # A fixed phrase: neither the field nor its value is on stdout or stderr.
     refusal = _refused(capsys, "the copy holds a value outside the read fields", "it was removed")
     assert not re.search(r"\d", refusal)
+
+
+def _three_of_each_file(**options) -> bytes:
+    """Three ``monitoring_info`` messages and three readings in turn, each carrying its kind's extra fields."""
+    messages: list = []
+    for day in range(3):
+        later = timedelta(days=day)
+        messages.append(Info(INFO_UTC + later, INFO_LOCAL + later, extras=INFO_EXTRAS))
+        messages.append(Reading(DAYTIME + later, DAY_BPM, WEEK_BPM, extras=READING_EXTRAS))
+    return built.monitoring_file(SERIAL, PRODUCT, CREATED, messages, file_id_extras=FILE_ID_EXTRAS, **options)
+
+
+def _leave_in_place_in_one_record(monkeypatch, kind: str, number: int, nth: int) -> None:
+    """Make the walk's blanking step skip field ``number`` in the ``nth`` data record of ``kind``
+    (from 0) of each file it trims, and in no other record; nothing else changes."""
+    real_trim, real_blank = trim._trim, trim._blank
+    met = Counter()  # data records of ``kind`` met so far in the file being trimmed
+
+    def trim_(data):
+        met.clear()
+        return real_trim(data)
+
+    def blank(record, definition, read):
+        if definition.global_num == GLOBAL[kind]:
+            if met[kind] == nth:
+                read = read | {number}
+            met[kind] += 1
+        return real_blank(record, definition, read)
+
+    monkeypatch.setattr(trim, "_trim", trim_)
+    monkeypatch.setattr(trim, "_blank", blank)
+
+
+@pytest.mark.parametrize("nth", [1, 2, 0], ids=["the-second-of-three", "the-third-of-three", "the-first-of-three"])
+@pytest.mark.parametrize(
+    ("kind", "number"),
+    [(kind, extra.number) for kind in ("monitoring_info", "monitoring_hr_data") for extra in EXTRAS_OF[kind]],
+    ids=lambda item: str(item),
+)
+def test_main_removes_a_copy_that_holds_a_value_in_one_message_of_a_kind_only(
+    kind, number, nth, tmp_path, capsys, monkeypatch
+):
+    """The one value the walk leaves in place sits in one message of three of its kind: a later one
+    while the first is clean, then the first while the later ones are clean. A check that judged
+    one message of each kind would keep the copy."""
+    source = _three_of_each_file(other_at=1)
+    clean = trim.trim_monitoring(source)
+    assert _values_outside_the_read_fields(clean) == []
+    _leave_in_place_in_one_record(monkeypatch, kind, number, nth)
+    left = trim.trim_monitoring(source)
+    # One field of one message differs from the clean copy: the nth of its kind.
+    start, stop = _window(left, kind, number, nth=nth)
+    assert left[:start] == clean[:start] and left[stop:-2] == clean[stop:-2] and left[start:stop] != clean[start:stop]
+    # The premise, decoded from what the walk left: each of the three messages of the kind still
+    # defines the field, the nth holds a value in it and in no other field outside the read
+    # fields, and the other two hold no value outside the read fields at all.
+    of_the_kind = [fields for name, fields in _by_number(left) if name == kind]
+    assert len(of_the_kind) == 3 and all(number in fields for fields in of_the_kind)
+    holding = [
+        sorted(n for n, field in fields.items() if n not in READ_NUMBERS[kind] and trim.holds_a_value(field))
+        for fields in of_the_kind
+    ]
+    assert holding == [[number] if at == nth else [] for at in range(3)]
+    assert _values_outside_the_read_fields(left) == [(kind, number)]
+    assert _names(left) == _names(clean)
+    src, dst = tmp_path / SOURCE_NAME, tmp_path / "copy.fit"
+    src.write_bytes(source)
+
+    assert _run_main(src, dst) == 2
+
+    assert not dst.exists()
+    assert list(tmp_path.iterdir()) == [src]
+    # A fixed phrase: neither the field nor its value is on stdout or stderr.
+    refusal = _refused(capsys, "the copy holds a value outside the read fields", "it was removed")
+    assert not re.search(r"\d", refusal)
+    # Printed after the command line's own output was read and judged: field numbers, no value.
+    print(f"[slice compared] {kind}: field numbers outside the read fields with a value, by message: {holding}")
 
 
 def test_main_removes_a_copy_that_holds_one_element_of_an_array_outside_the_read_fields(tmp_path, capsys, monkeypatch):

@@ -43,9 +43,9 @@ the activity census modules never see them. `tests/test_monitoring_fixtures.py` 
 directory and its table honest: it fails and names the file when the directory holds anything but
 the fourteen named files, when a file does not decode strictly or holds a message outside the
 three kinds, when its counts of the three kinds change, when a field outside the ten holds a
-value (it names the kind and the field, never the value), when a read field holds none, when a
-file has no row or two, and when a row's source or watch disagrees with the reference's table or
-the decoded file.
+value (it names the kind and the field, never the value), when a read field holds none or the
+one pinned as holding none holds a value, when a file has no row or two, and when a row's source
+or watch disagrees with the reference's table or the decoded file.
 
 ## Columns
 

@@ -34,8 +34,11 @@ table headed ``file | kind | source | watch | shows`` in
 
 The planted-file tests copy the directory to ``tmp_path``, write a file there
 with the hand-built writer (``tests/support/monitoring_fit.py``) and drive the
-same check functions, so a green run shows each check can fire. Every value in
-a planted file is made up.
+same check functions, so a green run shows each check can fire. The two checks
+that read every message of a kind are also driven with two messages of a kind,
+the fault in the later one only and then in the earlier one only, so a check
+that judged one message of each kind would fail here. Every value in a planted
+file is made up.
 
 Fields are compared by field definition number, not by name: the decoder
 presents ``file_id`` field 2 of a Garmin file under its subfield name
@@ -59,9 +62,11 @@ import re
 import shutil
 import sys
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from fitdecode import profile
 from runcoach_api.ingestion import fit_parser
 
@@ -148,6 +153,11 @@ PLANTED_CREATED = datetime(2031, 3, 4, 5, 6, 7, tzinfo=UTC)
 PLANTED_MESSAGES = (
     built.MonitoringInfo(datetime(2031, 3, 4, 9, 0, 0, tzinfo=UTC), datetime(2031, 3, 4, 2, 0, 0, tzinfo=UTC)),
     built.Reading(datetime(2031, 3, 4, 10, 0, 0, tzinfo=UTC), 47, 46),
+)
+# A second message of each kind, for a planted file that holds two of a kind.
+PLANTED_LATER_MESSAGES = (
+    built.MonitoringInfo(datetime(2031, 3, 5, 9, 0, 0, tzinfo=UTC), datetime(2031, 3, 5, 2, 0, 0, tzinfo=UTC)),
+    built.Reading(datetime(2031, 3, 5, 10, 0, 0, tzinfo=UTC), 49, 48),
 )
 
 
@@ -492,6 +502,96 @@ def test_a_planted_file_with_a_value_in_another_field_is_named(tmp_path: Path) -
         assert all(number not in problem for problem in problems)
 
 
+def _values_by_message(data: bytes) -> list[tuple[str, list[str], list[str]]]:
+    """Per message in file order: its kind, the read fields that hold a value in it (``READ``'s
+    names) and the other fields that do (the decoder's names). Names only."""
+    out = []
+    for frame in fit_parser.decode(data):
+        read = READ[frame.name]
+        held = [field for field in frame.fields if holds_a_value(field)]
+        out.append((
+            frame.name,
+            sorted(read[field.def_num] for field in held if field.def_num in read),
+            sorted(field.name for field in held if field.def_num not in read),
+        ))
+    return out
+
+
+_ALL_READ = {kind: sorted(fields.values()) for kind, fields in READ.items()}
+
+
+@pytest.mark.parametrize("holder", [1, 0], ids=["the-later-of-two", "the-earlier-of-two"])
+def test_a_planted_file_with_a_value_in_one_message_of_a_kind_only_is_named(holder: int, tmp_path: Path) -> None:
+    """Two ``monitoring_info`` messages and two readings, and a value outside the read fields in one
+    message of each kind only: the later one, then the earlier one. The other message of the kind
+    is clean (the ``monitoring_info`` defines the same fields and carries their markers, the reading
+    defines no field beyond the read ones), so a check that judged one message of each kind would
+    pass one of the two files. Each field with a value is named, and nothing else is."""
+    extra = built.Extra
+    info_values = (
+        extra(5, 0x84, (1650,)),  # resting_metabolic_rate, a field the profile names
+        extra(3, 0x84, (0xFFFF, 50002, 0xFFFF)),  # cycles_to_distance, one element that is not the marker
+        extra(7, 0x02, (0xFF,)),  # a number the profile does not name, the marker: never named
+    )
+    info_markers = (
+        extra(5, 0x84, (0xFFFF,)),
+        extra(3, 0x84, (0xFFFF, 0xFFFF, 0xFFFF)),
+        extra(7, 0x02, (0xFF,)),
+    )
+    reading_values = (extra(2, 0x83, (-321,)),)  # a number the profile does not name
+
+    def pair(messages: tuple, with_values: bool) -> tuple:
+        info, reading = messages
+        return (
+            replace(info, extras=info_values if with_values else info_markers),
+            replace(reading, extras=reading_values if with_values else ()),
+        )
+
+    planted = built.monitoring_file(
+        PLANTED_SERIAL,
+        PLANTED_PRODUCT,
+        PLANTED_CREATED,
+        pair(PLANTED_MESSAGES, holder == 0) + pair(PLANTED_LATER_MESSAGES, holder == 1),
+    )
+
+    # The premise, read back from the planted bytes: only one message of each kind holds a value
+    # outside the read fields, and the clean monitoring_info still defines those fields.
+    by_message = _values_by_message(planted)
+    print(f"[slice compared] values by message {by_message}")
+    with_values = [
+        ("monitoring_info", _ALL_READ["monitoring_info"], ["cycles_to_distance", "resting_metabolic_rate"]),
+        ("monitoring_hr_data", _ALL_READ["monitoring_hr_data"], ["unknown_2"]),
+    ]
+    clean = [
+        ("monitoring_info", _ALL_READ["monitoring_info"], []),
+        ("monitoring_hr_data", _ALL_READ["monitoring_hr_data"], []),
+    ]
+    assert by_message == [("file_id", _ALL_READ["file_id"], [])] + (
+        clean + with_values if holder == 1 else with_values + clean
+    )
+    infos = [frame for frame in fit_parser.decode(planted) if frame.name == "monitoring_info"]
+    assert all({3, 5, 7} <= {field.def_num for field in frame.fields} for frame in infos)
+
+    name = "planted_one_message_holds_values.fit"
+    copy = _copy_with(tmp_path, name, planted)
+    # The three kinds only, so the kinds check alone would pass it.
+    assert [problem for problem in kind_problems(copy) if "planted" in problem] == []
+
+    problems = unread_value_problems(copy)
+    print(f"[slice compared] unread value problems {problems}")
+    assert sorted(problems) == sorted(
+        f"{name}: {kind} holds a value in {field}, which the feature does not read"
+        for kind, field in (
+            ("monitoring_info", "resting_metabolic_rate"),
+            ("monitoring_info", "cycles_to_distance"),
+            ("monitoring_hr_data", "unknown_2"),
+        )
+    )
+    # No made-up value reaches a problem line.
+    for number in ("1650", "50002", "321"):
+        assert all(number not in problem for problem in problems)
+
+
 def test_a_planted_file_with_a_read_field_blanked_is_named(tmp_path: Path) -> None:
     """A fixture's place taken by a file with no serial number and no day's-own figure is named."""
     info, reading = PLANTED_MESSAGES
@@ -511,6 +611,95 @@ def test_a_planted_file_with_a_read_field_blanked_is_named(tmp_path: Path) -> No
     assert read_value_problems(copy) == [
         "rhr_no_day_value.fit: monitoring_hr_data holds a value in current_day_resting_heart_rate, "
         "pinned as holding none"
+    ]
+
+
+@pytest.mark.parametrize("blanked", [1, 0], ids=["the-later-of-two", "the-earlier-of-two"])
+def test_a_planted_file_with_a_read_field_blanked_in_one_message_of_a_kind_only_is_named(
+    blanked: int, tmp_path: Path
+) -> None:
+    """A fixture's place taken by a file with two ``monitoring_info`` messages and two readings. One
+    message of each kind holds a value in every read field; the other ``monitoring_info`` has no
+    ``local_timestamp`` and the other reading no day's-own figure. Both are named, whether the
+    blanked message is the later or the earlier of its kind, and nothing else is."""
+    stem = "rhr_zone_change"
+    # The fixture whose place is taken is pinned with two messages of each kind, as the planted file has.
+    assert COUNTS[stem] == (2, 2)
+    assert not {key for key in NO_VALUE_EXPECTED if key[0] == stem}
+    messages: list = []
+    for at, (info, reading) in enumerate((PLANTED_MESSAGES, PLANTED_LATER_MESSAGES)):
+        if at == blanked:
+            info, reading = replace(info, local_timestamp=None), replace(reading, day_bpm=None)
+        messages += [info, reading]
+    planted = built.monitoring_file(PLANTED_SERIAL, PLANTED_PRODUCT, PLANTED_CREATED, messages)
+
+    # The premise, read back from the planted bytes: one message of each kind holds every read
+    # field and the other lacks one, and no message holds a value outside the read fields.
+    by_message = _values_by_message(planted)
+    print(f"[slice compared] values by message {by_message}")
+    full = [
+        ("monitoring_info", _ALL_READ["monitoring_info"], []),
+        ("monitoring_hr_data", _ALL_READ["monitoring_hr_data"], []),
+    ]
+    lacking = [
+        ("monitoring_info", ["timestamp"], []),
+        ("monitoring_hr_data", ["resting_heart_rate", "timestamp"], []),
+    ]
+    assert by_message == [("file_id", _ALL_READ["file_id"], [])] + (
+        full + lacking if blanked == 1 else lacking + full
+    )
+
+    copy = _copy_with(tmp_path, f"{stem}.fit", planted)
+    # The other checks on a file's messages pass it: the kinds, the counts, no value in another field.
+    assert kind_problems(copy) == [] and count_problems(copy) == [] and unread_value_problems(copy) == []
+
+    problems = read_value_problems(copy)
+    print(f"[slice compared] read value problems {problems}")
+    assert sorted(problems) == sorted([
+        f"{stem}.fit: monitoring_info holds no value in local_timestamp, which the feature reads",
+        f"{stem}.fit: monitoring_hr_data holds no value in current_day_resting_heart_rate, which the feature reads",
+    ])
+
+
+@pytest.mark.parametrize("filled", [1, 0], ids=["the-later-of-two", "the-earlier-of-two"])
+def test_a_planted_file_with_a_value_pinned_as_none_in_one_reading_only_is_named(
+    filled: int, tmp_path: Path
+) -> None:
+    """``NO_VALUE_EXPECTED`` pins no day's-own figure in every reading of one file. Its place taken by
+    a file of two readings where one holds none, as pinned, and the other holds one: named as
+    holding a value where none is pinned, whether that reading is the later or the earlier, and
+    nothing else is."""
+    stem = "rhr_no_day_value"
+    assert (stem, "monitoring_hr_data", 1) in NO_VALUE_EXPECTED
+    assert READ["monitoring_hr_data"][1] == "current_day_resting_heart_rate"
+    # The fixture is pinned with two readings, as the planted file has.
+    assert COUNTS[stem] == (1, 2)
+    info = PLANTED_MESSAGES[0]
+    readings = [
+        reading if at == filled else replace(reading, day_bpm=None)
+        for at, reading in enumerate((PLANTED_MESSAGES[1], PLANTED_LATER_MESSAGES[1]))
+    ]
+    planted = built.monitoring_file(PLANTED_SERIAL, PLANTED_PRODUCT, PLANTED_CREATED, (info, *readings))
+
+    # The premise, read back from the planted bytes: one reading holds no day's-own figure, as
+    # the file is pinned, and the other holds one.
+    by_message = _values_by_message(planted)
+    print(f"[slice compared] values by message {by_message}")
+    as_pinned = ("monitoring_hr_data", ["resting_heart_rate", "timestamp"], [])
+    with_a_figure = ("monitoring_hr_data", _ALL_READ["monitoring_hr_data"], [])
+    assert by_message == [
+        ("file_id", _ALL_READ["file_id"], []),
+        ("monitoring_info", _ALL_READ["monitoring_info"], []),
+        *((as_pinned, with_a_figure) if filled == 1 else (with_a_figure, as_pinned)),
+    ]
+
+    copy = _copy_with(tmp_path, f"{stem}.fit", planted)
+    assert kind_problems(copy) == [] and count_problems(copy) == [] and unread_value_problems(copy) == []
+
+    problems = read_value_problems(copy)
+    print(f"[slice compared] read value problems {problems}")
+    assert problems == [
+        f"{stem}.fit: monitoring_hr_data holds a value in current_day_resting_heart_rate, pinned as holding none"
     ]
 
 
