@@ -10,6 +10,17 @@ section 1, Shipyard data dir); the ``nights/`` rows are the overnight
 HRV_STATUS files of the F028 reference, wellness files with no ``record``
 message, whose mode cell reads ``no records``.
 
+The ``monitoring/`` subdirectory holds trimmed copies of the watch's all-day
+files, kind ``real all-day file (trimmed)``. They have no ``record`` message and
+only three kinds of message, so the mode, devices and positions columns do not
+apply: their rows are a second README table, headed ``MONITORING_COLUMNS``
+(file, kind, source, watch, shows). Here that table is held to the directory
+(a file without a row, or a row naming a missing file, fails and names it), its
+kind is held to the one trimmed kind, each file passes the positions check, and
+the directory is exempt from the lowercase-suffix sweep of the root as
+``nights/`` is. What a row's source and watch must say, and what a file may
+hold, is checked in ``test_monitoring_fixtures.py``.
+
 This module is the guard that keeps the table honest:
 
 - the directory and the table name the same files (a file without a row, or
@@ -76,7 +87,14 @@ NIGHTS = "nights"
 REAL_NIGHT = "real night (wellness FIT)"
 #: The mode cell of a file with no ``record`` message at all (a wellness file).
 NO_RECORDS = "no records"
-KINDS = frozenset({"real run", "real walk", "HRV capture", "health snapshot", REAL_NIGHT})
+#: The subdirectory of the trimmed all-day (monitoring) files, their kind, and the header of
+#: their own README table. No file there has a ``record`` message.
+MONITORING = "monitoring"
+TRIMMED_ALL_DAY = "real all-day file (trimmed)"
+MONITORING_COLUMNS = ("file", "kind", "source", "watch", "shows")
+#: The subdirectories of ``FIXTURES`` that hold fixtures.
+SUBDIRECTORIES = (NIGHTS, MONITORING)
+KINDS = frozenset({"real run", "real walk", "HRV capture", "health snapshot", REAL_NIGHT, TRIMMED_ALL_DAY})
 RUN_PROOF = frozenset({"yes", "walk only", "no"})
 POSITIONS = frozenset({"yes", "no"})
 LAP_BOUNDING_BOX_FIELDS = frozenset({27, 28, 29, 30})
@@ -154,26 +172,45 @@ class Row:
     run_proof: str
 
 
+@dataclass(frozen=True)
+class MonitoringRow:
+    file: str
+    kind: str
+    source: str
+    watch: str
+    shows: str
+
+
 def _cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def parse_table(text: str) -> list[Row]:
-    """The rows of the one table whose header is ``COLUMNS``, in file order."""
+def _table_cells(text: str, columns: tuple[str, ...]) -> list[list[str]]:
+    """The cells of each row of the one table whose header is ``columns``, in file order."""
     lines = text.splitlines()
     for at, line in enumerate(lines):
-        if line.lstrip().startswith("|") and tuple(_cells(line)) == COLUMNS:
+        if line.lstrip().startswith("|") and tuple(_cells(line)) == columns:
             break
     else:
-        raise AssertionError(f"{README.name} has no table with the header {COLUMNS}")
+        raise AssertionError(f"{README.name} has no table with the header {columns}")
     rows = []
     for line in lines[at + 2:]:
         if not line.lstrip().startswith("|"):
             break
         cells = _cells(line)
-        assert len(cells) == len(COLUMNS), f"{README.name}: row has {len(cells)} cells: {line!r}"
-        rows.append(Row(*cells))
+        assert len(cells) == len(columns), f"{README.name}: row has {len(cells)} cells: {line!r}"
+        rows.append(cells)
     return rows
+
+
+def parse_table(text: str) -> list[Row]:
+    """The rows of the one table whose header is ``COLUMNS``, in file order."""
+    return [Row(*cells) for cells in _table_cells(text, COLUMNS)]
+
+
+def parse_monitoring_table(text: str) -> list[MonitoringRow]:
+    """The rows of the one table whose header is ``MONITORING_COLUMNS``, in file order."""
+    return [MonitoringRow(*cells) for cells in _table_cells(text, MONITORING_COLUMNS)]
 
 
 def _readme_text() -> str:
@@ -189,11 +226,25 @@ def _rows_by_file(text: str | None = None) -> dict[str, Row]:
     return {row.file: row for row in rows}
 
 
+def _monitoring_rows_by_file(text: str | None = None) -> dict[str, MonitoringRow]:
+    rows = parse_monitoring_table(_readme_text() if text is None else text)
+    names = [row.file for row in rows]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    assert not duplicates, f"all-day provenance rows named more than once: {duplicates}"
+    return {row.file: row for row in rows}
+
+
 def _on_disk() -> list[str]:
-    """Every fixture's path under ``FIXTURES`` without ``.fit``: the root files and ``nights/``."""
+    """The path under ``FIXTURES`` without ``.fit`` of every fixture of the table headed
+    ``COLUMNS``: the root files and ``nights/``."""
     root = [p.stem for p in FIXTURES.glob("*.fit")]
     nights = [f"{NIGHTS}/{p.stem}" for p in (FIXTURES / NIGHTS).glob("*.fit")]
     return sorted(root + nights)
+
+
+def _monitoring_on_disk() -> list[str]:
+    """The path under ``FIXTURES`` without ``.fit`` of every file in ``monitoring/``."""
+    return sorted(f"{MONITORING}/{p.stem}" for p in (FIXTURES / MONITORING).glob("*.fit"))
 
 
 def names_without_a_lowercase_fit_suffix(names: Iterable[str]) -> list[str]:
@@ -206,16 +257,17 @@ def names_without_a_lowercase_fit_suffix(names: Iterable[str]) -> list[str]:
 
 
 def misnamed_fixtures() -> list[str]:
-    """Every entry of ``FIXTURES`` or ``FIXTURES/nights`` that is not ``README.md``, the ``nights``
-    directory itself, or a file ending in lowercase ``.fit``. A ``nights/`` entry is named with
-    its directory."""
-    entries = [p for p in FIXTURES.iterdir() if p.name != NIGHTS]
-    nights_dir = FIXTURES / NIGHTS
-    nights = list(nights_dir.iterdir()) if nights_dir.is_dir() else []
+    """Every entry of ``FIXTURES``, ``FIXTURES/nights`` or ``FIXTURES/monitoring`` that is not
+    ``README.md``, the ``nights`` or ``monitoring`` directory itself, or a file ending in
+    lowercase ``.fit``. An entry of a subdirectory is named with its directory."""
+    subdirectories = {name for name in SUBDIRECTORIES if (FIXTURES / name).is_dir()}
+    entries = [p for p in FIXTURES.iterdir() if p.name not in subdirectories]
     not_files = {p.name for p in entries if not p.is_file()}
-    not_files |= {f"{NIGHTS}/{p.name}" for p in nights if not p.is_file()}
     misnamed = set(names_without_a_lowercase_fit_suffix(p.name for p in entries))
-    misnamed |= {f"{NIGHTS}/{n}" for n in names_without_a_lowercase_fit_suffix(p.name for p in nights)}
+    for name in sorted(subdirectories):
+        inside = list((FIXTURES / name).iterdir())
+        not_files |= {f"{name}/{p.name}" for p in inside if not p.is_file()}
+        misnamed |= {f"{name}/{n}" for n in names_without_a_lowercase_fit_suffix(p.name for p in inside)}
     return sorted(misnamed | not_files)
 
 
@@ -417,6 +469,51 @@ def test_every_fixture_has_a_provenance_row() -> None:
     assert finding is None, finding
 
 
+def monitoring_table_problems(on_disk: list[str], rows: dict[str, MonitoringRow]) -> list[str]:
+    """What is wrong between ``monitoring/`` and the table headed ``MONITORING_COLUMNS``.
+
+    The directory and the table name the same files, and every row's kind is the one trimmed
+    kind. Each table is held to its own files, so a ``monitoring/`` file given a row in the table
+    headed ``COLUMNS`` is named there as a row whose file is missing and here as a file without
+    a row.
+    """
+    problems = []
+    finding = directory_mismatch(on_disk, rows)
+    if finding is not None:
+        problems.append(finding)
+    problems += [f"{row.file}: kind says {row.kind!r}, not {TRIMMED_ALL_DAY!r}"
+                 for row in rows.values() if row.kind != TRIMMED_ALL_DAY]
+    problems += [f"{row.file}: the all-day table holds only files under {MONITORING}/"
+                 for row in rows.values() if not row.file.startswith(f"{MONITORING}/")]
+    return problems
+
+
+def test_every_all_day_fixture_has_a_row_in_the_all_day_table() -> None:
+    """The directory-equals-table guard for ``monitoring/`` and its own table."""
+    rows = _monitoring_rows_by_file()
+    on_disk = _monitoring_on_disk()
+    print(f"[slice compared] on disk {on_disk}; rows {sorted(rows)}")
+    assert on_disk, f"no fixture under {MONITORING}/"
+    problems = monitoring_table_problems(on_disk, rows)
+    assert not problems, problems
+
+
+def test_an_all_day_fixture_without_a_row_and_a_row_of_another_kind_are_named() -> None:
+    rows = _monitoring_rows_by_file()
+    on_disk = _monitoring_on_disk()
+    first = on_disk[0]
+    without = {name: row for name, row in rows.items() if name != first}
+    problems = monitoring_table_problems(on_disk, without)
+    assert len(problems) == 1 and f"files without a row ['{first}']" in problems[0], problems
+    relabelled = {**rows, first: replace(rows[first], kind=REAL_NIGHT)}
+    problems = monitoring_table_problems(on_disk, relabelled)
+    assert problems == [f"{first}: kind says {REAL_NIGHT!r}, not {TRIMMED_ALL_DAY!r}"], problems
+    moved = {**rows, "night_recent": replace(rows[first], file="night_recent")}
+    problems = monitoring_table_problems(on_disk, moved)
+    assert len(problems) == 2 and "rows whose file is missing ['night_recent']" in problems[0], problems
+    assert problems[1] == f"night_recent: the all-day table holds only files under {MONITORING}/"
+
+
 @pytest.mark.parametrize("stem", _on_disk())
 def test_provenance_row_matches_the_decoded_file(stem: str) -> None:
     rows = _rows_by_file()
@@ -429,16 +526,18 @@ def test_provenance_row_matches_the_decoded_file(stem: str) -> None:
     assert not problems, problems
 
 
-@pytest.mark.parametrize("stem", _on_disk())
+@pytest.mark.parametrize("stem", _on_disk() + _monitoring_on_disk())
 def test_a_fixture_with_positions_is_on_the_allow_list(stem: str) -> None:
-    """A new fixture with a GPS track fails until it is stripped or the user rules it may stay."""
+    """A new fixture with a GPS track fails until it is stripped or the user rules it may stay.
+
+    The trimmed all-day files are checked too: none is on the list, so none may carry a position."""
     problems = positions_problems(stem)
     assert not problems, problems
 
 
 def test_the_positions_allow_list_names_only_fixtures_that_carry_positions() -> None:
     """The list stays exact: a listed file that is removed or stripped leaves the list too."""
-    carrying = sorted(stem for stem in _on_disk() if decode(stem).position_fields)
+    carrying = sorted(stem for stem in _on_disk() + _monitoring_on_disk() if decode(stem).position_fields)
     print(f"[slice compared] decoded with positions {carrying}; allowed {sorted(POSITIONS_ALLOWED)}")
     assert carrying == sorted(POSITIONS_ALLOWED)
 
@@ -505,6 +604,23 @@ def test_the_readme_explains_run_proof_and_points_to_its_rule() -> None:
         line for line in text.splitlines() if not line.lstrip().startswith("|")))
     assert "run proof" in prose, "the README prose never explains run proof"
     assert RUN_PROOF_RULE in prose, f"the README does not point to the rule {RUN_PROOF_RULE}"
+
+
+def readme_kinds(text: str) -> set[str]:
+    """The kinds the README's first ``kind`` bullet lists: the names in backticks in its first
+    sentence, which starts ``one of``."""
+    prose = re.sub(r"\s+", " ", text)
+    found = re.search(r"- \*\*kind\*\*: one of ([^.]*)\.", prose)
+    assert found is not None, f"{README.name} has no '- **kind**: one of ...' sentence"
+    return set(re.findall(r"`([^`]+)`", found.group(1)))
+
+
+def test_the_readme_lists_the_closed_set_of_kinds() -> None:
+    """The set the README states and ``KINDS`` are one set: a kind added to either alone fails."""
+    listed = readme_kinds(_readme_text())
+    print(f"[slice compared] README kinds {sorted(listed)}; KINDS {sorted(KINDS)}")
+    assert listed == set(KINDS)
+    assert TRIMMED_ALL_DAY in listed
 
 
 # The guard's failure branches, driven through the same check functions on a

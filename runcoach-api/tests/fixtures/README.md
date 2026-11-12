@@ -1,7 +1,9 @@
 # FIT fixture provenance
 
-One row per `*.fit` file in this directory, saying what each file really is. File names are
-historical and are not evidence: read the row, never the name. The rows were confirmed by the user
+One row per `*.fit` file in this directory and its subdirectories, saying what each file really is.
+The files of `monitoring/` have their own table, under "All-day files" below; every other file is in
+the table under "Rows". File names are
+historical and are not evidence: read the row, never the name. The rows under "Rows" were confirmed by the user
 on 2026-10-04 and come from the decoded files (F014 reference `spec/references/F014-fixture-provenance.md`,
 section 1, in the Shipyard data dir).
 
@@ -24,12 +26,34 @@ files: one `hrv_status_summary`, one `hrv_value` per 5-minute value, no `record`
 so the activity census modules, which glob this directory without descending, never see them. The
 stripper was run over each and found no position value. Dates in the notes are local (Vancouver).
 
+`monitoring/` holds trimmed copies of the watch's all-day files (`file_id.type` `monitoring_b`, 32)
+from the athlete's account export, under names that claim nothing about the athlete. An all-day
+file holds minute-by-minute health data that no test needs, so these are trimmed copies holding
+only `file_id`, `monitoring_info` and `monitoring_hr_data` messages, the three kinds a daily
+resting heart rate is read from. Inside those messages a copy holds a value only in the ten
+fields the feature reads: `type`, `manufacturer`, `product`, `serial_number` and `time_created`
+of `file_id`; `timestamp` and `local_timestamp` of `monitoring_info`; `timestamp`,
+`resting_heart_rate` and `current_day_resting_heart_rate` of `monitoring_hr_data`. Every other
+field the watch wrote in a kept message is still defined and carries its base type's no-value
+marker, so it decodes as no value. `tests/support/trim_fit_monitoring.py` makes each copy, and the
+originals stay outside the repository. A new all-day fixture is made the same way: trimmed with
+that script, never copied whole. The copies have no `record` and no `session`, so the notes, mode,
+devices and positions columns do not apply to them and none may be cited as evidence about a run;
+the activity census modules never see them. `tests/test_monitoring_fixtures.py` keeps the
+directory and its table honest: it fails and names the file when the directory holds anything but
+the fourteen named files, when a file does not decode strictly or holds a message outside the
+three kinds, when its counts of the three kinds change, when a field outside the ten holds a
+value (it names the kind and the field, never the value), when a read field holds none, when a
+file has no row or two, and when a row's source or watch disagrees with the reference's table or
+the decoded file.
+
 ## Columns
 
 - **file**: the fixture's path under this directory without `.fit` (`nights/night_recent` for a
   file in `nights/`).
 - **kind**: one of `real run`, `real walk`, `HRV capture`, `health snapshot`,
-  `real night (wellness FIT)`.
+  `real night (wellness FIT)`, `real all-day file (trimmed)`. The last is the kind of every file
+  in `monitoring/` and of no other file.
 - **notes**: qualifiers, including where a name misleads.
 - **mode**: the recording interval as the watch wrote it, and any pause; `no records` for a file
   with no `record` message (a wellness file).
@@ -69,3 +93,35 @@ stripper was run over each and found no position value. Dates in the notes are l
 | nights/night_resummary_earlier | real night (wellness FIT) | 2024-01-01 06:52, average 39.0, 106 values; the earlier summary of the re-summary pair | no records | FR945 LTE; none | no | no |
 | nights/night_resummary_later | real night (wellness FIT) | 2024-01-01 07:30, average 39.0, 104 values, same series start 06:03:39Z; the later summary of the re-summary pair | no records | FR945 LTE; none | no | no |
 | nights/night_before_snapshot | real night (wellness FIT) | 2026-09-01 05:10, average 48.0, 81 values; summarised 59 s before `sample_health_snapshot` started, the same morning | no records | FR945 LTE; none | no | no |
+
+## All-day files
+
+The trimmed copies in `monitoring/`. Their columns:
+
+- **file**: the fixture's path under this directory without `.fit`.
+- **kind**: `real all-day file (trimmed)` in every row.
+- **source**: where the original sits in the athlete's account export, as `PartN <entry number>`:
+  the upload archive part and the number in the entry's name. The entry's full name is never
+  written, here or anywhere in the repository.
+- **watch**: the product the file's `file_id` names. `hrm_pro_plus` is a chest strap.
+- **shows**: what the file is in the corpus for. A pair such as `51 / 51` is the day's own resting
+  heart rate and Garmin's 7-day figure, in bpm, and a date is the watch's local day. `settled`
+  means the file holds the day's closing reading, which the watch stamps at its own next midnight;
+  `not final` means it holds daytime readings only.
+
+| file | kind | source | watch | shows |
+|---|---|---|---|---|
+| monitoring/rhr_fr235_settled | real all-day file (trimmed) | Part5 95657619589 | fr235 | FR235 day settled (2021-06-14, 51 / 51) |
+| monitoring/rhr_fr235_daytime | real all-day file (trimmed) | Part5 95572082669 | fr235 | the same day, daytime only (not final 53 / 51) |
+| monitoring/rhr_fr945_settled | real all-day file (trimmed) | Part8 492061311906 | fr945_lte | FR945 day settled (2026-10-09, 50 / 48) |
+| monitoring/rhr_two_watches_fr945 | real all-day file (trimmed) | Part5 167470404495 | fr945_lte | 2022-12-25, `fr945_lte` settled 56 / 59 |
+| monitoring/rhr_two_watches_fr235 | real all-day file (trimmed) | Part5 167470428839 | fr235 | 2022-12-25, `fr235` settled 66 / 60 |
+| monitoring/rhr_fr235_daytime_only | real all-day file (trimmed) | Part5 168561307202 | fr235 | 2023-01-02 `fr235` not final 60 / 60 |
+| monitoring/rhr_fr945_same_day_settled | real all-day file (trimmed) | Part5 168601503990 | fr945_lte | 2023-01-02 `fr945_lte` settled 49 / 53 |
+| monitoring/rhr_two_closings_first | real all-day file (trimmed) | Part7 333556165937 | fr945_lte | 2025-05-15 settled 52 / 49 |
+| monitoring/rhr_two_closings_second | real all-day file (trimmed) | Part7 333710842157 | fr945_lte | 2025-05-15 settled 50 / 49, and 2025-05-16 not final 53 / 49 |
+| monitoring/rhr_zone_change | real all-day file (trimmed) | Part5 103198971126 | fr235 | zone change inside the file before the closing reading (2021-08-20, 63 / 55) |
+| monitoring/rhr_odd_clock | real all-day file (trimmed) | Part4 31305200057 | fr235 | clock out of step, settled (2019-03-07, 44 / 50) |
+| monitoring/rhr_no_day_value | real all-day file (trimmed) | Part4 5491076426 | vivo_active | `vivo_active` messages with no day's-own value (no usable reading) |
+| monitoring/rhr_last_day_not_final | real all-day file (trimmed) | Part8 492115413427 | fr945_lte | the export's last day, not final (2026-10-10, 52 / 48) |
+| monitoring/rhr_strap_no_reading | real all-day file (trimmed) | Part7 364015024560 | hrm_pro_plus | `hrm_pro_plus`, no resting-HR message |
