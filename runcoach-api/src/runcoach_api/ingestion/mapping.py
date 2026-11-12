@@ -732,7 +732,8 @@ def storable(value: object) -> object:
 
     The one range screen for every file integer the store binds: the lap and step numbers here,
     each record field (``_build_record``), the strap serial (``_resolve_hr_sensor_serial``), the
-    profile values (``profile_values._raw_int``) and the device rMSSD (``hrv_classification``)."""
+    profile values (``profile_values._raw_int``), the device rMSSD (``hrv_classification``) and the
+    watch serial and heart-rate figures of a daily resting reading (``daily_resting_hr._whole_number``)."""
     if isinstance(value, int) and not _STORE_INT_MIN <= value <= _STORE_INT_MAX:
         return None
     return value

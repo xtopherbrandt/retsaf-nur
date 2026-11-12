@@ -36,7 +36,7 @@ import math
 import sqlite3
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -365,6 +365,17 @@ _SCHEMA_DDL = """
       note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    -- F036: the resting heart rate a watch wrote for one local day, one row
+    -- per day and watch serial, as the watch wrote it, with Garmin's 7-day
+    -- average beside it (null when the file gave none). The statement is the
+    -- F036 reference's section 3, word for word. day is YYYY-MM-DD text;
+    -- reading_time and file_time_created are UTC ISO-8601 text. It names no
+    -- session, so _child_tables does not list it and delete_session leaves
+    -- it alone. Written by persist_resting_hr, read by list_resting_hr.
+    CREATE TABLE IF NOT EXISTS daily_resting_hr (day TEXT, watch_serial INTEGER, watch TEXT, state TEXT,
+                      garmin_day_bpm INTEGER, garmin_7day_avg_bpm INTEGER NULL,
+                      reading_time TEXT, utc_offset_s INTEGER, file_time_created TEXT NULL,
+                      PRIMARY KEY (day, watch_serial));
 """
 
 # The entered-values table's name, for callers and tests that address it.
@@ -3459,3 +3470,158 @@ def read_episode_suggestion_inputs(conn: sqlite3.Connection) -> EpisodeSuggestio
         raise
     conn.commit()
     return EpisodeSuggestionInputs(strava_rows=strava_rows, run_rows=run_rows, episodes=episodes)
+
+
+# ---------------------------------------------------------------------------
+# F036: the daily resting heart rate (the daily_resting_hr table)
+#
+# Appended at the end so the lines cited above stay in place. A reading is
+# ``ingestion.daily_resting_hr.day_readings``' ``DayReading`` and the write
+# rule that module's ``outranks``. The rows are stored and listed only: no
+# function here reads a session, a load, a trend or the profile.
+# ---------------------------------------------------------------------------
+from runcoach_api.ingestion.daily_resting_hr import DayReading
+from runcoach_api.ingestion.daily_resting_hr import outranks as _outranks
+
+# The table's columns in the order of its create statement, which is ``DayReading``'s field order.
+_RESTING_HR_COLUMNS = (
+    "day",
+    "watch_serial",
+    "watch",
+    "state",
+    "garmin_day_bpm",
+    "garmin_7day_avg_bpm",
+    "reading_time",
+    "utc_offset_s",
+    "file_time_created",
+)
+
+# What ``persist_resting_hr`` did with one reading.
+RESTING_HR_STORED = "stored"
+RESTING_HR_UPDATED = "updated"
+RESTING_HR_UNCHANGED = "unchanged"
+
+
+def _utc_text(moment: datetime) -> str:
+    """``moment`` as the ISO-8601 text of its UTC value, the form the table's date-times are stored
+    in. A value that names no UTC offset is refused with ``ValueError``: stored, it would read back
+    as a date-time that cannot be compared with a new file's."""
+    if moment.utcoffset() is None:
+        raise ValueError(f"a daily resting heart rate date-time names no UTC offset: {moment!r}")
+    return moment.astimezone(UTC).isoformat()
+
+
+def _resting_hr_values(reading: DayReading) -> tuple:
+    """``reading`` as the values of its row, in ``_RESTING_HR_COLUMNS`` order: the day as
+    ``YYYY-MM-DD`` text, the two date-times as UTC ISO-8601 text, an absent 7-day figure or
+    creation time as null, every other figure as given."""
+    created = reading.file_time_created
+    return (
+        reading.day.isoformat(),
+        reading.watch_serial,
+        reading.watch,
+        reading.state,
+        reading.garmin_day_bpm,
+        reading.garmin_7day_avg_bpm,
+        _utc_text(reading.reading_time),
+        reading.utc_offset_s,
+        None if created is None else _utc_text(created),
+    )
+
+
+def _stored_resting_hr(conn: sqlite3.Connection, day: date, watch_serial: int) -> DayReading | None:
+    """The stored row of ``day`` and ``watch_serial`` as the ``DayReading`` that wrote it, or None
+    when there is none. The day comes back as a ``date`` and the date-times as aware UTC values;
+    a null 7-day figure or creation time comes back as None. Read-only."""
+    row = conn.execute(
+        f"SELECT {', '.join(_RESTING_HR_COLUMNS)} FROM daily_resting_hr WHERE day = ? AND watch_serial = ?",
+        (day.isoformat(), watch_serial),
+    ).fetchone()
+    if row is None:
+        return None
+    created = row["file_time_created"]
+    return DayReading(
+        day=date.fromisoformat(row["day"]),
+        watch_serial=row["watch_serial"],
+        watch=row["watch"],
+        state=row["state"],
+        garmin_day_bpm=row["garmin_day_bpm"],
+        garmin_7day_avg_bpm=row["garmin_7day_avg_bpm"],
+        reading_time=datetime.fromisoformat(row["reading_time"]),
+        utc_offset_s=row["utc_offset_s"],
+        file_time_created=None if created is None else datetime.fromisoformat(created),
+    )
+
+
+def persist_resting_hr(
+    conn: sqlite3.Connection, readings: Sequence[DayReading]
+) -> list[tuple[DayReading, str]]:
+    """Store one file's readings and return each with what was done, in ``day`` order (F036
+    reference section 2, the ``write`` row).
+
+    ``readings`` is one file's ``day_readings`` result. In ``day`` order, inside one
+    ``BEGIN IMMEDIATE`` transaction: a reading whose day and watch serial have no row is written
+    (``stored``); one that ``outranks`` the stored row, read back as a ``DayReading``, replaces
+    every column of it (``updated``); any other, an equal reading included, writes nothing
+    (``unchanged``). The stored row is read inside the write lock, so no other upload can write
+    between the comparison and the write. Any exception rolls the whole file back and propagates.
+
+    An empty ``readings`` returns ``[]`` and runs no statement. A reading whose date-time names no
+    UTC offset raises ``ValueError`` before the transaction opens, so nothing of its file is
+    written."""
+    ordered = sorted(readings, key=lambda reading: reading.day)
+    if not ordered:
+        return []
+    rows = [_resting_hr_values(reading) for reading in ordered]
+    columns = ", ".join(_RESTING_HR_COLUMNS)
+    assignments = ", ".join(f"{column} = ?" for column in _RESTING_HR_COLUMNS[2:])
+    changes: list[tuple[DayReading, str]] = []
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for reading, values in zip(ordered, rows, strict=True):
+            stored = _stored_resting_hr(conn, reading.day, reading.watch_serial)
+            if stored is None:
+                conn.execute(
+                    f"INSERT INTO daily_resting_hr ({columns})"
+                    f" VALUES ({', '.join('?' for _ in _RESTING_HR_COLUMNS)})",
+                    values,
+                )
+                change = RESTING_HR_STORED
+            elif _outranks(reading, stored):
+                conn.execute(
+                    f"UPDATE daily_resting_hr SET {assignments} WHERE day = ? AND watch_serial = ?",
+                    (*values[2:], *values[:2]),
+                )
+                change = RESTING_HR_UPDATED
+            else:
+                change = RESTING_HR_UNCHANGED
+            changes.append((reading, change))
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return changes
+
+
+def list_resting_hr(
+    conn: sqlite3.Connection, since: date | None = None, until: date | None = None
+) -> list[dict]:
+    """The stored rows with every column, by ``day`` then ``watch_serial`` ascending.
+
+    ``since`` and ``until`` bound ``day`` and are both inclusive; None leaves that side open. Each
+    row is a dict in the table's column order with the values as stored: ``day`` as ``YYYY-MM-DD``
+    text and the two date-times as UTC ISO-8601 text. One SELECT; nothing is written."""
+    clauses: list[str] = []
+    bounds: list[str] = []
+    if since is not None:
+        clauses.append("day >= ?")
+        bounds.append(since.isoformat())
+    if until is not None:
+        clauses.append("day <= ?")
+        bounds.append(until.isoformat())
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT {', '.join(_RESTING_HR_COLUMNS)} FROM daily_resting_hr{where} ORDER BY day, watch_serial",
+        bounds,
+    ).fetchall()
+    return [{column: row[column] for column in _RESTING_HR_COLUMNS} for row in rows]
