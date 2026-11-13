@@ -2,22 +2,211 @@
 
 ## Unreleased
 
+### Daily resting heart rate from the watch's all-day files
+
+F036: through the day the watch writes all-day files (FIT `file_id.type` `monitoring_b`), and some
+carry the resting heart rate Garmin computed for that day. The API now stores it, one row for each
+local day of each watch, and `runcoach resting-hr` and `GET /resting-hr` show the rows. The files
+arrive by the two routes that already reached the API: the account export's uploaded-files archives
+that `runcoach import` reads, and the per-day zip `runcoach sync` downloads. Both counted every
+such file as a non-activity file of type `monitoring_b` before. The rows are stored and shown only:
+they feed no metric, and a test fails when one starts to read them.
+
+**Which number is which.** A row holds two whole numbers of beats per minute, both the output of
+Garmin's own algorithm and not a measurement the app can recompute. `garmin_day_bpm` is the day's
+own resting heart rate (the FIT field `current_day_resting_heart_rate`). `garmin_7day_avg_bpm` is
+Garmin's average of the last 7 day figures, that day included (the FIT field
+`resting_heart_rate`); it is null on a row whose reading does not carry it. `runcoach resting-hr`
+prints the first after `day` and the second after `7-day`.
+
+**Settled and not final.** The figure moves during the day: the watch writes it repeatedly, and
+closes the day with a reading stamped at its own next midnight. A row whose reading is that closing
+one has `state` `settled`. A row from an earlier reading has `state` `not_final`: no file the API
+has read closes the day, and the figure may still change. A not-final row is replaced when the
+closing reading arrives, in another file of the import or when a later sync downloads that day's
+zip again after the watch has uploaded its last file of the day. A sync with no `--since` starts
+no later than the day before the last completed sync ended, so it downloads that sync's last day
+again; when the sync state file is missing it starts the day before the newest stored run, capture
+or night. `runcoach sync --since <day>` reaches an earlier day.
+
+**The watch's clock and travel days.** A row's `day` is the local day by the watch's own clock:
+each all-day file records how far the watch's clock stood from UTC, and a reading is dated by the
+offset in force when it was written (the row's `utc_offset_s`). No configured time zone is read.
+Runs are dated by `athlete_timezone`, so on a travel day the two calendars can differ by a day.
+Nothing joins the rows to runs in this release.
+
+**One row per watch, values as written.** A day on which two watches each wrote a reading has two
+rows, one per watch, and both are kept: nothing picks one or averages them. Each row names its
+watch (`watch`, for example `fr235` or `fr945_lte`). The level steps across a watch change, so
+compare rows within one watch, not across two; the release marks no such step. The figures are
+stored as the watch wrote them: no plausibility range is applied and no figure is changed.
+
+**`runcoach resting-hr`.** The command prints the stored rows:
+
+    runcoach resting-hr [--since DATE] [--until DATE]
+
+Its help gives `--since` as "YYYY-MM-DD: only the rows of that day and later." and `--until` as
+"YYYY-MM-DD: only the rows of that day and earlier." Each row is one line, in the API's order:
+
+    <day>  <watch>  day <day figure>  7-day <7-day average>
+
+A not-final row ends in `  not final`, and a 7-day average the row does not have prints as `-`.
+With no option the command prints the rows of the newest 30 days that have one, under the line
+`Showing the newest 30 of N days` when the rows fall on more days than that; with `--since` or
+`--until` it prints every row of the range. Two lines end the listing:
+
+    Rows: N (S settled, F not final)
+    Not final: <day>, <day>
+
+The first counts every row of the call, printed or not. The second is printed only when a row is
+not final: it names the not-final days oldest first, the first 10 of them, then ` and K more`. A
+call that finds no row prints one line:
+
+    No daily resting HR rows: they come from `runcoach import` of the Garmin export and from `runcoach sync`.
+
+A date the API refuses prints the API's reason and exits 1.
+
+**`GET /resting-hr`.** The route serves `{"rows": [...]}`: one row per local day and watch, ordered
+by day and then by `watch_serial`, every row in one reply (no pagination). It takes two query
+parameters, both inclusive, described in the contract as: `since`, "YYYY-MM-DD: serve only the
+rows whose day is on or after it."; `until`, "YYYY-MM-DD: serve only the rows whose day is on or
+before it." A row holds `day`, `watch_serial`, `watch`, `state`, `garmin_day_bpm`,
+`garmin_7day_avg_bpm`, `reading_time` (when the watch wrote the reading, in UTC) and
+`utc_offset_s` (the watch's own clock less UTC at the reading, in seconds). A range or a store
+with no row serves an empty `rows`. A value that is not a YYYY-MM-DD calendar date is a 422 on
+`["query", "since"]` or `["query", "until"]`, and a `since` after `until` is a 422 on
+`["query", "since"]`.
+
+**`runcoach import` and `runcoach import-status`.** After its scan the import now decodes every
+all-day file of the export that is not in or below another profile's folder (see below), where it
+only counted them before. While it does, `runcoach import` prints
+
+    Resting HR files: X of N
+
+each time the count of files decoded has passed another multiple of 2,000, and the final count once
+when the job ends past the last such line. The report gains one line, directly before
+`Non-activity files: N`:
+
+    Resting HR: N files (days stored S, updated U, unchanged C)
+
+N is the files that held a usable reading. Each file's reading of a day is counted once: under S
+when it stored a new row, under U when it replaced the stored row, under C when the stored row
+stood. A file can hold readings of two days, so S, U and C can add up to more than N. A file with a
+reading gets no row of its own in the report; a file with none stays counted under
+`Non-activity files:`. The line is printed whenever the report serves `counts.resting_hr`, four
+zeros included.
+
+**`runcoach sync`.** An all-day file with a usable reading is a new outcome with a summary line of
+its own, after `No night: N` and printed on every run, 0 included:
+
+    Resting HR: N files (days stored S, updated U, unchanged C)
+
+It is not a failure, is not retried and does not change the exit code. An all-day file with no
+usable reading stays on `Not an activity: N`.
+
+**Loading the days already on disk.** With the updated API and CLI running, import the whole
+account export again, as Garmin delivered it (its runs, captures and nights read `Already
+stored`), then sync the days since the export was made:
+
+    runcoach import <the export>
+    runcoach sync --since 2026-10-10
+
+`<the export>` is the path of the export's zip. Measured on this export (exported 2026-10-10) at
+sprint planning, into a store with no resting heart rate rows, the import should give these counts,
+named as `GET /imports/{import_id}` serves them:
+
+- `progress.monitoring_files_total` 32,234, so the last progress line reads
+  `Resting HR files: 32234 of 32234`;
+- `counts.resting_hr.files` 18,499 and `counts.resting_hr.days_stored` 2,847;
+- `counts.resting_hr.days_updated` plus `counts.resting_hr.days_unchanged` 15,654: how the two
+  divide depends on the order the files are read in, their sum does not. The report line reads
+  `Resting HR: 18499 files (days stored 2847, updated U, unchanged C)` with U and C adding up to
+  15654;
+- `counts.non_activity.monitoring_b` 15,628, the all-day files with no usable reading together with
+  those not read. `runcoach import` prints only the total over all file types on
+  `Non-activity files:`; the count by type is in the served report;
+- no all-day file under `Failed:`.
+
+A second import of the same export should end its report line
+`(days stored 0, updated 0, unchanged 18501)` and leave every row as it was. These counts are what
+this export gave when measured; the release demo records the import's own numbers. Decoding the
+all-day files took about 20 minutes when timed alone, and the import took about 66 minutes before
+this release.
+
+**Eight days stay not final.** On this export eight days have no closing reading in any file, so
+their rows stay `not_final` for good: 2019-06-07, 2020-01-05, 2020-07-22, 2020-08-15, 2020-12-25,
+2022-11-13, 2023-01-02 (the `fr235` row; the `fr945_lte` row of that day is settled) and
+2023-04-03. `runcoach resting-hr` names them on its `Not final:` line. After the import a ninth
+day is not final, 2026-10-10, the export's last day; the sync above should settle it.
+
+**Four settled days differ from Garmin's own daily table.** The export also holds Garmin's own
+table of daily resting heart rates. The app never reads that table, so no rule can mark a row that
+disagrees with it. Measured against it at planning, the days that have both a settled row and a
+table value agree with the table on both numbers, but for five. One of the five is a day with rows
+from two watches, where the table holds the newer watch's figures. The other four are `settled`
+rows that differ from the table and carry no mark:
+
+- 2019-03-07: the watch's clock was about 10.9 hours off UTC that day.
+- 2021-12-30: one file written just before midnight carries a clock a few minutes from UTC, with no
+  time-zone move.
+- 2022-11-08 and 2022-11-18: the watch's time zone moved just after the closing reading.
+
+**Another profile's files are not read.** A Garmin account export can hold a second profile's
+uploaded files, in a folder named for that profile. An all-day file in or below a folder named for
+another profile is counted, in `counts.non_activity` as before this release, and never read for a
+reading, zipped or loose, at any depth below the folder. The folder in the export is the only thing
+that tells those files from yours: nothing inside an all-day file says whose it is. So import the
+whole export, never a zip taken out of it. A zip taken out of another profile's folder and imported
+by itself is read as yours, and a reading in it is stored as your row with nothing to mark it.
+`runcoach sync` uploads only what your own Connect login downloads.
+
+**A damaged all-day file is reported failed.** An all-day file the decoder cannot read to its end
+is no longer passed over as a non-activity file: its day's reading may be lost, so it is shown.
+`runcoach import` lists it under `Failed: N`, as `<entry>  <status>  <detail>` with the decoder's
+reason, and its report counts it in `counts.failed`. `runcoach sync` prints a `Failed:` line for it,
+exits 1 and does not return for it at later runs, since it would fail the same way again. The
+statuses `POST /sessions` answers are under Migration required below. On this export no all-day
+file is damaged: every one decodes to its end.
+
 ### Migration required
 
-- **Update the API and the CLI together.** The contract is `0.7.0-draft`. `POST /sessions` now reads
-  a watch's all-day file (`monitoring_b`) for the daily resting heart rate the watch wrote and
-  answers a file that holds a usable reading with a 200 `IngestRestingHr` body, with or without
-  `runs_and_captures_only`. A CLI from before this change knows only the skip body at a 200: it
-  reports "API returned 200 with an unknown skip reason", counts the file failed, and offers it
-  again at every sync, so each sync exits 1 until the CLI is updated too.
+- **Update the API and the CLI together.** `contracts/openapi.yaml` `info.version` is now
+  `0.7.0-draft` (was `0.6.0-draft`). `POST /sessions` now reads a watch's all-day file
+  (`monitoring_b`) for the daily resting heart rate the watch wrote and answers a file that holds a
+  usable reading with a 200 `IngestRestingHr` body, with or without `runs_and_captures_only`.
+- **An older CLI against the updated API.** A CLI from before this change knows only the skip body
+  at a 200. Its `runcoach sync` reports each all-day file with a reading as failed ("API returned
+  200 with an unknown skip reason None"), goes on with the sync and exits 1; the API has stored the
+  file's rows all the same. It counts the failure as temporary and remembers the oldest such day,
+  so a later sync without `--since` starts from that day or earlier ("Starting at <day>: a failed
+  item on that day") and fails on the same files again. A sync given a `--since` starts where it is
+  told: it does not offer the files of earlier days, and it fails the same way on each such file in
+  its own range. So each sync whose range holds an all-day file with a reading exits 1 until the CLI
+  is updated.
+- **The updated CLI against an older API.** `runcoach sync` reads the served contract before its
+  first upload and stops, with nothing uploaded:
+
+      Error: the API does not store daily resting HR: update it and restart the API
+
+  `runcoach resting-hr` stops with exit 1:
+
+      Error: the API does not serve daily resting HR: update it and restart the API
+
+  `runcoach import` runs as before and prints neither the `Resting HR files:` progress lines nor
+  the `Resting HR:` report line.
 - **A damaged all-day file is now refused, not skipped.** With `runs_and_captures_only`, a
   `monitoring_b` file the decoder cannot read to its end used to be skipped as `non_activity`
   from its first bytes alone. It is now a 400 (or a 413 when it exceeds a decode ceiling) with the
-  decoder's reason, so a day whose reading may be lost is visible. The exception is a file with
-  extra bytes after its end (after its CRC): the API answers it with a 500, as it does for an
-  activity with the same tail. A sync counts such a file failed, exits 1 and remembers its day,
-  so a later sync without `--since` starts from that day or earlier and offers the file again.
-  A `monitoring_b` file that decodes and holds no usable reading is skipped as before.
+  decoder's reason, so a day whose reading may be lost is visible; a sync counts it failed, exits 1
+  and does not return for it. The exception is a file with extra bytes after its end (after its
+  CRC): the API answers it with a 500, as it does for an activity with the same tail. A sync counts
+  such a file failed, exits 1 and remembers its day, so a later sync without `--since` starts from
+  that day or earlier and offers the file again. A `monitoring_b` file that decodes and holds no
+  usable reading is skipped as before.
+- **The other changes are additive.** `GET /resting-hr` is new. `GET /imports/{import_id}` gains
+  `counts.resting_hr` (`files`, `days_stored`, `days_updated`, `days_unchanged`) and the progress
+  fields `monitoring_files_total` and `monitoring_files_processed`; a job stored before this
+  release, and a Strava job, serve 0 for each of them.
 
 ## 2026-11-09 through 2026-11-10 — Sprint 027: Breakdown episodes, and a named 409 for a damaged saved load
 
