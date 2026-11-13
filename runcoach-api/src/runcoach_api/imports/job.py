@@ -58,9 +58,10 @@ statement that reads or writes them lives here.
   ``after_write``, inside the transaction of the file's rows. A file with no
   usable reading is counted under ``non_activity`` and has no report row; its
   progress is written at least every ``MONITORING_PROGRESS_EVERY`` files and
-  after the last. Any exception fails that file only: one ``failed`` row with
-  no ``time_created``, numbered after the activities' rows, written with its
-  progress in one short transaction. None of this moves
+  after the last. An exception from the decode, the reading rule or the write
+  fails that file only: one ``failed`` row with no ``time_created``, numbered
+  after the activities' rows, written with its progress in one short
+  transaction. None of this moves
   ``activities_total`` or ``activities_processed``. A held file is removed
   from the temp dir once its bytes are read; a job stopped part way keeps the
   rows it committed, and its remaining held files go with the temp dir.
