@@ -456,3 +456,18 @@ def post_laps_candidates(base_url: str, items: list[dict]) -> httpx.Response:
         return client.post(f"{base_url}/laps/candidates", json={"items": items}, timeout=LIST_TIMEOUT)
     except httpx.TransportError as exc:
         raise ApiUnreachableError(base_url) from exc
+
+
+def list_resting_hr(base_url: str, since: str | None, until: str | None) -> httpx.Response:
+    """Call GET {base_url}/resting-hr, with ``since`` and ``until`` as query parameters when given,
+    and return the raw response (200, or 422 on a refused ``since`` or ``until``).
+
+    Each value is sent as given, an empty one included; the API validates them. The route serves
+    every stored row of the range in one unpaged body, so the call gets the list call's timeout.
+    Only network-layer failures (timeouts included) are translated into ApiUnreachableError.
+    """
+    params = {name: value for name, value in (("since", since), ("until", until)) if value is not None}
+    try:
+        return client.get(f"{base_url}/resting-hr", params=params or None, timeout=LIST_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
