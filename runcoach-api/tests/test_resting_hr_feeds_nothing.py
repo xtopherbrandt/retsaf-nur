@@ -1,4 +1,4 @@
-"""The stored daily resting heart rate is stored and shown only: no metric reads it (F036 AC10,
+"""The stored daily resting heart rate is stored and shown only: no metric reads it (F036 AC14,
 ruling R5; rule project-domain-and-spec-fidelity, the last guardrail).
 
 ``daily_resting_hr`` holds a figure the watch computed. It may be stored and served by its own
@@ -22,10 +22,22 @@ same body **bytes** (not parsed JSON: a reordered key or a changed float digit i
 race through ``PUT /goal``) and the compared reply is the 200 with its projection, which reads the
 load chart and the stored runs; the 404 would compare a constant.
 
+**Each stage's reads are tied to its rows.** A stage of the walk is taken by one helper
+(``_read_stage``) through one client: it asks ``GET /resting-hr`` how many rows the store serves
+(no ``since`` and no ``until``: every stored row in one reply, whatever the clock), reads the five
+routes, asks again, and fails when the two counts differ. ``Witness.served`` holds that count for
+every stage and the tests assert it: none on the empty store and before the posts, four after the
+fixtures, four and the hand-built days after those, and the same again after the third run. A read
+taken before its rows were stored, or rows stored in another store than the one read, therefore
+fails. ``GET /resting-hr`` is the table's own list route and one of the allowed units of half two;
+it is not one of the five compared reads.
+``test_a_row_stored_while_a_stage_is_read_fails_the_stage`` stores a row between the two asks and
+asserts the helper fails.
+
 So that "the same" cannot mean "both empty",
 ``test_the_store_was_not_empty_and_the_rows_were_written`` asserts that each first reply is a 200
-that differs from the same route's reply on an empty store under the same clock, that the table
-held no row before the posts and holds four after.
+that differs from the same route's reply on an empty store under the same clock, and that the store
+served no row before the posts and four after.
 
 The four fixtures' rows sit on days of their own, away from the stored runs, the capture, the
 night and the frozen clock, so a reader that joined the table by day would find no row to join.
@@ -58,26 +70,37 @@ statement at a time. Two rules mark a unit:
   not counted. **Docstrings are not counted**: the first statement of a module, a class or a
   function, when it is a string, is prose (``imports/job.py``'s module docstring and
   ``create_session``'s name the table and read nothing).
-- **the call rule**: a reference to the name ``persist_resting_hr`` or ``list_resting_hr``, as a
-  bare name, as an attribute (``db.list_resting_hr``), or in an import (``from ... import
-  list_resting_hr as other``, which would otherwise hide every later call). A ``def`` of that name
-  is not a reference: ``main.py``'s route is itself named ``list_resting_hr``.
+- **the call rule**: a reference to one of three names: the store functions
+  ``persist_resting_hr`` and ``list_resting_hr``, and ``_stored_resting_hr``, the store's private
+  read of one row, which ``persist_resting_hr`` calls (a caller of it reads the table with no
+  counted string of its own). A reference is a bare name, an attribute
+  (``db.list_resting_hr``), or an import (``from ... import list_resting_hr as other``, which
+  would otherwise hide every later call). A ``def`` of that name is not a reference: ``main.py``'s
+  route is itself named ``list_resting_hr``.
 
 ``ALLOWED`` is the literal list of units that may be marked, each with the rules that mark it
 today. A module unit is allowed one named assignment at a time, and only while its value is a
 literal (a string, or a tuple of strings): a literal reads nothing, so ``db.py``'s allowance covers
 its schema statement and the store functions' column tuple and nothing else at module level, and
-``main.py``'s covers the one assignment ``_NO_RESTING_HR_TABLE``. Any other marked unit fails
+``main.py``'s covers the one assignment ``_NO_RESTING_HR_TABLE``. An allowed name covers one
+statement, not every statement that binds it: when more than one top-level statement of a file
+binds a name (a plain, an annotated or an augmented assignment, the second one before or after
+the first), every marked assignment of a literal to that name is labelled
+``<name> (assigned again)``, a label ``ALLOWED`` does not hold, so the file fails with the name
+in the finding. Any other marked unit fails
 ``test_only_the_allowed_functions_name_the_table_or_call_its_functions``.
 
 The planted tests copy ``runcoach-api/src`` into ``tmp_path`` and edit the copy only
 (``_write_planted`` refuses a path under the real source). They plant a ``SELECT`` in
 ``db.read_session_load_rows`` (the function that reads the sessions for the load chart), one in
 ``metrics/session_load.py``'s ``compute_session_load``, a ``db.list_resting_hr`` call in
-``metrics/load_chart.py``'s ``build_chart``, module-level reads in ``metrics/hrv_trend.py``,
-``db.py`` and ``main.py``, a read naming one column only, an import under another name, and a
-function that builds the table name from two parts and calls ``list_resting_hr``. That last one is
-caught by the call rule: the string rule alone would miss it, since neither part holds the name.
+``metrics/load_chart.py``'s ``build_chart``, a ``db._stored_resting_hr`` call in
+``compute_session_load``, a new function in ``db.py`` that returns ``_stored_resting_hr``'s result
+with a caller of it in ``compute_session_load``, module-level reads in ``metrics/hrv_trend.py``,
+``db.py`` and ``main.py``, a second binding of each allowed module-level name, a read naming one
+column only, an import under another name, and a function that builds the table name from two
+parts and calls ``list_resting_hr``. That last one is caught by the call rule: the string rule
+alone would miss it, since neither part holds the name.
 
 **What the scan does not see.**
 
@@ -87,6 +110,16 @@ caught by the call rule: the string rule alone would miss it, since neither part
   which holds a counted name, sent without calling a store function (or a store function reached
   through ``getattr`` by a built name). The five-reads half is what catches that one, when the
   read changes a served body.
+- **One step out.** The scan names the unit that references a counted name, never that unit's
+  callers. A new function that returns ``_stored_resting_hr``'s result is named, because it
+  references the counted name; a metric that calls the new function is not, because it holds no
+  counted string and no counted name. The new function cannot be added without the scan failing
+  on it, and that is where such a read is caught
+  (``test_a_planted_wrapper_of_the_private_row_read_is_caught_and_its_caller_is_not``).
+- **A name bound again away from the top level.** The one-statement rule counts a file's
+  top-level assignments. A name bound again inside an ``if`` or a ``try``, or from inside a
+  function (``global``), is marked by the string rule when its value holds a counted name; with a
+  value built from parts it is the dynamic read above.
 
 **Guards on the scan itself.** ``test_every_source_file_was_scanned_function_by_function`` lists
 the files from its own directory walk and asks for a unit count above zero for every file that is
@@ -110,6 +143,7 @@ import os
 import re
 import shutil
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -181,6 +215,12 @@ GOAL_DISTANCE_M = 10000.0
 GOAL_DAYS_AHEAD = 60
 
 READS = ("/state", "/metrics/load", "/metrics/hrv", "/sessions", "/goal")
+#: The table's own list route. With no ``since`` and no ``until`` it serves every stored row in
+#: one reply, whatever the clock. It counts the rows a stage's reads were served beside; it is
+#: not one of the five compared reads.
+ROWS_ROUTE = "/resting-hr"
+#: A made-up day for the one hand-built row of the test of ``_read_stage`` itself.
+BUILT_ALONE_DAY = date(2041, 3, 5)
 
 
 class _Read:
@@ -197,25 +237,23 @@ class _Read:
 
 
 class Witness(NamedTuple):
-    """What the one walk through the scenario read: route -> reply at each stage, the row count
-    at each stage, and how many days the hand-built rows cover."""
+    """What the one walk through the scenario read: route -> reply at each stage, stage -> the
+    number of rows ``GET /resting-hr`` served around that stage's five reads, and how many days
+    the hand-built rows cover."""
 
     empty: dict[str, _Read]
     before: dict[str, _Read]
     after: dict[str, _Read]
     after_built: dict[str, _Read]
     after_third_run: dict[str, _Read]
-    rows_before: int
-    rows_after: int
-    rows_after_built: int
+    served: dict[str, int]
     built_days: int
 
     def show(self, *stages: str) -> None:
         for stage in stages:
             print(f"  {stage}: {getattr(self, stage)}")
-        print(f"  {TABLE} rows: {self.rows_before} before the posts,")
-        print(f"    {self.rows_after} after the four fixtures,")
-        print(f"    {self.rows_after_built} after the hand-built files for {self.built_days} days")
+        print(f"  {TABLE} rows served beside each stage's reads: {self.served}")
+        print(f"  the hand-built files cover {self.built_days} days")
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> None:
@@ -250,6 +288,28 @@ def _read_all(client: TestClient) -> dict[str, _Read]:
         reply = client.get(route)
         reads[route] = _Read(reply.status_code, reply.content)
     return reads
+
+
+def _served_rows(client: TestClient) -> int:
+    """How many rows ``GET /resting-hr`` serves: every stored row, since no bound is sent. A
+    failure names a status or a count, never a row."""
+    reply = client.get(ROWS_ROUTE)
+    assert reply.status_code == 200, f"GET {ROWS_ROUTE}: {reply.status_code}"
+    return len(reply.json()["rows"])
+
+
+def _read_stage(client: TestClient) -> tuple[dict[str, _Read], int]:
+    """One stage of the walk: the five reads, with the number of stored rows they were served
+    beside. The count is asked through the same client before the reads and again after them, so
+    the reads and the count come from one store at one point of the walk; a count that moved
+    between the two asks fails the stage."""
+    served = _served_rows(client)
+    reads = _read_all(client)
+    served_again = _served_rows(client)
+    assert served_again == served, (
+        f"GET {ROWS_ROUTE} served {served} rows before the five reads and {served_again} after"
+    )
+    return reads, served
 
 
 def _count(where: str = "1 = 1", *values: int | str) -> int:
@@ -325,22 +385,21 @@ def _walk_the_scenario(root: Path, monkeypatch: pytest.MonkeyPatch) -> Witness:
         local_day = start.astimezone(zone).date()
         days |= {local_day, local_day + timedelta(days=1)}
 
+    # Every stage is one ``_read_stage``: its five reads and the row count served beside them.
     _serve(monkeypatch, root / "empty")
     with TestClient(app) as client:
-        empty = _read_all(client)
+        empty, served_empty = _read_stage(client)
 
     _serve(monkeypatch, root / "data")
     with TestClient(app) as client:
         race = {"distance_m": GOAL_DISTANCE_M, "date": (today + timedelta(days=GOAL_DAYS_AHEAD)).isoformat()}
         goal = client.put("/goal", json={"race": race})
         assert goal.status_code == 200, f"PUT /goal: {goal.status_code}"
-        rows_before = _count()
-        before = _read_all(client)
+        before, served_before = _read_stage(client)
 
         for monitoring in MONITORING:
             _post_fixture(client, monitoring, 200)
-        rows_after = _count()
-        after = _read_all(client)
+        after, served_after = _read_stage(client)
 
         made_up = "watch_serial = ? OR garmin_day_bpm IN (?, ?) OR garmin_7day_avg_bpm IN (?, ?)"
         figures = (BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM)
@@ -349,7 +408,6 @@ def _walk_the_scenario(root: Path, monkeypatch: pytest.MonkeyPatch) -> Witness:
         )
         for day in sorted(days):
             _post(client, "a hand-built file", _built_day(day), 200)
-        rows_after_built = _count()
         # Counts only in a failure: the days are worked out from the fixtures' own starts.
         wanted = len(days)
         on_their_days = _count(
@@ -358,19 +416,23 @@ def _walk_the_scenario(root: Path, monkeypatch: pytest.MonkeyPatch) -> Witness:
             *sorted(day.isoformat() for day in days),
         )
         assert on_their_days == wanted, "a hand-built row is stored on another day than it was built for"
-        after_built = _read_all(client)
+        after_built, served_after_built = _read_stage(client)
 
         _post_fixture(client, THIRD_RUN, 201)
-        after_third_run = _read_all(client)
+        after_third_run, served_after_third_run = _read_stage(client)
     return Witness(
         empty=empty,
         before=before,
         after=after,
         after_built=after_built,
         after_third_run=after_third_run,
-        rows_before=rows_before,
-        rows_after=rows_after,
-        rows_after_built=rows_after_built,
+        served={
+            "empty": served_empty,
+            "before": served_before,
+            "after": served_after,
+            "after_built": served_after_built,
+            "after_third_run": served_after_third_run,
+        },
         built_days=len(days),
     )
 
@@ -389,7 +451,8 @@ def witness(tmp_path_factory: pytest.TempPathFactory) -> Witness:
 
 def test_the_five_reads_serve_the_same_body_before_and_after_the_rows(witness: Witness) -> None:
     witness.show("before", "after")
-    assert witness.rows_after > witness.rows_before, "the monitoring posts stored no row"
+    # The first reads were served beside no row and the second beside the four fixtures' rows.
+    assert (witness.served["before"], witness.served["after"]) == (0, ROWS_AFTER)
     assert differing_halves(witness.before, witness.after) == []
 
 
@@ -403,7 +466,8 @@ def test_the_store_was_not_empty_and_the_rows_were_written(witness: Witness) -> 
         == (witness.empty[route].status, witness.empty[route].body)
     ]
     assert same_as_empty == [], "these routes serve an empty store's reply before the posts"
-    assert (witness.rows_before, witness.rows_after) == (0, ROWS_AFTER)
+    served = witness.served
+    assert (served["empty"], served["before"], served["after"]) == (0, 0, ROWS_AFTER)
 
 
 def test_rows_on_the_days_of_the_stored_sessions_change_no_body_either(witness: Witness) -> None:
@@ -412,7 +476,8 @@ def test_rows_on_the_days_of_the_stored_sessions_change_no_body_either(witness: 
     join and the four fixtures alone would not show it. The hand-built rows are on those days."""
     witness.show("before", "after_built")
     assert witness.built_days >= 3, "fewer days than a run, a night and today"
-    assert witness.rows_after_built == ROWS_AFTER + witness.built_days
+    # These reads were served beside the fixtures' rows and one hand-built row a day.
+    assert witness.served["after_built"] == ROWS_AFTER + witness.built_days
     assert differing_halves(witness.before, witness.after_built) == []
 
 
@@ -424,6 +489,43 @@ def test_a_changed_body_with_the_same_status_is_reported(witness: Witness) -> No
     assert ("/sessions", "body") in differing
     assert ("/metrics/load", "body") in differing
     assert [half for _route, half in differing if half == "status"] == []
+    # A run stores no row: the bodies moved beside the same rows.
+    assert witness.served["after_third_run"] == witness.served["after_built"]
+
+
+class _StoresARowOnTheFirstRead:
+    """A stand-in for a client: every ``get`` goes to the client it wraps, and the first read of
+    one of the five routes posts one hand-built file first, so a row is stored between the two
+    row counts of a stage."""
+
+    def __init__(self, client: TestClient) -> None:
+        self.client = client
+        self.posted = 0
+
+    def get(self, route: str):
+        if route in READS and not self.posted:
+            _post(self.client, "a hand-built file", _built_day(BUILT_ALONE_DAY), 200)
+            self.posted += 1
+        return self.client.get(route)
+
+
+def test_a_row_stored_while_a_stage_is_read_fails_the_stage() -> None:
+    """``_read_stage`` asks for the served row count before the five reads and again after them.
+    On a store nothing writes to, the two agree and the stage is returned with its count. When a
+    row is stored between the two asks the stage fails, so no stage reports a row count that its
+    five reads were not all served beside. The store is the suite's own scratch store, and the row
+    is a hand-built one (a made-up watch, made-up figures, a made-up day)."""
+    with TestClient(app) as client:
+        reads, served = _read_stage(client)
+        assert (sorted(reads), served) == (sorted(READS), 0)
+
+        storing = _StoresARowOnTheFirstRead(client)
+        with pytest.raises(AssertionError, match="served 0 rows before the five reads and 1 after"):
+            _read_stage(storing)
+        assert storing.posted == 1
+
+        _reads, served = _read_stage(client)
+        assert served == 1
 
 
 # ---------------------------------------------------------------------------
@@ -432,8 +534,9 @@ def test_a_changed_body_with_the_same_status_is_reported(witness: Witness) -> No
 
 #: The names the string rule looks for, in lower case.
 TABLE_WORDS = ("daily_resting_hr", "garmin_day_bpm", "garmin_7day_avg_bpm")
-#: The store functions the call rule looks for.
-STORE_FUNCTIONS = ("persist_resting_hr", "list_resting_hr")
+#: The names the call rule looks for: the two store functions and the store's private read of
+#: one row, which ``persist_resting_hr`` calls.
+STORE_FUNCTIONS = ("persist_resting_hr", "list_resting_hr", "_stored_resting_hr")
 STRING, CALL = "string", "call"
 #: The unit name of a file's code outside any function.
 MODULE = "<module>"
@@ -448,12 +551,13 @@ HRV_TREND = "runcoach_api/metrics/hrv_trend.py"
 #: Every unit that may name the table or call the store, as (file, unit, statement) -> the rules
 #: that mark it today. ``statement`` is the assigned name for a module unit and empty for a
 #: function. Written from the feature's list of the table's writers and readers and checked
-#: against the tree by the scan; ``_RESTING_HR_COLUMNS`` is the store functions' own column tuple.
+#: against the tree by the scan; ``_RESTING_HR_COLUMNS`` is the store functions' own column tuple,
+#: and ``persist_resting_hr`` is the one caller of ``_stored_resting_hr``.
 ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (DB, MODULE, "_SCHEMA_DDL"): frozenset({STRING}),
     (DB, MODULE, "_RESTING_HR_COLUMNS"): frozenset({STRING}),
     (DB, "_stored_resting_hr", ""): frozenset({STRING}),
-    (DB, "persist_resting_hr", ""): frozenset({STRING}),
+    (DB, "persist_resting_hr", ""): frozenset({STRING, CALL}),
     (DB, "list_resting_hr", ""): frozenset({STRING}),
     (MAIN, MODULE, "_NO_RESTING_HR_TABLE"): frozenset({STRING}),
     (MAIN, "_create_resting_hr", ""): frozenset({CALL}),
@@ -525,9 +629,27 @@ def _statement_label(statement: ast.stmt) -> str:
     return f"<{type(statement).__name__}>"
 
 
+def _names_bound(statement: ast.stmt) -> set[str]:
+    """The names a top-level statement binds by assignment: every name among the targets of a
+    plain assignment (a chained or an unpacking one included), and the target of an annotated
+    assignment that has a value or of an augmented one. Any other statement binds none here."""
+    if isinstance(statement, ast.Assign):
+        targets = statement.targets
+    elif isinstance(statement, ast.AugAssign) or (
+        isinstance(statement, ast.AnnAssign) and statement.value is not None
+    ):
+        targets = [statement.target]
+    else:
+        return set()
+    names = (node for target in targets for node in ast.walk(target) if isinstance(node, ast.Name))
+    return {name.id for name in names if isinstance(name.ctx, ast.Store)}
+
+
 def _split(tree: ast.Module) -> tuple[list[tuple[str, ast.AST]], list[tuple[str, list[ast.AST]]]]:
     """A file's units: its outermost functions as (qualified name, node), and its module unit as
-    (statement label, the nodes of that top-level statement that sit outside any function)."""
+    (statement label, the nodes of that top-level statement that sit outside any function). When
+    more than one top-level statement binds a name, a statement labelled by that name alone is
+    labelled ``<name> (assigned again)`` instead: an allowed name covers one statement."""
     functions: list[tuple[str, ast.AST]] = []
     module: list[tuple[str, list[ast.AST]]] = []
 
@@ -543,13 +665,14 @@ def _split(tree: ast.Module) -> tuple[list[tuple[str, ast.AST]], list[tuple[str,
                 outside(child, inner, sink)
 
     module_docstring = _docstring_of(tree)
-    for statement in tree.body:
-        if statement is module_docstring:
-            continue
+    statements = [statement for statement in tree.body if statement is not module_docstring]
+    bound = Counter(name for statement in statements for name in _names_bound(statement))
+    for statement in statements:
         sink: list[ast.AST] = []
         outside(statement, "", sink)
         if sink:
-            module.append((_statement_label(statement), sink))
+            label = _statement_label(statement)
+            module.append((f"{label} (assigned again)" if bound[label] > 1 else label, sink))
     return functions, module
 
 
@@ -679,6 +802,17 @@ def _plant_at_module_level(copy: Path, file: str, code: str) -> None:
     _write_planted(path, path.read_text(encoding="utf-8").rstrip("\n") + "\n\n\n" + code + "\n")
 
 
+def _plant_before_assignment(copy: Path, file: str, name: str, code: str) -> None:
+    """Write ``code`` as a top-level statement of ``file`` in the copy, on the line before the
+    one statement that assigns ``name`` there."""
+    path = copy / file
+    text = path.read_text(encoding="utf-8")
+    [real] = [node for node in ast.parse(text).body if name in _names_bound(node)]
+    lines = text.split("\n")
+    lines.insert(real.lineno - 1, code)
+    _write_planted(path, "\n".join(lines))
+
+
 def _caught(copy: Path) -> list[tuple[str, str, str, str]]:
     _report, findings = scan(copy)
     caught = not_allowed(findings)
@@ -727,17 +861,18 @@ def test_a_planted_module_level_read_is_caught(copy: Path) -> None:
     assert _caught(copy) == [(HRV_TREND, MODULE, "_RESTING_ROWS (computed)", STRING)]
 
 
-#: Module-level code planted in a file that has an allowed module statement: (code, the label the
-#: finding carries). A new name is off the list; a read under an allowed name is not a literal; a
-#: bare statement and a class attribute have no allowed name at all.
+#: Module-level code planted at the end of a file that has an allowed module statement: (code,
+#: the labels the findings carry, in file order). A new name is off the list; a bare statement and
+#: a class attribute have no allowed name at all; a read under an allowed name is not a literal,
+#: and it binds that name a second time, so the file's real statement is a finding beside it.
 _MODULE_LEVEL_PLANTS = {
-    "a-new-name": (f'_RESTING_SQL = "SELECT day FROM {TABLE}"', "_RESTING_SQL"),
+    "a-new-name": (f'_RESTING_SQL = "SELECT day FROM {TABLE}"', ("_RESTING_SQL",)),
     "a-computed-value-under-the-allowed-name": (
         f'{{allowed}} = _connection().execute("SELECT day FROM {TABLE}").fetchall()',
-        "{allowed} (computed)",
+        ("{allowed} (assigned again)", "{allowed} (computed)"),
     ),
-    "a-bare-statement": (f'_connection().execute("SELECT day FROM {TABLE}")', "<Expr>"),
-    "a-class-attribute": (f'class _Resting:\n    rows = "SELECT day FROM {TABLE}"', "class _Resting"),
+    "a-bare-statement": (f'_connection().execute("SELECT day FROM {TABLE}")', ("<Expr>",)),
+    "a-class-attribute": (f'class _Resting:\n    rows = "SELECT day FROM {TABLE}"', ("class _Resting",)),
 }
 
 
@@ -745,17 +880,99 @@ _MODULE_LEVEL_PLANTS = {
 def test_a_module_level_read_planted_in_db_is_caught(copy: Path, plant: str) -> None:
     """``db.py``'s module allowance covers its schema statement (and the column tuple), not the
     module unit: any other module-level statement naming the table is caught."""
-    code, label = (part.replace("{allowed}", "_SCHEMA_DDL") for part in _MODULE_LEVEL_PLANTS[plant])
-    _plant_at_module_level(copy, DB, code)
-    assert _caught(copy) == [(DB, MODULE, label, STRING)]
+    code, labels = _MODULE_LEVEL_PLANTS[plant]
+    _plant_at_module_level(copy, DB, code.replace("{allowed}", "_SCHEMA_DDL"))
+    assert _caught(copy) == [
+        (DB, MODULE, label.replace("{allowed}", "_SCHEMA_DDL"), STRING) for label in labels
+    ]
 
 
 @pytest.mark.parametrize("plant", list(_MODULE_LEVEL_PLANTS), ids=list(_MODULE_LEVEL_PLANTS))
 def test_a_module_level_read_planted_in_main_is_caught(copy: Path, plant: str) -> None:
     """``main.py``'s module allowance covers the one assignment ``_NO_RESTING_HR_TABLE``."""
-    code, label = (part.replace("{allowed}", "_NO_RESTING_HR_TABLE") for part in _MODULE_LEVEL_PLANTS[plant])
-    _plant_at_module_level(copy, MAIN, code)
-    assert _caught(copy) == [(MAIN, MODULE, label, STRING)]
+    code, labels = _MODULE_LEVEL_PLANTS[plant]
+    _plant_at_module_level(copy, MAIN, code.replace("{allowed}", "_NO_RESTING_HR_TABLE"))
+    assert _caught(copy) == [
+        (MAIN, MODULE, label.replace("{allowed}", "_NO_RESTING_HR_TABLE"), STRING) for label in labels
+    ]
+
+
+#: A second top-level statement binding an allowed module-level name: (code, how many marked
+#: assignments of a literal the name then has in the file). A string and an annotated string are
+#: marked themselves, so the real statement and the second one are both findings; a name built
+#: from two parts and an augmented assignment hold no counted name, so the real statement alone
+#: is the finding, and it is what names the file.
+_SECOND_BINDINGS = {
+    "a-string": (f'{{name}} = "SELECT day FROM {TABLE}"', 2),
+    "an-annotated-string": (f'{{name}}: str = "SELECT day FROM {TABLE}"', 2),
+    "a-name-built-from-two-parts": ('{name} = "daily_" + "resting_hr"', 1),
+    "an-augmented-assignment": ("{name} += {name}", 1),
+}
+#: Every module-level name on the allowed list, with its file.
+_ALLOWED_MODULE_NAMES = [(file, name) for file, unit, name in ALLOWED if unit == MODULE]
+
+
+@pytest.mark.parametrize("where", ["after-the-real-statement", "before-the-real-statement"])
+@pytest.mark.parametrize("second", list(_SECOND_BINDINGS))
+@pytest.mark.parametrize(
+    ("file", "name"), _ALLOWED_MODULE_NAMES, ids=[name for _file, name in _ALLOWED_MODULE_NAMES]
+)
+def test_a_second_statement_binding_an_allowed_module_name_is_caught(
+    copy: Path, file: str, name: str, second: str, where: str
+) -> None:
+    """An allowed module-level name covers one statement. ``_NO_RESTING_HR_TABLE`` in ``main.py``
+    and ``_RESTING_HR_COLUMNS`` and ``_SCHEMA_DDL`` in ``db.py`` are each bound a second time, at
+    the end of the file and just before the real statement: every marked assignment of a literal
+    to the name is then a finding labelled ``<name> (assigned again)``, the real one included, so
+    a second string under an allowed name cannot pass as the first."""
+    code, marked = _SECOND_BINDINGS[second]
+    if where == "after-the-real-statement":
+        _plant_at_module_level(copy, file, code.replace("{name}", name))
+    else:
+        _plant_before_assignment(copy, file, name, code.replace("{name}", name))
+    assert _caught(copy) == [(file, MODULE, f"{name} (assigned again)", STRING)] * marked
+
+
+def test_the_allowed_module_names_are_the_three_the_tree_has() -> None:
+    """The names the test above walks are read from ``ALLOWED``; this is the list they must be."""
+    assert sorted(_ALLOWED_MODULE_NAMES) == [
+        (DB, "_RESTING_HR_COLUMNS"),
+        (DB, "_SCHEMA_DDL"),
+        (MAIN, "_NO_RESTING_HR_TABLE"),
+    ]
+
+
+def test_a_planted_call_to_the_private_row_read_is_caught(copy: Path) -> None:
+    """``db._stored_resting_hr`` is the store's own ``SELECT`` of one row. A metric that calls it
+    reads the table with no counted string and neither store function's name, so its name is one
+    of the three the call rule counts."""
+    _plant_in_function(
+        copy,
+        SESSION_LOAD,
+        "compute_session_load",
+        'resting = db._stored_resting_hr(inputs["conn"], inputs["day"], 0)',
+    )
+    assert _caught(copy) == [(SESSION_LOAD, "compute_session_load", "", CALL)]
+
+
+def test_a_planted_wrapper_of_the_private_row_read_is_caught_and_its_caller_is_not(copy: Path) -> None:
+    """A new function in ``db.py`` that holds no counted string and returns
+    ``_stored_resting_hr``'s result, and a metric that calls the new function. The scan names the
+    new function, because it references a counted name. It does not name the metric that calls
+    it: that caller holds no counted string and no counted name, and the scan does not follow a
+    call one step out. The read is caught where the new function is written."""
+    _plant_at_module_level(
+        copy,
+        DB,
+        "def _resting_on(conn, day, watch_serial):\n    return _stored_resting_hr(conn, day, watch_serial)",
+    )
+    _plant_in_function(
+        copy,
+        SESSION_LOAD,
+        "compute_session_load",
+        'resting = db._resting_on(inputs["conn"], inputs["day"], 0)',
+    )
+    assert _caught(copy) == [(DB, "_resting_on", "", CALL)]
 
 
 def test_the_table_name_built_from_parts_is_caught_by_the_function_call_rule(copy: Path) -> None:
