@@ -192,7 +192,6 @@ def test_a_day_zip_with_two_reading_files_and_a_run_syncs_against_the_app(
     assert "Not an activity: 0" in lines
     assert _runs(client) == ["running"]
     served = _served(client)
-    print(served)
     assert served == SERVED
 
 
