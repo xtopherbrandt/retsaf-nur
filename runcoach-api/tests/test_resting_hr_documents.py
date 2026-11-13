@@ -18,8 +18,9 @@ appended to a line so that no line of spec/02 moves.
 
 **Lines quoted from the code.** Where the CHANGELOG quotes a line the CLI prints from a literal
 (an option's help, an error message) the test also looks for that literal in the CLI's source, and
-the route's two parameter descriptions are read from ``contracts/openapi.yaml``. A reworded
-message therefore fails here until the CHANGELOG follows it.
+the route's two parameter descriptions are read from ``contracts/openapi.yaml``. The reason in the
+one API reply the section quotes is looked for in the API's source. A reworded message therefore
+fails here until the CHANGELOG follows it.
 
 **What the public documents must not carry.** The repository is public. The tests assert that the
 section, the migration part and the notes hold no heart-rate figure, no reading time, no long run
@@ -45,6 +46,7 @@ CHANGELOG = REPO / "CHANGELOG.md"
 SPEC02 = REPO / "specification" / "spec" / "02-canonical-data-schema-ingestion.md"
 CONTRACT = REPO / "contracts" / "openapi.yaml"
 CLI_COMMANDS = REPO / "runcoach-cli" / "src" / "runcoach_cli" / "commands"
+API_MAPPING = REPO / "runcoach-api" / "src" / "runcoach_api" / "ingestion" / "mapping.py"
 
 HEADING = "### Daily resting heart rate from the watch's all-day files"
 MIGRATION = "### Migration required"
@@ -57,6 +59,13 @@ CLOCK_LIMIT = (
     "so on a travel day the two calendars can differ by a day"
 )
 WATCH_LIMIT = "the level steps across a watch change, so compare within one watch"
+
+#: What a sync's ``Failed:`` line says of a file it will not go back for, as ``sync.py`` holds it.
+NOT_REVISITED = "later runs do not return for it: it would fail the same way again"
+#: The one line of ``runcoach ingest`` for an all-day file with a reading, as ``ingest.py`` holds it.
+INGEST_LINE = "Resting HR: {days} days (stored {stored}, updated {updated}, unchanged {unchanged})"
+#: The reason in the API's 400 for a file with no session, as the API's mapping holds it.
+NO_SESSION = "no session or sport message found -- cannot determine sport"
 
 #: The days of the athlete's export whose row stays not final, and the day the backfill settles.
 STAY_NOT_FINAL = {
@@ -317,6 +326,77 @@ def test_the_changelog_gives_the_backfill_commands_and_the_expected_counts() -> 
     assert "directly before `Non-activity files: N`" in lines
 
 
+def test_the_changelog_limits_the_import_report_line_to_a_garmin_export() -> None:
+    """The report line belongs to a Garmin export's report: a Strava import's report never prints
+    it, though the API serves the four zeros for every job. The CLI's source returns the Strava
+    report before it reads the resting heart rate counts."""
+    part = _part("`runcoach import` and `runcoach import-status`.")
+    assert (
+        "The report of a Garmin export's import prints the line whenever the API serves "
+        "`counts.resting_hr`, four zeros included"
+    ) in part
+    assert "The report of a Strava import never prints it" in part
+    assert "the API serves the four zeros for that job too" in part
+    assert "The line is printed whenever" not in part
+    report = _cli_source("imports.py").split("\ndef _report_lines(", 1)[1].split("\ndef ", 1)[0]
+    assert 0 < report.index("return _strava_lines(") < report.index("_resting_hr_lines(counts)")
+
+
+def test_the_changelog_says_where_a_sync_with_no_since_starts() -> None:
+    """The start of a sync with no ``--since``, each case of the rule: a completed sync on record,
+    no usable record of one, and a store with nothing to start from. The older CLI's
+    ``Starting at`` line is quoted with the condition it is printed under."""
+    part = _part("Settled and not final.")
+    assert "starts no later than the day before the last completed sync ended" in part
+    assert (
+        "When the sync state file is missing, cannot be read or holds no completed sync, the sync "
+        "starts no later than the day before the newest stored run, capture or night"
+    ) in part
+    assert "in a store that holds none of them, no later than 29 days before today" in part
+    source = _cli_source("sync.py")
+    assert "EMPTY_STORE_DAYS = 30\n" in source
+    assert "start = end - timedelta(days=EMPTY_STORE_DAYS - 1)" in source
+    migration = _migration()
+    assert (
+        'It prints "Starting at <day>: a failed item on that day" only when that day is earlier than '
+        "the start the store alone gives and the day before the last completed sync ended is not earlier still"
+    ) in migration
+    assert '("Starting at <day>: a failed item on that day")' not in migration
+    assert ': a failed item on that day"' in source
+
+
+def test_the_changelog_says_what_runcoach_ingest_prints_for_an_all_day_file() -> None:
+    """``runcoach ingest`` of one all-day file: the one line, as the CLI's source holds it, and
+    exit 0; the API's reply for a file with no usable reading, its reason as the API's source
+    holds it; ``--resting-capture`` refused; and the older CLI's traceback in the migration part.
+    The part writes no reading."""
+    part = _part("`runcoach ingest`.")
+    printed = INGEST_LINE.format(days="N", stored="S", updated="U", unchanged="C")
+    assert f'"{INGEST_LINE}"' in _cli_source("ingest.py")
+    assert re.search(rf"(?m)^    {re.escape(printed)}$", _section_text())
+    assert "Given one all-day file with a usable reading, the command prints one line and exits 0" in part
+    assert "The line prints no day and no figure" in part
+    assert "The same file given again reads every day unchanged" in part
+    # No usable reading: the reply of before this release, printed by the command's error line.
+    assert "An all-day file with no usable reading is answered as before this release" in part
+    refused = f'Error: API returned 400: {{"detail":"sport could not be determined: {NO_SESSION}"}}'
+    assert re.search(rf"(?m)^    {re.escape(refused)}$", _section_text())
+    assert f'"{NO_SESSION}"' in _read(API_MAPPING)
+    assert 'f"Error: API returned {resp.status_code}: ' in _cli_source("ingest.py")
+    assert "the command prints the reply and exits 1" in part
+    assert (
+        "`--resting-capture` given with an all-day file that holds a usable reading is refused with a 422 "
+        "and nothing is stored"
+    ) in part
+    assert "the reply is the same 400 as without the option" in part
+    _no_reading(part)
+    migration = _migration()
+    assert (
+        "Its `runcoach ingest` of an all-day file with a reading ends in a `KeyError: 'session_id'` traceback; "
+        "the API has stored the file's rows all the same"
+    ) in migration
+
+
 def test_the_changelog_names_the_eight_days_that_stay_not_final() -> None:
     """The eight days by date and no other, beside the export's last day, which the backfill sync
     settles."""
@@ -365,11 +445,25 @@ def test_the_changelog_says_a_damaged_monitoring_file_is_reported_failed() -> No
     assert "`runcoach import` lists it under `Failed: N`" in part
     assert "with the decoder's reason" in part
     assert "`counts.failed`" in part
+    assert "`runcoach sync` prints a `Failed:` line for it and exits 1" in part
+    # What the line says, as the CLI's source holds it, and how far that reaches: no run's start
+    # is moved back for the file, and a run whose range still covers its day meets it again.
+    assert f"The line says `{NOT_REVISITED}`" in part
+    assert f'"{NOT_REVISITED}"' in _cli_source("sync.py")
+    assert "no later sync moves its start back to reach the file" in part
     assert (
-        "`runcoach sync` prints a `Failed:` line for it, exits 1 and does not return for it at later runs"
+        "A later sync whose range still covers the file's day downloads it again and fails on it the same way"
         in part
     )
+    assert "does not return for it" not in part
     migration = _migration()
+    assert "a sync counts it failed and exits 1" in migration
+    assert "No later sync moves its start back to reach the file" in migration
+    assert (
+        "one whose range still covers the file's day downloads it again and fails on it the same way"
+        in migration
+    )
+    assert "does not return for it" not in migration
     assert "A damaged all-day file is now refused, not skipped" in migration
     assert (
         "It is now a 400 (or a 413 when it exceeds a decode ceiling) with the decoder's reason" in migration

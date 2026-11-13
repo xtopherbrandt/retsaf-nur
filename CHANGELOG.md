@@ -26,8 +26,10 @@ has read closes the day, and the figure may still change. A not-final row is rep
 closing reading arrives, in another file of the import or when a later sync downloads that day's
 zip again after the watch has uploaded its last file of the day. A sync with no `--since` starts
 no later than the day before the last completed sync ended, so it downloads that sync's last day
-again; when the sync state file is missing it starts the day before the newest stored run, capture
-or night. `runcoach sync --since <day>` reaches an earlier day.
+again. When the sync state file is missing, cannot be read or holds no completed sync, the sync
+starts no later than the day before the newest stored run, capture or night, or, in a store that
+holds none of them, no later than 29 days before today. `runcoach sync --since <day>` reaches an
+earlier day.
 
 **The watch's clock and travel days.** A row's `day` is the local day by the watch's own clock:
 each all-day file records how far the watch's clock stood from UTC, and a reading is dated by the
@@ -93,16 +95,35 @@ N is the files that held a usable reading. Each file's reading of a day is count
 when it stored a new row, under U when it replaced the stored row, under C when the stored row
 stood. A file can hold readings of two days, so S, U and C can add up to more than N. A file with a
 reading gets no row of its own in the report; a file with none stays counted under
-`Non-activity files:`. The line is printed whenever the report serves `counts.resting_hr`, four
-zeros included.
+`Non-activity files:`. The report of a Garmin export's import prints the line whenever the API
+serves `counts.resting_hr`, four zeros included. The report of a Strava import never prints it,
+though the API serves the four zeros for that job too.
 
 **`runcoach sync`.** An all-day file with a usable reading is a new outcome with a summary line of
 its own, after `No night: N` and printed on every run, 0 included:
 
     Resting HR: N files (days stored S, updated U, unchanged C)
 
-It is not a failure, is not retried and does not change the exit code. An all-day file with no
-usable reading stays on `Not an activity: N`.
+It is not a failure: it does not change the exit code, and its day is not remembered for a later
+run. An all-day file with no usable reading stays on `Not an activity: N`.
+
+**`runcoach ingest`.** Given one all-day file with a usable reading, the command prints one line
+and exits 0:
+
+    Resting HR: N days (stored S, updated U, unchanged C)
+
+N is the local days the file holds a reading of, and each is counted once: under S when it stored
+a new row, under U when it replaced the stored row, under C when the stored row stood. The line
+prints no day and no figure; `runcoach resting-hr` shows the rows. The same file given again reads
+every day unchanged. An all-day file with no usable reading is answered as before this release:
+the API refuses it with a 400, since it holds no session, and the command prints the reply and
+exits 1:
+
+    Error: API returned 400: {"detail":"sport could not be determined: no session or sport message found -- cannot determine sport"}
+
+`--resting-capture` given with an all-day file that holds a usable reading is refused with a 422
+and nothing is stored: the command prints the API's reply and exits 1. Given with an all-day file
+that holds no usable reading, the reply is the same 400 as without the option.
 
 **Loading the days already on disk.** With the updated API and CLI running, import the whole
 account export again, as Garmin delivered it (its runs, captures and nights read `Already
@@ -163,9 +184,11 @@ by itself is read as yours, and a reading in it is stored as your row with nothi
 **A damaged all-day file is reported failed.** An all-day file the decoder cannot read to its end
 is no longer passed over as a non-activity file: its day's reading may be lost, so it is shown.
 `runcoach import` lists it under `Failed: N`, as `<entry>  <status>  <detail>` with the decoder's
-reason, and its report counts it in `counts.failed`. `runcoach sync` prints a `Failed:` line for it,
-exits 1 and does not return for it at later runs, since it would fail the same way again. The
-statuses `POST /sessions` answers are under Migration required below. On this export no all-day
+reason, and its report counts it in `counts.failed`. `runcoach sync` prints a `Failed:` line for it
+and exits 1. The line says `later runs do not return for it: it would fail the same way again`: no
+later sync moves its start back to reach the file. A later sync whose range still covers the file's
+day downloads it again and fails on it the same way. The statuses `POST /sessions` answers are
+under Migration required below. On this export no all-day
 file is damaged: every one decodes to its end.
 
 ### Migration required
@@ -178,11 +201,14 @@ file is damaged: every one decodes to its end.
   at a 200. Its `runcoach sync` reports each all-day file with a reading as failed ("API returned
   200 with an unknown skip reason None"), goes on with the sync and exits 1; the API has stored the
   file's rows all the same. It counts the failure as temporary and remembers the oldest such day,
-  so a later sync without `--since` starts from that day or earlier ("Starting at <day>: a failed
-  item on that day") and fails on the same files again. A sync given a `--since` starts where it is
-  told: it does not offer the files of earlier days, and it fails the same way on each such file in
-  its own range. So each sync whose range holds an all-day file with a reading exits 1 until the CLI
-  is updated.
+  so a later sync without `--since` starts from that day or earlier and fails on the same files
+  again. It prints "Starting at <day>: a failed item on that day" only when that day is earlier
+  than the start the store alone gives and the day before the last completed sync ended is not
+  earlier still. A sync given a `--since` starts where it is told: it does not offer the files of
+  earlier days, and it fails the same way on each such file in its own range. So each sync whose
+  range holds an all-day file with a reading exits 1 until the CLI is updated. Its
+  `runcoach ingest` of an all-day file with a reading ends in a `KeyError: 'session_id'` traceback;
+  the API has stored the file's rows all the same.
 - **The updated CLI against an older API.** `runcoach sync` reads the served contract before its
   first upload and stops, with nothing uploaded:
 
@@ -197,8 +223,10 @@ file is damaged: every one decodes to its end.
 - **A damaged all-day file is now refused, not skipped.** With `runs_and_captures_only`, a
   `monitoring_b` file the decoder cannot read to its end used to be skipped as `non_activity`
   from its first bytes alone. It is now a 400 (or a 413 when it exceeds a decode ceiling) with the
-  decoder's reason, so a day whose reading may be lost is visible; a sync counts it failed, exits 1
-  and does not return for it. The exception is a file with extra bytes after its end (after its
+  decoder's reason, so a day whose reading may be lost is visible; a sync counts it failed and
+  exits 1. No later sync moves its start back to reach the file; one whose range still covers the
+  file's day downloads it again and fails on it the same way. The exception is a file with extra
+  bytes after its end (after its
   CRC): the API answers it with a 500, as it does for an activity with the same tail. A sync counts
   such a file failed, exits 1 and remembers its day, so a later sync without `--since` starts from
   that day or earlier and offers the file again. A `monitoring_b` file that decodes and holds no
