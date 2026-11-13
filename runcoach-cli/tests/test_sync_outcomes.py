@@ -155,6 +155,7 @@ def test_each_outcome_row_has_its_summary_line(env, fake_garmin, fake_api) -> No
         "Skipped yoga: 1 (activity 303 (Yoga?[2J))",
         "Not an activity: 2",
         "No night: 0",
+        "Resting HR: 0 files (days stored 0, updated 0, unchanged 0)",
         "No FIT file: 3 (activity 203 (Typed In), activity 204 (Gone), activity 205 (Empty))",
         # The race tags step sends the seven non-manual activities; none is a race.
         _tags_line(unchanged=7),
@@ -190,6 +191,7 @@ def test_an_empty_range_prints_zero_counts_and_exits_0(env, fake_garmin, fake_ap
         "Already stored: 0",
         "Not an activity: 0",
         "No night: 0",
+        "Resting HR: 0 files (days stored 0, updated 0, unchanged 0)",
         "No FIT file: 0",
         _tags_line(),
     ]
@@ -213,6 +215,7 @@ def test_the_summary_prints_a_no_night_line(env, fake_garmin, fake_api) -> None:
         "Already stored: 0",
         "Not an activity: 1",
         "No night: 2",
+        "Resting HR: 0 files (days stored 0, updated 0, unchanged 0)",
         "No FIT file: 0",
         _tags_line(unchanged=1),
     ]
@@ -386,6 +389,7 @@ def test_a_replaced_night_is_counted_as_replaced(env, fake_garmin, fake_api) -> 
         "Already stored: 0",
         "Not an activity: 0",
         "No night: 0",
+        "Resting HR: 0 files (days stored 0, updated 0, unchanged 0)",
         "No FIT file: 0",
         _tags_line(),
     ]

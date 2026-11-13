@@ -23,17 +23,23 @@ This module holds the ``sync`` sub-app and its ``tags``, ``login`` and ``logout`
   every entry of every zip is read in memory and uploaded with
   ``runs_and_captures_only`` set. A manual activity is never downloaded (``no_fit_original``).
   Before the first upload, ``GET /openapi.json`` must list the switch on ``POST /sessions`` and
-  ``no_night`` among ``IngestSkipped``'s reasons. The range walk sends ``include_nights=true``, so
+  ``no_night`` among ``IngestSkipped``'s reasons, and define ``IngestRestingHr``. The range walk
+  sends ``include_nights=true``, so
   a stored overnight HRV night counts for the range as a capture does.
   Each item is recorded in an ``ItemResult`` with its outcome (reference section 5): ``stored``,
   ``already_stored``, ``skipped_sport``, ``non_activity``, ``no_night`` (an HRV_STATUS file with no
-  night: counted, never retried, not a failure), ``no_fit_original`` or ``failed``. The
+  night: counted, never retried, not a failure), ``resting_hr`` (a watch's all-day file whose
+  daily resting heart rate the API read, the F036 reference's section 6: counted with what the
+  store did for each of its days, never retried, not a failure), ``no_fit_original`` or
+  ``failed``. A resting-HR reply whose ``days`` cannot be read is ``failed``, naming what was
+  wrong. The
   summary follows the ``From`` line; the exit code is 1 when any item failed. A 201 without
   ``filter_applied`` stops the sync naming the item and the session it was stored as. A download that
   Garmin answers with an HTTP error status other than 401, 403, 404 and 429 is ``failed`` and the
   sync goes on. A stop (reference section 6: a login needed, a web page for a download, a rate
   limit, Garmin unreachable (no HTTP reply at all) or the API unreachable, any error on the
-  activity list, an API without the switch or without ``no_night`` among the skip reasons, a
+  activity list, an API without the switch, without ``no_night`` among the skip reasons or
+  without ``IngestRestingHr``, a
   ``/openapi.json`` answering other than 200, which
   names the status rather than calling the API old) prints the summary so far and its message, uploads
   nothing more and exits 1. Downloads are read in memory only, each entry capped at
@@ -115,6 +121,12 @@ HELP = (
     "This uses the unofficial garminconnect library, not an API Garmin offers: it may break when "
     "Garmin changes its login, and its use is at the account holder's own risk under Garmin's "
     "terms.\n\n"
+    "A watch's all-day file that holds a daily resting heart rate is the outcome resting_hr: it is "
+    "not a failure, is never retried and does not change the exit code. The summary counts such "
+    "files and what the store did for each of their days on the line "
+    "`Resting HR: N files (days stored S, updated U, unchanged C)`. Against an API that does not "
+    "store it the sync stops before it uploads anything, with the message "
+    "`the API does not store daily resting HR: update it and restart the API`.\n\n"
     "`runcoach sync login` keeps a token on disk under the runcoach config folder (garmin/). On "
     "Windows that file is not protected by file permissions, only by your user profile; anyone who "
     "can read it can use the Garmin account until the token expires. `runcoach sync logout` "
@@ -190,6 +202,10 @@ SWITCH_FIELD = "runs_and_captures_only"
 # be answered as something else.
 INGEST_SKIPPED_SCHEMA = "IngestSkipped"
 OLD_API_NIGHTS = "the API does not store overnight HRV (no_night): update it and restart the API"
+# The served contract must define the reply for an all-day file with a daily resting heart rate,
+# or the API does not store the reading.
+INGEST_RESTING_HR_SCHEMA = "IngestRestingHr"
+OLD_API_RESTING_HR = "the API does not store daily resting HR: update it and restart the API"
 
 # The most one zip entry may hold to be uploaded: ``POST /sessions``'s own cap; tests lower it.
 FIT_ENTRY_CAP = 50 * 1024 * 1024
@@ -234,8 +250,17 @@ SKIPPED_SPORT = "skipped_sport"
 NON_ACTIVITY = "non_activity"
 # An HRV_STATUS file that holds no night: counted, never retried, not a failure.
 NO_NIGHT = "no_night"
+# A watch's all-day file whose daily resting heart rate the API read: counted with what the store
+# did for each of its days, never retried, not a failure.
+RESTING_HR = "resting_hr"
 NO_FIT_ORIGINAL = "no_fit_original"
 FAILED = "failed"
+
+# What the store did with one day of a resting-HR reply (its ``change``), in the summary's order.
+DAY_STORED = "stored"
+DAY_UPDATED = "updated"
+DAY_UNCHANGED = "unchanged"
+DAY_CHANGES = (DAY_STORED, DAY_UPDATED, DAY_UNCHANGED)
 
 # What a permanent failure's Failed line says before its recover command (reference section 5).
 # A later run whose range still covers the day fetches it again; no run goes back for it.
@@ -286,7 +311,9 @@ class ItemResult:
     the summary calls the item (the activity, for an entry of an activity's download); ``day`` is
     ``None`` only for an activity summary too broken to place. ``retry`` is False for a permanent
     failure (reference section 2: one that fails the same way on every try), which the sync state
-    does not remember and whose Failed line says later runs do not return for it.
+    does not remember and whose Failed line says later runs do not return for it. ``day_changes``
+    holds, for a ``resting_hr`` item, the ``change`` of each day of the reply, in the reply's order
+    (each one of ``DAY_CHANGES``); it is empty for every other outcome.
     """
 
     day: date | None
@@ -297,6 +324,7 @@ class ItemResult:
     detail: str = ""
     name: str = ""
     retry: bool = True
+    day_changes: tuple[str, ...] = ()
 
     @property
     def summary_name(self) -> str:
@@ -669,12 +697,36 @@ def _reply_detail(resp: httpx.Response) -> str:
     return f"API returned {resp.status_code}: {text[:_DETAIL_CHARS]}"
 
 
+def _day_changes(body: Any) -> tuple[tuple[str, ...], str]:
+    """``(changes, problem)`` of a resting-HR reply's ``days``: each entry's ``change`` in the
+    reply's order with ``problem`` empty, or no changes and what was wrong.
+
+    ``days`` must be a list of objects, each with a ``change`` that is one of ``DAY_CHANGES``. One
+    entry that is not makes the whole reply unreadable, so no day of it is counted: a reply from an
+    API newer than this CLI is reported, not counted as something it may not mean.
+    """
+    days = body.get("days") if isinstance(body, dict) else None
+    if not isinstance(days, list):
+        return (), "without a list of days"
+    changes: list[str] = []
+    for entry in days:
+        if not isinstance(entry, dict):
+            return (), "with a day that is not an object"
+        change = entry.get("change")
+        if change not in DAY_CHANGES:
+            return (), f"with an unknown change {repr(change)[:_DETAIL_CHARS]}"
+        changes.append(change)
+    return tuple(changes), ""
+
+
 def _classify(resp: httpx.Response) -> tuple[str, str, bool]:
     """``(outcome, detail, switch_applied)`` of an upload reply (reference section 5).
 
     ``switch_applied`` is False for a 201 or 200 whose body lacks ``filter_applied: true``: an API
     that ignored ``runs_and_captures_only``, which stops the sync. A 201 whose
     ``replaced_session_id`` is a non-empty string is ``replaced``; any other 201 is ``stored``.
+    A 200 whose ``resting_hr`` is true (after the switch check) is ``resting_hr`` when its ``days``
+    can be read (``_day_changes``), else ``failed`` naming what was wrong with them.
     """
     status = resp.status_code
     if status == 409:
@@ -688,6 +740,11 @@ def _classify(resp: httpx.Response) -> tuple[str, str, bool]:
         return (REPLACED if isinstance(replaced, str) and replaced else STORED), "", applied
     if not applied:
         return FAILED, f"API returned 200 without filter_applied: {resp.text[:_DETAIL_CHARS]}", False
+    if body.get("resting_hr") is True:
+        _, problem = _day_changes(body)
+        if problem:
+            return FAILED, f"API returned 200 for daily resting HR {problem}", True
+        return RESTING_HR, str(body.get("file_type")), True
     reason = body.get("reason") if body.get("skipped") is True else None
     if reason == SKIPPED_SPORT:
         return SKIPPED_SPORT, str(body.get("sport")), True
@@ -766,6 +823,17 @@ def _lists_no_night(doc: Any) -> bool:
     return False
 
 
+def _defines_resting_hr(doc: Any) -> bool:
+    """True when the served ``components.schemas`` defines ``IngestRestingHr`` as a schema object
+    (a ``$ref`` followed): the reply ``POST /sessions`` gives an all-day file with a daily resting
+    heart rate."""
+    schemas = doc.get("components") if isinstance(doc, dict) else None
+    schemas = schemas.get("schemas") if isinstance(schemas, dict) else None
+    if not isinstance(schemas, dict):
+        return False
+    return isinstance(_resolve(doc, schemas.get(INGEST_RESTING_HR_SCHEMA)), dict)
+
+
 @dataclass(frozen=True)
 class OpenApiUnread:
     """``GET /openapi.json`` answered ``status``, not 200: the document was not read, so it says
@@ -809,8 +877,8 @@ def _old_api_stop(resp: httpx.Response, item: str) -> str:
 
 
 class _Uploader:
-    """Uploads entries for one sync, checking the API's switch and ``no_night`` once, before the
-    first upload."""
+    """Uploads entries for one sync, checking the API's switch, ``no_night`` and
+    ``IngestRestingHr`` once, before the first upload."""
 
     def __init__(self, api_url: str, results: list[ItemResult], served: ServedDoc | None = None) -> None:
         self.api_url = api_url
@@ -829,6 +897,8 @@ class _Uploader:
             raise SyncStop(f"{OLD_API} and restart the API")
         if not _lists_no_night(doc):
             raise SyncStop(OLD_API_NIGHTS)
+        if not _defines_resting_hr(doc):
+            raise SyncStop(OLD_API_RESTING_HR)
         self.served.doc, self.served.read = doc, True
         self.checked = True
 
@@ -853,6 +923,7 @@ class _Uploader:
                 name=name,
                 # A 400 or 413 rejects the file itself; any other failed reply may pass later.
                 retry=resp.status_code not in _API_PERMANENT_STATUSES,
+                day_changes=_day_changes(_body(resp))[0] if outcome == RESTING_HR else (),
             )
         )
         if not applied:
@@ -1074,7 +1145,10 @@ def summary_lines(results: list[ItemResult], start: date) -> list[str]:
     A failed item with no day (an unreadable activity summary) reads ``day unknown`` and is
     recovered from ``start``, the first day the activity list covered. A permanent failure's line
     says ``NOT_REVISITED`` before its recover command. A ``Replaced`` line follows ``Stored`` only
-    when a night replaced an earlier summary of itself, worded as the import report words it.
+    when a night replaced an earlier summary of itself, worded as the import report words it. The
+    ``Resting HR`` line follows ``No night`` and is always printed: the ``resting_hr`` files, and
+    their days by what the store did (how updated and unchanged divide depends on upload order;
+    their sum does not).
     """
     printable = sessions._printable
 
@@ -1097,6 +1171,12 @@ def summary_lines(results: list[ItemResult], start: date) -> list[str]:
         lines.append(f"Skipped {printable(sport)}: {len(names)} ({', '.join(names)})")
     lines.append(f"Not an activity: {len(count(NON_ACTIVITY))}")
     lines.append(f"No night: {len(count(NO_NIGHT))}")
+    resting = count(RESTING_HR)
+    days = [change for r in resting for change in r.day_changes]
+    stored, updated, unchanged = (days.count(change) for change in DAY_CHANGES)
+    lines.append(
+        f"Resting HR: {len(resting)} files (days stored {stored}, updated {updated}, unchanged {unchanged})"
+    )
     no_fit = [printable(r.summary_name) for r in count(NO_FIT_ORIGINAL)]
     lines.append(f"No FIT file: {len(no_fit)}" + (f" ({', '.join(no_fit)})" if no_fit else ""))
     for r in count(FAILED):

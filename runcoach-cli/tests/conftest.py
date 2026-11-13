@@ -399,8 +399,22 @@ def _ingest_skipped(no_night: bool) -> dict[str, Any]:
     }
 
 
+# ``IngestRestingHr`` as FastAPI serves it since F036: the 200 for an all-day file with a daily
+# resting heart rate (an older API does not define the component).
+_INGEST_RESTING_HR: dict[str, Any] = {
+    "properties": {
+        "resting_hr": {"type": "boolean", "const": True},
+        "file_type": {"type": "string", "const": "monitoring_b"},
+        "filter_applied": {"type": "boolean"},
+        "days": {"type": "array", "items": {"$ref": "#/components/schemas/RestingHrDay"}},
+    },
+    "type": "object",
+}
+
+
 # ``/openapi.json`` as FastAPI serves it, with only ``POST /sessions`` listing the switch in its form
-# body and ``IngestSkipped`` listing ``no_night``; ``openapi_doc`` adds the operations a test names.
+# body, ``IngestSkipped`` listing ``no_night`` and ``IngestRestingHr`` defined; ``openapi_doc`` adds
+# the operations a test names.
 _SWITCH_ONLY: dict[str, Any] = {
     "paths": {
         "/sessions": {
@@ -415,6 +429,7 @@ _SWITCH_ONLY: dict[str, Any] = {
         "schemas": {
             "Body": {"properties": {"file": {}, "runs_and_captures_only": {}}},
             "IngestSkipped": _ingest_skipped(no_night=True),
+            "IngestRestingHr": _INGEST_RESTING_HR,
         }
     },
 }
@@ -455,7 +470,11 @@ def _set_race_tags(doc: dict[str, Any], workout_tags: bool) -> dict[str, Any]:
 
 
 def openapi_doc(
-    *operation_ids: str, base: dict[str, Any] | None = None, workout_tags: bool = True, no_night: bool = True
+    *operation_ids: str,
+    base: dict[str, Any] | None = None,
+    workout_tags: bool = True,
+    no_night: bool = True,
+    resting_hr: bool = True,
 ) -> dict[str, Any]:
     """``/openapi.json`` as FastAPI serves it, listing ``POST /sessions`` with the switch and each of
     ``operation_ids`` at its path (``_OPERATION_PATHS``; an id not listed there is served as
@@ -463,11 +482,16 @@ def openapi_doc(
     starting document instead of the switch's. ``setRaceTags`` carries its request body, whose
     item schema lists ``tag`` unless ``workout_tags`` is false (an API from before F026). The
     ``IngestSkipped`` component is set on every document, its ``reason`` listing ``no_night``
-    unless ``no_night`` is false (an API from before F028)."""
+    unless ``no_night`` is false (an API from before F028). The ``IngestRestingHr`` component is set
+    on every document too, and left out when ``resting_hr`` is false (an API from before F036)."""
     doc = json.loads(json.dumps(_SWITCH_ONLY if base is None else base))
     doc.setdefault("paths", {})
     schemas = doc.setdefault("components", {}).setdefault("schemas", {})
     schemas["IngestSkipped"] = _ingest_skipped(no_night)
+    if resting_hr:
+        schemas["IngestRestingHr"] = json.loads(json.dumps(_INGEST_RESTING_HR))
+    else:
+        schemas.pop("IngestRestingHr", None)
     for op_id in operation_ids:
         path, method = _OPERATION_PATHS.get(op_id, (f"/{op_id}", "post"))
         operation = _set_race_tags(doc, workout_tags) if op_id == "setRaceTags" else {"operationId": op_id}

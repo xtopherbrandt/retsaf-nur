@@ -9,7 +9,9 @@ pytest finds the fixture; it needs the autouse ``isolated_data_dir`` from ``conf
   ``cli.toml`` under the test's tmp dir naming it (so ``garmin.token_dir()`` never resolves to the
   athlete's home), the Garmin library reported present and the CLI's today fixed at ``TODAY``.
 - ``FakeGarmin``: serves listed activities, their ORIGINAL zips and each day's snapshot zip; 404
-  otherwise. Nothing reaches the network and no token is read. ``_serve`` installs one.
+  otherwise. A day's zip can carry named extra entries (``extras``: a watch's all-day files, say),
+  after the entries the day's snapshot zip holds. Nothing reaches the network and no token is
+  read. ``_serve`` installs one.
 - ``_activity``, ``_zip``, ``_run`` and ``_counts`` build a listed summary, a zip, run one CLI
   command and spell the race tags counts line.
 - ``_stored_laps`` reads one store's ``laps`` and ``workout_steps`` rows for comparison.
@@ -49,6 +51,12 @@ def _zip(entries: list[tuple[str, bytes]]) -> bytes:
     return buffer.getvalue()
 
 
+def _entries(data: bytes) -> list[tuple[str, bytes]]:
+    """The ``(name, bytes)`` entries of a zip ``_zip`` made, in archive order."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return [(info.filename, archive.read(info)) for info in archive.infolist()]
+
+
 def _activity(
     activity_id: int,
     local: str,
@@ -73,14 +81,26 @@ def _activity(
 
 
 class FakeGarmin:
-    """Serves listed activities, their ORIGINAL zips and each day's snapshot zip; 404 otherwise."""
+    """Serves listed activities, their ORIGINAL zips and each day's snapshot zip; 404 otherwise.
+
+    ``extras`` names more entries for a day's zip, as ``(name, bytes)`` pairs: they follow the
+    entries of that day's snapshot zip in the order given, and make a zip of their own on a day
+    with no snapshot zip. A day without extras is served as before.
+    """
 
     def __init__(
-        self, activities: list[dict[str, Any]], originals: dict[int, bytes], snapshots: dict[date, bytes]
+        self,
+        activities: list[dict[str, Any]],
+        originals: dict[int, bytes],
+        snapshots: dict[date, bytes],
+        extras: dict[date, list[tuple[str, bytes]]] | None = None,
     ) -> None:
         self.activities = activities
         self.originals = originals
-        self.snapshots = snapshots
+        self.snapshots = dict(snapshots)
+        for day, entries in (extras or {}).items():
+            held = _entries(snapshots[day]) if day in snapshots else []
+            self.snapshots[day] = _zip(held + list(entries))
         self.downloads: list[tuple[str, Any]] = []
 
     def list_activities(self, start: date, end: date) -> list[dict[str, Any]]:
