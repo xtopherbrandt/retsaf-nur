@@ -862,6 +862,37 @@ def test_a_refused_file_does_not_call_the_hook(conn, column):
     assert db.list_resting_hr(conn) == [as_row(stood)]
 
 
+def test_a_call_inside_an_open_transaction_is_refused_and_leaves_it_intact(conn, isolated_data_dir):
+    """The caller holds no open transaction. A call made while the connection holds one raises
+    at the ``BEGIN IMMEDIATE``: no reading is written, the hook is not called, and the caller's
+    transaction stays open with its pending write, which the caller can still commit."""
+    _make_notes(conn)
+    stood = on(DAY_3)
+    db.persist_resting_hr(conn, [stood])
+    calls: list[tuple] = []
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute(HOOK_WRITE)
+
+    with pytest.raises(sqlite3.OperationalError, match="within a transaction"):
+        db.persist_resting_hr(
+            conn, [on(DAY_3, state=SETTLED), on(DAY_6)], after_write=lambda *given: calls.append(given)
+        )
+
+    assert calls == []
+    assert conn.in_transaction is True
+    assert _notes(conn) == ["from the hook"]
+    assert db.list_resting_hr(conn) == [as_row(stood)]
+    other = _open(isolated_data_dir)
+    try:
+        # Pending, not committed: another connection does not see the caller's write yet.
+        assert _notes(other) == []
+        conn.commit()
+        assert _notes(other) == ["from the hook"]
+        assert db.list_resting_hr(other) == [as_row(stood)]
+    finally:
+        other.close()
+
+
 # --- two watches ----------------------------------------------------------------------------
 
 

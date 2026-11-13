@@ -46,6 +46,7 @@ COMPONENTS = {
     "ImportProgress",
     "ImportUnreadableArchive",
     "ImportStravaCounts",
+    "ImportRestingHrCounts",
     "ImportLoadChange",
 }
 

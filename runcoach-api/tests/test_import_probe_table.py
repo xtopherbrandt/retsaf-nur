@@ -206,7 +206,13 @@ def row_empty_zip(client, data_dir, tmp_path, monkeypatch) -> None:
         and done["counts"]["not_fit"] == {}
         and done["counts"]["unreadable_archives"] == []
     )
-    assert done["progress"] == {"fit_files_scanned": 0, "activities_total": 0, "activities_processed": 0}
+    assert done["progress"] == {
+        "fit_files_scanned": 0,
+        "activities_total": 0,
+        "activities_processed": 0,
+        "monitoring_files_total": 0,
+        "monitoring_files_processed": 0,
+    }
 
 
 def row_non_fit_only(client, data_dir, tmp_path, monkeypatch) -> None:

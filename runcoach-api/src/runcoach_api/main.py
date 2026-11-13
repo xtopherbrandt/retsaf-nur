@@ -1554,6 +1554,20 @@ def start_import(file: UploadFile = File(...)) -> Import:  # noqa: B008 -- FastA
     ``queued``, with ``files`` empty. A worker that cannot start is a 500
     naming the cause, and the row and the temp dir are removed, so the next
     import is not refused as active.
+
+    A Garmin archive's all-day (monitoring) files are held by the scan and
+    read after the last activity, each for the day's resting heart rate as the
+    watch wrote it: ``progress.monitoring_files_total`` is the number held,
+    known when the scan ends, and ``progress.monitoring_files_processed`` the
+    number read so far. ``counts.resting_hr`` counts the files that gave a
+    reading and what became of each day's reading (stored, updated or
+    unchanged). A monitoring file with no usable reading is counted under
+    ``counts.non_activity``; one that cannot be read or stored is one
+    ``failed`` row after the activities' rows. Monitoring files in or below a
+    folder of another profile are counted under ``counts.non_activity`` and
+    are not read for a reading. Another profile's monitoring files are told
+    apart only by their folder in the export, so the whole export is imported,
+    not an archive taken out of it. A Strava archive reads no monitoring file.
     """
     config = db._load_config_cached()
     data_dir = config.data_dir
@@ -1610,7 +1624,17 @@ def start_import(file: UploadFile = File(...)) -> Import:  # noqa: B008 -- FastA
     response_model_exclude={"items": {"__all__": {"files"}}},
 )
 def list_imports() -> ImportPage:
-    """Every import job, newest first, without ``files``. Nothing is written."""
+    """Every import job, newest first, without ``files``. Nothing is written.
+
+    Each item's ``progress`` carries the monitoring files the job held and has
+    read (``monitoring_files_total``, ``monitoring_files_processed``) and its
+    ``counts.resting_hr`` what they did to the daily resting heart rate rows;
+    a job stored before these existed serves 0 for each. Monitoring files in
+    or below a folder of another profile are counted under
+    ``counts.non_activity`` and are not read for a reading. Another profile's
+    monitoring files are told apart only by their folder in the export, so
+    the whole export is imported, not an archive taken out of it.
+    """
     conn = db.get_connection()
     try:
         rows = import_job.list_imports(conn)
@@ -1627,7 +1651,20 @@ def list_imports() -> ImportPage:
     responses={404: {"description": "No import has that import_id"}},
 )
 def get_import(import_id: str) -> Import:
-    """One import job with its ``files`` rows in processing order; 404 for an unknown id."""
+    """One import job with its ``files`` rows in processing order; 404 for an unknown id.
+
+    While the job runs, ``progress.activities_processed`` rises to
+    ``activities_total`` first; then ``progress.monitoring_files_processed``
+    rises to ``monitoring_files_total`` as the held monitoring files are read
+    for the day's resting heart rate. ``counts.resting_hr`` counts the files
+    that gave a reading and the days stored, updated and unchanged. A
+    monitoring file that cannot be read or stored is one ``failed`` row after
+    the activities' rows; one with no usable reading has no row. Monitoring
+    files in or below a folder of another profile are counted under
+    ``counts.non_activity`` and are not read for a reading. Another profile's
+    monitoring files are told apart only by their folder in the export, so
+    the whole export is imported, not an archive taken out of it.
+    """
     conn = db.get_connection()
     try:
         body = import_job.read_import(conn, import_id)

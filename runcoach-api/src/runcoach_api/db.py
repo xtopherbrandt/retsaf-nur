@@ -248,7 +248,11 @@ _SCHEMA_DDL = """
       -- F030: garmin or strava; NULL on a job stored before the column,
       -- served garmin. load_changes is JSON text, the per-session load
       -- changes a Strava import made. _reconcile_columns lands both.
-      source TEXT, load_changes TEXT
+      source TEXT, load_changes TEXT,
+      -- F036: the monitoring files the scan held for a daily resting heart
+      -- rate reading, and how many of them the job has read. NULL on a job
+      -- stored before the columns, served 0. _reconcile_columns lands both.
+      monitoring_files_total INTEGER, monitoring_files_processed INTEGER
     );
     CREATE TABLE IF NOT EXISTS import_files (
       -- F020: one report row per activity file of an import; quality_flags
@@ -3579,7 +3583,11 @@ def persist_resting_hr(
 
     An empty ``readings`` returns ``[]``, runs no statement and does not call the hook. A reading
     whose date-time names no UTC offset raises ``ValueError`` before the transaction opens, so
-    nothing of its file is written and the hook is not called."""
+    nothing of its file is written and the hook is not called.
+
+    The caller has run ``init_schema`` and holds no open transaction. A call made while ``conn``
+    holds one raises ``sqlite3.OperationalError`` at the ``BEGIN IMMEDIATE`` and leaves that
+    transaction, and what it has written and not yet committed, as it was."""
     ordered = sorted(readings, key=lambda reading: reading.day)
     if not ordered:
         return []

@@ -308,6 +308,8 @@ def test_the_import_tables_have_the_reference_columns() -> None:
         "counts",
         "source",
         "load_changes",
+        "monitoring_files_total",
+        "monitoring_files_processed",
     }
     assert set(schema["import_files"]) == {
         "import_id",

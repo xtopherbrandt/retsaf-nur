@@ -16,8 +16,8 @@ statement that reads or writes them lives here.
   resting-HRV profile names and the athlete's zone are captured once by the
   caller and handed to every per-file call with the module's
   ``STORE_TIMEOUT_S``; the job never re-reads the config, so a worker cannot
-  write to a store other than the one it started with. Each file opens its own
-  connection.
+  write to a store other than the one it started with. Each activity file
+  opens its own connection.
 - **Keep or skip (reference section 3).** ``keep_session``: canonical sport
   ``running``, or a recognised resting capture (``activity_tag``
   ``resting_hrv_check`` or ``health_snapshot``). A skipped file writes nothing
@@ -43,6 +43,27 @@ statement that reads or writes them lives here.
   file), and the night's load is dated in the zone the job captured. A
   night's row names ``sport`` ``other`` and ``activity_tag``
   ``overnight_hrv``, as a ``no_night`` row does.
+- **Monitoring files (F036 reference section 6).** The scan is asked to hold
+  the watch's all-day (``monitoring_b``) files; it holds none that sits in or
+  below a folder of another profile, which it counts under ``non_activity``
+  and whose bytes this job never decodes. The number held is written as
+  ``monitoring_files_total`` with the ``running`` status, before any activity
+  is processed. After the last activity, ``read_monitoring`` reads the held
+  files in archive order on one connection: ``fit_parser.decode``, then
+  ``daily_resting_hr.day_readings``, then ``db.persist_resting_hr``, the call
+  the one-file upload makes. A file with a reading adds 1 to
+  ``counts.resting_hr.files`` and each of its days to ``days_stored``,
+  ``days_updated`` or ``days_unchanged``; those counts and
+  ``monitoring_files_processed`` are written by the store call's
+  ``after_write``, inside the transaction of the file's rows. A file with no
+  usable reading is counted under ``non_activity`` and has no report row; its
+  progress is written at least every ``MONITORING_PROGRESS_EVERY`` files and
+  after the last. Any exception fails that file only: one ``failed`` row with
+  no ``time_created``, numbered after the activities' rows, written with its
+  progress in one short transaction. None of this moves
+  ``activities_total`` or ``activities_processed``. A held file is removed
+  from the temp dir once its bytes are read; a job stopped part way keeps the
+  rows it committed, and its remaining held files go with the temp dir.
 - **A Strava archive (F030).** ``run`` first asks ``strava_prefix`` (entry
   names only) whether ``activities.csv`` sits at the archive's root or in its
   one folder; if so the job is ``imports.strava.run_strava``'s, before the
@@ -55,7 +76,10 @@ statement that reads or writes them lives here.
   come from it; ``files[]`` is unchanged.
 - **Counts.** ``replaced`` and ``no_night`` count those rows; a job stored
   before they existed holds counts without them, which ``ImportCounts``
-  serves as 0.
+  serves as 0. A job stored before ``resting_hr`` and the two monitoring
+  columns existed is served with the four zeros and 0 and 0 by
+  ``_import_body``; a Strava job holds the four zeros and reads no monitoring
+  file.
 - **Ending.** Anything not handled per file marks the job ``failed`` with
   ``error``. The temp dir is removed before the terminal status is written,
   in every outcome. If even that write fails, the job stays active until the
@@ -87,7 +111,7 @@ from zoneinfo import ZoneInfo
 
 from runcoach_api import db
 from runcoach_api.imports import archive, strava_csv
-from runcoach_api.ingestion import overnight, pipeline
+from runcoach_api.ingestion import daily_resting_hr, fit_parser, overnight, pipeline
 from runcoach_api.ingestion.exceptions import DuplicateSessionError, http_status_detail
 from runcoach_api.models import Session
 
@@ -103,6 +127,15 @@ NIGHT_TAG = overnight.OVERNIGHT_TAG
 STORE_TIMEOUT_S = 5.0
 # fit_files_scanned is written to the job row every this many candidates while scanning.
 SCAN_PROGRESS_EVERY = 100
+# monitoring_files_processed is written at least every this many held files that write nothing
+# else (no usable reading), and always after the last held file.
+MONITORING_PROGRESS_EVERY = 200
+# What db.persist_resting_hr did with a day's reading, to the count it adds to.
+_RESTING_HR_COUNT = {
+    db.RESTING_HR_STORED: "days_stored",
+    db.RESTING_HR_UPDATED: "days_updated",
+    db.RESTING_HR_UNCHANGED: "days_unchanged",
+}
 ARCHIVE_FILENAME = "archive.zip"
 
 _ACTIVE = ", ".join(f"'{s}'" for s in ACTIVE_STATUSES)
@@ -130,6 +163,11 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _empty_resting_hr() -> dict:
+    """``counts.resting_hr`` before any monitoring file has been read."""
+    return {"files": 0, "days_stored": 0, "days_updated": 0, "days_unchanged": 0}
+
+
 def _empty_counts() -> dict:
     return {
         "stored": 0,
@@ -141,6 +179,7 @@ def _empty_counts() -> dict:
         "non_activity": {},
         "not_fit": {},
         "unreadable_archives": [],
+        "resting_hr": _empty_resting_hr(),
     }
 
 
@@ -162,8 +201,9 @@ def create_job(conn: sqlite3.Connection, archive_name: str, archive_bytes: int |
             raise ImportActive(active[0])
         conn.execute(
             "INSERT INTO imports (import_id, archive_name, archive_bytes, status, created_at,"
-            " fit_files_scanned, activities_total, activities_processed, counts)"
-            " VALUES (?, ?, ?, 'queued', ?, 0, 0, 0, ?)",
+            " fit_files_scanned, activities_total, activities_processed, counts,"
+            " monitoring_files_total, monitoring_files_processed)"
+            " VALUES (?, ?, ?, 'queued', ?, 0, 0, 0, ?, 0, 0)",
             (import_id, archive_name, archive_bytes, _now(), json.dumps(_empty_counts())),
         )
     except BaseException:
@@ -204,6 +244,13 @@ def set_source(conn: sqlite3.Connection, import_id: str, source: str) -> None:
 
 
 def _import_body(row: sqlite3.Row) -> dict:
+    """The job as the API serves it, without its files.
+
+    A job stored before ``counts.resting_hr`` and the two monitoring columns existed holds
+    neither: it is served with the four zeros and 0 and 0.
+    """
+    counts = json.loads(row["counts"]) if row["counts"] else _empty_counts()
+    counts.setdefault("resting_hr", _empty_resting_hr())
     return {
         "import_id": row["import_id"],
         "archive_name": row["archive_name"],
@@ -217,8 +264,10 @@ def _import_body(row: sqlite3.Row) -> dict:
             "fit_files_scanned": row["fit_files_scanned"],
             "activities_total": row["activities_total"],
             "activities_processed": row["activities_processed"],
+            "monitoring_files_total": row["monitoring_files_total"] or 0,
+            "monitoring_files_processed": row["monitoring_files_processed"] or 0,
         },
-        "counts": json.loads(row["counts"]) if row["counts"] else _empty_counts(),
+        "counts": counts,
         "source": row["source"],
         "load_changes": json.loads(row["load_changes"]) if row["load_changes"] else [],
     }
@@ -343,6 +392,14 @@ def _write_progress(conn: sqlite3.Connection, import_id: str, processed: int, co
     )
 
 
+def _write_monitoring_progress(conn: sqlite3.Connection, import_id: str, processed: int, counts: dict) -> None:
+    """The monitoring phase's own writer: it never moves ``activities_processed``."""
+    conn.execute(
+        "UPDATE imports SET monitoring_files_processed = ?, counts = ? WHERE import_id = ?",
+        (processed, json.dumps(counts), import_id),
+    )
+
+
 def _write_stored_row(conn: sqlite3.Connection, row: FileRow, import_id: str, counts: dict) -> None:
     """Inside the session's transaction: its report row, its ``import_id`` and the job's progress."""
     _insert_file_row(conn, import_id, row)
@@ -391,7 +448,7 @@ class _Job:
 
             strava.run_strava(self, path, prefix)
             return
-        scan = archive.scan(path, work, progress=self.scanned)
+        scan = archive.scan(path, work, progress=self.scanned, hold_monitoring=True)
         order = scan.processing_order()
         self.counts["non_activity"] = dict(scan.non_activity)
         self.counts["not_fit"] = dict(scan.not_fit)
@@ -399,9 +456,16 @@ class _Job:
             {"label": u.label, "reason": u.reason} for u in scan.unreadable_archives
         ]
         self.update(
-            "UPDATE imports SET status = 'running', fit_files_scanned = ?, activities_total = ?, counts = ?"
+            "UPDATE imports SET status = 'running', fit_files_scanned = ?, activities_total = ?, counts = ?,"
+            " monitoring_files_total = ?, monitoring_files_processed = 0"
             " WHERE import_id = ?",
-            (scan.fit_files_scanned, len(order), json.dumps(self.counts), self.import_id),
+            (
+                scan.fit_files_scanned,
+                len(order),
+                json.dumps(self.counts),
+                len(scan.monitoring),
+                self.import_id,
+            ),
         )
         for seq, item in enumerate(order, start=1):
             if isinstance(item, archive.Failed):
@@ -409,6 +473,76 @@ class _Job:
                 self.finish_file(row)
             else:
                 self.ingest(seq, item)
+        self.read_monitoring(scan.monitoring, first_seq=len(order) + 1)
+
+    def read_monitoring(self, held: list[archive.MonitoringFile], *, first_seq: int) -> None:
+        """Read the held monitoring files in archive order and store their daily resting heart rate.
+
+        ``held`` is ``Scan.monitoring``: the scan holds no file in or below a folder of another
+        profile, so none of those is read here. One connection serves the phase, and holds no
+        open transaction between files; ``db.init_schema`` runs first unless a night's ingest
+        has run it. A failed file's report row takes the next ``seq`` from ``first_seq``.
+        """
+        if not held:
+            return
+        seq = first_seq
+        with closing(self.connect()) as conn:
+            if not self.schema_ready:
+                db.init_schema(conn)
+                self.schema_ready = True
+            for processed, item in enumerate(held, start=1):
+                raw = item.path.read_bytes()
+                item.path.unlink(missing_ok=True)
+                if self.read_monitoring_file(conn, item.label, raw, seq, processed, len(held)):
+                    seq += 1
+
+    def read_monitoring_file(
+        self, conn: sqlite3.Connection, label: str, raw: bytes, seq: int, processed: int, total: int
+    ) -> bool:
+        """One held file, the ``processed``-th of ``total``; True when it wrote a ``failed`` row at ``seq``.
+
+        A file with a reading: ``after_write`` writes the progress and the counts inside
+        ``db.persist_resting_hr``'s transaction, so the file's rows and its progress commit
+        together, also when every day is unchanged. Any exception, from the decode, the rule or
+        the write: one ``failed`` row and the progress, in one short transaction. A file with no
+        usable reading: counted under ``non_activity``; the job's row is written at least every
+        ``MONITORING_PROGRESS_EVERY`` files and after the last.
+        """
+        pending: dict[str, dict] = {}
+
+        def after_write(connection: sqlite3.Connection, changes: list) -> None:
+            counts = json.loads(json.dumps(self.counts))
+            counts["resting_hr"]["files"] += 1
+            for _reading, change in changes:
+                counts["resting_hr"][_RESTING_HR_COUNT[change]] += 1
+            _write_monitoring_progress(connection, self.import_id, processed, counts)
+            pending["counts"] = counts
+
+        try:
+            readings = daily_resting_hr.day_readings(fit_parser.decode(raw))
+            if readings:
+                db.persist_resting_hr(conn, readings, after_write=after_write)
+        except Exception as exc:  # noqa: BLE001 -- any per-file error fails that row only
+            status, detail = http_status_detail(exc)
+            counts = _bumped(self.counts, "failed")
+            with conn:
+                _insert_file_row(
+                    conn, self.import_id, FileRow(seq, label, None, "failed", status=status, detail=detail)
+                )
+                _write_monitoring_progress(conn, self.import_id, processed, counts)
+            self.counts = counts
+            return True
+        if readings:
+            self.counts = pending["counts"]
+            return False
+        counts = json.loads(json.dumps(self.counts))
+        kinds = counts["non_activity"]
+        kinds[archive.MONITORING_FILE_TYPE] = kinds.get(archive.MONITORING_FILE_TYPE, 0) + 1
+        self.counts = counts
+        if processed % MONITORING_PROGRESS_EVERY == 0 or processed == total:
+            with conn:
+                _write_monitoring_progress(conn, self.import_id, processed, counts)
+        return False
 
     def scanned(self, n: int) -> None:
         if n % SCAN_PROGRESS_EVERY == 0:

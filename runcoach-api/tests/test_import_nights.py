@@ -308,8 +308,8 @@ def test_a_faulty_night_is_a_failed_row_and_writes_nothing(isolated_data_dir: Pa
 
 
 def test_an_old_jobs_counts_serve_without_the_new_keys(isolated_data_dir: Path) -> None:
-    """A job stored before ``no_night``, ``replaced`` and ``strava`` existed serves them as 0 (every
-    ``strava`` key 0)."""
+    """A job stored before ``no_night``, ``replaced``, ``strava`` and ``resting_hr`` existed serves
+    them as 0 (every ``strava`` key and every ``resting_hr`` key 0)."""
     old_counts = {
         "stored": 2,
         "already_stored": 1,
@@ -359,7 +359,8 @@ def test_an_old_jobs_counts_serve_without_the_new_keys(isolated_data_dir: Path) 
         ),
         0,
     )
-    expected = {**old_counts, "no_night": 0, "replaced": 0, "strava": strava_zero}
+    resting_hr_zero = dict.fromkeys(("files", "days_stored", "days_updated", "days_unchanged"), 0)
+    expected = {**old_counts, "no_night": 0, "replaced": 0, "strava": strava_zero, "resting_hr": resting_hr_zero}
     assert one.json()["counts"] == expected
     (item,) = listed.json()["items"]
     assert item["counts"] == expected

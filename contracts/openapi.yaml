@@ -1200,6 +1200,21 @@ paths:
         stores runs and recognised resting captures oldest first, and reports
         every activity in files[] (getImport). As-built errors are FastAPI
         {detail}.
+        A Garmin archive's all-day (monitoring) files are held by the scan
+        and read after the last activity, each for the day's resting heart
+        rate as the watch wrote it. progress.monitoring_files_total is the
+        number held, known when the scan ends, and
+        progress.monitoring_files_processed the number read so far.
+        counts.resting_hr counts the files that gave a reading and what
+        became of each day's reading (stored, updated or unchanged). A
+        monitoring file with no usable reading is counted under
+        counts.non_activity; one that cannot be read or stored is one failed
+        row after the activities' rows. Monitoring files in or below a
+        folder of another profile are counted under counts.non_activity and
+        are not read for a reading. Another profile's monitoring files are
+        told apart only by their folder in the export, so the whole export
+        is imported, not an archive taken out of it. A Strava archive reads
+        no monitoring file.
       x-readiness: implemented
       x-owner-spec: "runcoach-api F020"
       requestBody:
@@ -1241,6 +1256,15 @@ paths:
       description: >
         F020. Ordered by created_at descending; no item carries files. Nothing
         is written.
+        Each item's progress carries the monitoring files the job held and
+        has read (monitoring_files_total, monitoring_files_processed) and
+        its counts.resting_hr what they did to the daily resting heart rate
+        rows; a job stored before these existed serves 0 for each.
+        Monitoring files in or below a folder of another profile are counted
+        under counts.non_activity and are not read for a reading. Another
+        profile's monitoring files are told apart only by their folder in
+        the export, so the whole export is imported, not an archive taken
+        out of it.
       x-readiness: implemented
       x-owner-spec: "runcoach-api F020"
       responses:
@@ -1259,6 +1283,18 @@ paths:
         F020. The job's status, progress and counts, and files[] in processing
         order (seq). Poll it while the status is queued, scanning or running.
         A row outlives the session it names. 404 for an unknown import_id.
+        While the job runs, progress.activities_processed rises to
+        activities_total first; then progress.monitoring_files_processed
+        rises to monitoring_files_total as the held monitoring files are
+        read for the day's resting heart rate. counts.resting_hr counts the
+        files that gave a reading and the days stored, updated and
+        unchanged. A monitoring file that cannot be read or stored is one
+        failed row after the activities' rows; one with no usable reading
+        has no row. Monitoring files in or below a folder of another profile
+        are counted under counts.non_activity and are not read for a
+        reading. Another profile's monitoring files are told apart only by
+        their folder in the export, so the whole export is imported, not an
+        archive taken out of it.
       x-readiness: implemented
       x-owner-spec: "runcoach-api F020"
       parameters:
@@ -3741,12 +3777,14 @@ components:
         set_at: { type: string, description: "When the value was last written, ISO 8601 in UTC; a replacement moves it and keeps the entry_id." }
     ImportProgress:
       type: object
-      description: "How far the job has got: candidates screened while scanning, activities done while running."
+      description: "How far the job has got: candidates screened while scanning, then activities and, after them, held monitoring files done while running."
       required: [fit_files_scanned, activities_total, activities_processed]
       properties:
         fit_files_scanned: { type: integer, description: "FIT candidates screened so far (written every 100 while scanning)." }
         activities_total: { type: integer, description: "Rows the job will process: activities and HRV_STATUS files, plus unreadable FIT candidates." }
-        activities_processed: { type: integer, description: "Rows written so far; equal to activities_total when the job completes." }
+        activities_processed: { type: integer, description: "Of those rows, the ones written so far; equal to activities_total when the job completes. A monitoring file never moves it." }
+        monitoring_files_total: { type: integer, default: 0, description: "The watch's all-day (monitoring) files the job will read for a daily resting heart rate, known when the scan ends. A monitoring file in or below a folder of another profile is not among them. 0 for a Strava job and for a job stored before the field existed." }
+        monitoring_files_processed: { type: integer, default: 0, description: "Monitoring files read so far, after the last activity: stored, holding no usable reading, or failed. Equal to monitoring_files_total when the job completes. 0 for a Strava job and for a job stored before the field existed." }
     ImportUnreadableArchive:
       type: object
       description: "An inner zip that is encrypted, could not be read, did not open, or passed its 1 GiB cap; its entries were not read."
@@ -3765,7 +3803,7 @@ components:
         no_night: { type: integer, default: 0, description: "HRV_STATUS files holding no night; 0 for a job stored before the key existed." }
         replaced: { type: integer, default: 0, description: "Nights that replaced a stored re-summary of themselves; 0 for a job stored before the key existed." }
         skipped_sport: { type: object, additionalProperties: { type: integer }, description: "By the sport the FIT file names (a number as its string)." }
-        non_activity: { type: object, additionalProperties: { type: integer }, description: "By FIT file type name (a number for a Garmin-private type)." }
+        non_activity: { type: object, additionalProperties: { type: integer }, description: "By FIT file type name (a number for a Garmin-private type). Under monitoring_b: the monitoring files read that held no usable reading, and those in or below a folder of another profile, which are counted and not read. A monitoring file that was stored or failed is not counted here." }
         not_fit: { type: object, additionalProperties: { type: integer }, description: "By lower-cased extension without the dot; (none) without one." }
         unreadable_archives:
           type: array
@@ -3773,6 +3811,9 @@ components:
         strava:
           $ref: "#/components/schemas/ImportStravaCounts"
           description: "A Strava import's tallies; every key 0 for a Garmin job and for a job stored before the key existed."
+        resting_hr:
+          $ref: "#/components/schemas/ImportRestingHrCounts"
+          description: "What the import's monitoring files did to the daily resting heart rate rows; every key 0 for a Strava job and for a job stored before the key existed."
     ImportStravaCounts:
       type: object
       description: "A Strava import's tallies (F030): one count per row outcome, the warned rows, and the sessions excluded from or restored to load. Every key is 0 when absent."
@@ -3807,12 +3848,12 @@ components:
         change: { type: string, enum: [excluded, restored] }
     ImportFile:
       type: object
-      description: "One processed activity or HRV_STATUS file (or unreadable FIT candidate), in processing order."
+      description: "One processed activity or HRV_STATUS file (or unreadable FIT candidate), in processing order; after them, one failed row for each monitoring file that could not be read or stored."
       required: [seq, entry, time_created, outcome, session_id, sport, activity_tag, quality_flags, status, detail]
       properties:
-        seq: { type: integer, description: "Processing order from 1: oldest time_created first." }
+        seq: { type: integer, description: "Processing order from 1: oldest time_created first; a failed monitoring file's row comes after every activity's, in archive order." }
         entry: { type: string, description: "The entry's path, or <outer path>!<inner path> inside an inner zip." }
-        time_created: { type: string, nullable: true, description: "file_id.time_created, ISO 8601 in UTC." }
+        time_created: { type: string, nullable: true, description: "file_id.time_created, ISO 8601 in UTC; null when absent or unreadable, and on a failed monitoring file's row." }
         outcome:
           type: string
           enum: [stored, replaced, already_stored, no_night, skipped_sport, failed, attached, attached_by_file_start, stored_retyped, ambiguous, multisport_not_stored, not_fit, no_file, not_running, unchanged, updated, deleted_in_strava]
@@ -4461,6 +4502,16 @@ components:
         utc_offset_s:
           type: integer
           description: "The watch's own clock less UTC at the reading, in seconds: what `day` was dated with."
+    ImportRestingHrCounts:
+      type: object
+      description: >
+        What an import's monitoring files did to the stored daily resting heart rate rows.
+        Every key is 0 for a Strava job and for a job stored before the key existed.
+      properties:
+        files: { type: integer, default: 0, description: "Monitoring files that held at least one daily resting heart rate reading and were stored without error." }
+        days_stored: { type: integer, default: 0, description: "Readings written as a new row: a day of a watch that had none." }
+        days_updated: { type: integer, default: 0, description: "Readings that replaced the stored row of their day and watch." }
+        days_unchanged: { type: integer, default: 0, description: "Readings that changed nothing: the stored row of their day and watch is equal or ranks higher." }
     ThresholdPaceParameters:
       type: object
       description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4), so it can be redone by hand."

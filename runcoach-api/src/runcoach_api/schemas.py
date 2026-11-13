@@ -1514,13 +1514,24 @@ ImportSource = Literal["garmin", "strava"]
 
 
 class ImportProgress(BaseModel):
-    """How far the job has got: candidates screened while ``scanning``, activities done while ``running``."""
+    """How far the job has got: candidates screened while ``scanning``, then activities and, after
+    them, held monitoring files done while ``running``."""
 
     fit_files_scanned: int = Field(description="FIT candidates screened so far (written every 100 while scanning).")
     activities_total: int = Field(
         description="Rows the job will process: activities and HRV_STATUS files, plus unreadable FIT candidates."
     )
-    activities_processed: int = Field(description="Rows written so far; equal to activities_total when the job completes.")
+    activities_processed: int = Field(
+        description="Of those rows, the ones written so far; equal to activities_total when the job completes. A monitoring file never moves it."
+    )
+    monitoring_files_total: int = Field(
+        default=0,
+        description="The watch's all-day (monitoring) files the job will read for a daily resting heart rate, known when the scan ends. A monitoring file in or below a folder of another profile is not among them. 0 for a Strava job and for a job stored before the field existed.",
+    )
+    monitoring_files_processed: int = Field(
+        default=0,
+        description="Monitoring files read so far, after the last activity: stored, holding no usable reading, or failed. Equal to monitoring_files_total when the job completes. 0 for a Strava job and for a job stored before the field existed.",
+    )
 
 
 class ImportUnreadableArchive(BaseModel):
@@ -1528,6 +1539,16 @@ class ImportUnreadableArchive(BaseModel):
 
     label: str = Field(description="The inner zip's path in the archive.")
     reason: str = Field(description="Why it was not read.")
+
+
+class ImportRestingHrCounts(BaseModel):
+    """What an import's monitoring files did to the stored daily resting heart rate rows. Every key
+    is 0 for a Strava job and for a job stored before the key existed."""
+
+    files: int = Field(default=0, description="Monitoring files that held at least one daily resting heart rate reading and were stored without error.")
+    days_stored: int = Field(default=0, description="Readings written as a new row: a day of a watch that had none.")
+    days_updated: int = Field(default=0, description="Readings that replaced the stored row of their day and watch.")
+    days_unchanged: int = Field(default=0, description="Readings that changed nothing: the stored row of their day and watch is equal or ranks higher.")
 
 
 class ImportStravaCounts(BaseModel):
@@ -1563,12 +1584,18 @@ class ImportCounts(BaseModel):
     no_night: int = Field(default=0, description="HRV_STATUS files holding no night; 0 for a job stored before the key existed.")
     replaced: int = Field(default=0, description="Nights that replaced a stored re-summary of themselves; 0 for a job stored before the key existed.")
     skipped_sport: dict[str, int] = Field(description="Skipped activities by the sport the FIT file names (a number as its string).")
-    non_activity: dict[str, int] = Field(description="FIT files that are not activities, by file type name (a number for a Garmin-private type).")
+    non_activity: dict[str, int] = Field(
+        description="FIT files that are not activities, by file type name (a number for a Garmin-private type). Under monitoring_b: the monitoring files read that held no usable reading, and those in or below a folder of another profile, which are counted and not read. A monitoring file that was stored or failed is not counted here."
+    )
     not_fit: dict[str, int] = Field(description="Entries that are not FIT files, by lower-cased extension without the dot; `(none)` without one.")
     unreadable_archives: list[ImportUnreadableArchive]
     strava: ImportStravaCounts = Field(
         default_factory=ImportStravaCounts,
         description="A Strava import's tallies; every key 0 for a Garmin job and for a job stored before the key existed.",
+    )
+    resting_hr: ImportRestingHrCounts = Field(
+        default_factory=ImportRestingHrCounts,
+        description="What the import's monitoring files did to the daily resting heart rate rows; every key 0 for a Strava job and for a job stored before the key existed.",
     )
 
 
@@ -1587,11 +1614,12 @@ class ImportLoadChange(BaseModel):
 
 
 class ImportFile(BaseModel):
-    """One processed activity or HRV_STATUS file (or unreadable FIT candidate), in processing order."""
+    """One processed activity or HRV_STATUS file (or unreadable FIT candidate), in processing order;
+    after them, one ``failed`` row for each monitoring file that could not be read or stored."""
 
-    seq: int = Field(description="Processing order, from 1: oldest time_created first.")
+    seq: int = Field(description="Processing order, from 1: oldest time_created first; a failed monitoring file's row comes after every activity's, in archive order.")
     entry: str = Field(description="The entry's label: its path, or `<outer path>!<inner path>` inside an inner zip.")
-    time_created: str | None = Field(description="file_id.time_created, ISO 8601 in UTC; null when absent or unreadable.")
+    time_created: str | None = Field(description="file_id.time_created, ISO 8601 in UTC; null when absent or unreadable, and on a failed monitoring file's row.")
     outcome: ImportOutcome
     session_id: str | None = Field(description="The stored or already stored session; kept after that session is deleted.")
     sport: str | None = Field(description="Canonical sport when stored; `other` on a night's row (stored, replaced or no_night); the FIT file's sport when skipped_sport.")

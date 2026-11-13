@@ -25,6 +25,12 @@ the same parameters, response codes and components; the tag is in the top-level 
 operation's description states the two limits of reference section 7 in both documents; and the
 rows the route serves validate against ``RestingHrList``, a refusal against the shared 422.
 
+The import job's two monitoring progress fields and its ``resting_hr`` counts are checked in the
+file's last test: the same fields with the same defaults in both documents, the components walked
+from ``ImportProgress`` and ``ImportCounts``, and the three import operations' descriptions saying
+what the numbers count, that monitoring files in or below another profile's folder are not read,
+and that the folder is the only thing that tells them apart.
+
 The replies validated are served by the app on the scratch store of ``conftest.py``: one for a
 fixture of ``tests/fixtures/monitoring/`` and one for a hand-built file with a made-up watch and
 no 7-day figure (``tests/support/monitoring_fit.py``). The skips are served for the bare files of
@@ -559,3 +565,82 @@ def test_the_rows_validate_against_the_contract() -> None:
     print(f"  422: {refused.json()}")
     assert contract_validate.validate(contract, shared, refused.json()) == []
     assert [entry["loc"] for entry in refused.json()["detail"]] == [["query", "until"]]
+
+
+# ---------------------------------------------------------------------------
+# The import job: monitoring progress and the resting heart rate counts
+# ---------------------------------------------------------------------------
+IMPORT_OPERATIONS = (("/imports", "post"), ("/imports", "get"), ("/imports/{import_id}", "get"))
+MONITORING_PROGRESS = ("monitoring_files_total", "monitoring_files_processed")
+RESTING_HR_COUNT_KEYS = ("files", "days_stored", "days_updated", "days_unchanged")
+#: What each import operation's description says of another profile's monitoring files (backticks dropped).
+NOT_READ = (
+    "in or below a folder of another profile are counted under counts.non_activity "
+    "and are not read for a reading."
+)
+TOLD_APART_BY_FOLDER = (
+    "Another profile's monitoring files are told apart only by their folder in the export, "
+    "so the whole export is imported, not an archive taken out of it."
+)
+
+
+def test_import_counts_and_progress_carry_the_new_fields() -> None:
+    """``ImportProgress`` carries the two monitoring fields and ``ImportCounts`` the ``resting_hr``
+    counts, in the served document and in the contract alike: each an integer defaulting to 0 with
+    a description, none of them required (a job stored before them is served with zeros), and the
+    components reached from the two roots equal property by property. The three import operations'
+    descriptions name the new numbers and say, in both documents, that another profile's
+    monitoring files are not read and are told apart only by their folder."""
+    contract = _contract()
+    built = app.openapi()
+
+    for label, doc in (("contract", contract), ("served", built)):
+        schemas = doc["components"]["schemas"]
+        progress = schemas["ImportProgress"]
+        for field in MONITORING_PROGRESS:
+            prop = progress["properties"][field]
+            print(f"  {label}: ImportProgress.{field} {prop}")
+            assert prop["type"] == "integer" and prop["default"] == 0, (label, field)
+            assert "monitoring" in prop["description"].lower(), (label, field)
+        assert sorted(progress["required"]) == ["activities_processed", "activities_total", "fit_files_scanned"], label
+        assert "another profile" in _flat(progress["properties"]["monitoring_files_total"]["description"]), label
+
+        counts = schemas["ImportCounts"]
+        resting_hr = counts["properties"]["resting_hr"]
+        print(f"  {label}: ImportCounts.resting_hr {resting_hr}")
+        assert contract_walk.normalised(resting_hr) == {"nullable": False, "ref": "ImportRestingHrCounts"}, label
+        assert "daily resting heart rate rows" in resting_hr["description"], label
+        assert "resting_hr" not in counts["required"], label
+        assert "another profile" in _flat(counts["properties"]["non_activity"]["description"]), label
+
+        small = schemas["ImportRestingHrCounts"]
+        assert tuple(small["properties"]) == RESTING_HR_COUNT_KEYS, (label, list(small["properties"]))
+        assert "required" not in small, label
+        for key in RESTING_HR_COUNT_KEYS:
+            prop = small["properties"][key]
+            assert prop["type"] == "integer" and prop["default"] == 0 and prop["description"], (label, key)
+
+    seen, compared = contract_walk.walk(contract, built, ["ImportProgress", "ImportCounts"])
+    print(f"  {len(compared)} properties over {sorted(seen)}")
+    assert {"ImportProgress", "ImportCounts", "ImportRestingHrCounts"} <= seen, seen
+    assert {f"ImportProgress.{field}" for field in MONITORING_PROGRESS} <= set(compared)
+    assert {"ImportCounts.resting_hr", *(f"ImportRestingHrCounts.{key}" for key in RESTING_HR_COUNT_KEYS)} <= set(compared)
+
+    for path, method in IMPORT_OPERATIONS:
+        for label, doc in (("contract", contract), ("served", built)):
+            description = doc["paths"][path][method]["description"]
+            plain = _plain(description)
+            print(f"  {label} {method} {path}: ...{plain[-330:]}")
+            for name in (*MONITORING_PROGRESS, "counts.resting_hr"):
+                assert name in plain, (label, method, path, name)
+            assert NOT_READ in plain, (label, method, path)
+            assert TOLD_APART_BY_FOLDER in plain, (label, method, path)
+            assert plain.count("another profile") + plain.count("Another profile") == 2, (label, method, path)
+
+    # The blocks written for the import add no non-ASCII character to the contract.
+    text = CONTRACT.read_text(encoding="utf-8")
+    start = text.index("    ImportRestingHrCounts:")
+    component = text[start : text.index("    ThresholdPaceParameters:", start)]
+    assert "days_unchanged" in component and component.isascii()
+    for path, method in IMPORT_OPERATIONS:
+        assert contract["paths"][path][method]["description"].isascii(), (method, path)
