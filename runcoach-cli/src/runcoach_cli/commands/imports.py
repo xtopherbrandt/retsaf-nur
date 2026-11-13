@@ -11,8 +11,9 @@ a line when the status changes and a line each time ``activities_processed`` pas
 100, and at the end the report: stored runs, stored resting captures and stored nights (told apart
 by the stored rows' ``activity_tag``; the nights only when there are any), replaced night summaries
 and files with no night (each only when non-zero), already stored, skipped by sport, failed (then
-one line per failed row: entry, status, detail), the non-activity total, not-FIT by extension,
-unreadable inner archives. A Strava archive's import (``source`` ``strava``) reports instead the
+one line per failed row: entry, status, detail), the daily resting heart rate line (below), the
+non-activity total, not-FIT by extension, unreadable inner archives. A Strava archive's import
+(``source`` ``strava``) reports instead the
 ``counts.strava`` figures on one line, in the F030 reference section 3 order, then one line per
 ``failed``, ``ambiguous``, ``multisport_not_stored`` and ``deleted_in_strava`` row: its outcome,
 its ``time_created`` as a local date (``sync._local_date``), its Strava name (read from
@@ -27,6 +28,19 @@ when null); a restored entry prints ``now`` and its ``new_load``, the load the r
 same way (``now no load`` when null), or, from an older API that serves no ``new_load``, its old
 load. An API that stores nights counts them in its progress total, so a Garmin job's progress lines
 then say "activities and nights"; a Strava job's, and an older API's, read "activities".
+
+Daily resting heart rate. When the report's ``counts`` has the key ``resting_hr``, the Garmin report
+prints ``Resting HR: N files (days stored S, updated U, unchanged C)`` directly before
+``Non-activity files:``, from ``files``, ``days_stored``, ``days_updated`` and ``days_unchanged``:
+the sync summary's line, word for word. The line is printed for four zeros too (the key is what is
+read, never the numbers); an API that does not serve the key gets no line, and a ``resting_hr`` that
+is not an object holding those four whole numbers makes the report unparseable. A Strava report
+never prints the line and does not read the key. While polling, when ``progress`` carries a
+``monitoring_files_total`` greater than 0, the command prints ``Resting HR files: X of N`` each time
+``monitoring_files_processed`` has passed a multiple of ``RESTING_HR_PROGRESS_STEP`` since the last
+such line (the API writes that count every 200 files, so a poll can skip a multiple: X is the count
+the poll served), and, when the job ends with the count past the last line, that final count once.
+No such line is printed when either field is absent or null or the total is 0.
 
 Exit codes: 0 when the import ends ``completed`` (failed rows included); 1 when it ends ``failed`` or
 ``interrupted``, when a file under a directory cannot be read, when the upload is refused (non-2xx),
@@ -69,6 +83,8 @@ from runcoach_cli.commands.sessions import _printable, _unparseable, _write_utf8
 POLL_SECONDS = 2
 MAX_FAILED_POLLS = 3
 PROGRESS_STEP = 100
+# The step of the monitoring-file progress line: one line each time the count passes a multiple.
+RESTING_HR_PROGRESS_STEP = 2000
 TERMINAL = {"completed", "failed", "interrupted"}
 # The activity tags the HRV classifier gives a resting capture (F020 reference section 3).
 RESTING_TAGS = {"resting_hrv_check", "health_snapshot"}
@@ -76,6 +92,10 @@ RESTING_TAGS = {"resting_hrv_check", "health_snapshot"}
 NIGHT_TAG = "overnight_hrv"
 # The count keys an API that stores nights always serves (0 when none); an older API serves neither.
 NIGHT_COUNT_KEYS = ("replaced", "no_night")
+# ``counts.resting_hr``: served by an API that stores daily resting heart rate (four zeros for a job
+# with no such file); an older API serves no such key. Its four counts, in the line's order.
+RESTING_HR_KEY = "resting_hr"
+RESTING_HR_COUNT_KEYS = ("files", "days_stored", "days_updated", "days_unchanged")
 NULL = "-"
 # A Strava archive's import (``Import.source``).
 STRAVA_SOURCE = "strava"
@@ -191,6 +211,29 @@ def _processed_line(body: dict[str, Any], processed: int, total: int | None) -> 
     return f"Processed {processed} of {total}{noun}"
 
 
+def _monitoring(body: dict[str, Any]) -> tuple[int, int] | None:
+    """The monitoring files read so far and their total, or ``None`` when there is nothing to
+    report: either field absent, null or not a whole number, or a total of 0."""
+    progress = body.get("progress") or {}
+    processed = _int(progress.get("monitoring_files_processed"))
+    total = _int(progress.get("monitoring_files_total"))
+    if processed is None or total is None or total <= 0:
+        return None
+    return processed, total
+
+
+def _monitoring_due(processed: int, last: int, ended: bool) -> bool:
+    """Whether ``processed`` gets a progress line, ``last`` being the count the last such line
+    showed (0 before any): it has passed a multiple of the step since then, whether or not a poll
+    served the multiple itself, or the job has ended with the count past that line."""
+    passed = processed // RESTING_HR_PROGRESS_STEP > last // RESTING_HR_PROGRESS_STEP
+    return passed or (ended and processed > last)
+
+
+def _monitoring_line(processed: int, total: int) -> str:
+    return f"Resting HR files: {processed} of {total}"
+
+
 def _by_key(counts: dict[str, Any], key: str) -> tuple[int, str]:
     """The total of a ``{name: n}`` count and its ``" (a 1, b 2)"`` breakdown, sorted by name."""
     mapping = counts.get(key) or {}
@@ -208,6 +251,22 @@ def _count(counts: dict[str, Any], key: str) -> int:
     if _int(value) is None:
         raise TypeError(f"counts.{key}")
     return value
+
+
+def _resting_hr_lines(counts: dict[str, Any]) -> list[str]:
+    """The ``Resting HR`` line, worded as the sync summary words it, when ``counts`` has the key
+    ``resting_hr`` (zeros included); no line without the key. Raise ``TypeError`` unless the value
+    is an object holding the four counts as whole numbers."""
+    if RESTING_HR_KEY not in counts:
+        return []
+    resting = counts[RESTING_HR_KEY]
+    if not isinstance(resting, dict):
+        raise TypeError(f"counts.{RESTING_HR_KEY}")
+    values = [_int(resting.get(key)) for key in RESTING_HR_COUNT_KEYS]
+    if any(value is None for value in values):
+        raise TypeError(f"counts.{RESTING_HR_KEY}")
+    files, stored, updated, unchanged = values
+    return [f"Resting HR: {files} files (days stored {stored}, updated {updated}, unchanged {unchanged})"]
 
 
 def _is_strava(body: dict[str, Any]) -> bool:
@@ -372,6 +431,7 @@ def _report_lines(body: dict[str, Any], names: dict[int, str | None] | None = No
     unreadable = counts.get("unreadable_archives") or []
     if not isinstance(unreadable, list):
         raise TypeError("counts.unreadable_archives")
+    resting_hr_lines = _resting_hr_lines(counts)
 
     lines = [stored_line]
     if replaced:
@@ -403,6 +463,7 @@ def _report_lines(body: dict[str, Any], names: dict[int, str | None] | None = No
                 ]
             )
         )
+    lines += resting_hr_lines
     lines.append(f"Non-activity files: {non_activity}")
     lines.append(f"Not FIT: {not_fit}{not_fit_detail}")
     lines.append(f"Unreadable archives: {len(unreadable)}")
@@ -527,6 +588,9 @@ def import_archive(
     Resting-HRV captures become HRV readings only when their activity profile is named in
     resting_hrv_profile_names in the API's config: set it before importing, then restart the
     API, which reads its config once per process.
+
+    Another profile's all-day files are told apart only by their folder in the export, so
+    import the whole export, not a zip taken out of it.
     """
     cfg = config.load_config()
     started = _upload(cfg.api_url, path)
@@ -535,6 +599,7 @@ def import_archive(
 
     last_status: str | None = None
     last_step = 0
+    last_monitoring = 0
     failures = 0
     body = started
     try:
@@ -546,6 +611,12 @@ def import_archive(
             if processed is not None and processed // PROGRESS_STEP > last_step:
                 last_step = processed // PROGRESS_STEP
                 _write_utf8(_processed_line(body, processed, total))
+            monitoring = _monitoring(body)
+            if monitoring is not None and _monitoring_due(
+                monitoring[0], last_monitoring, body["status"] in TERMINAL
+            ):
+                last_monitoring = monitoring[0]
+                _write_utf8(_monitoring_line(*monitoring))
             if body["status"] in TERMINAL:
                 break
             sleep(POLL_SECONDS)
