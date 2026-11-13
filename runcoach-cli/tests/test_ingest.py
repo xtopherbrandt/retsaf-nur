@@ -6,6 +6,8 @@ response. No FIT-parsing logic exists on the CLI side -- the API owns
 that contract (POST /sessions multipart -> 201 {session_id, quality_flags}).
 """
 
+from typing import Any
+
 import httpx
 import pytest
 import typer
@@ -291,3 +293,219 @@ def test_a_quality_flag_cannot_write_an_escape_or_a_second_line(install_mock_cli
     assert "\x07" not in result.output
     assert result.output.count("\n") == 1, repr(result.output)
     assert "(quality flags: low_hr_coverage, flag?]0;x??Forged: line)" in result.output
+
+
+# ---------------------------------------------------------------------------
+# A 200 for a watch's all-day file with a daily resting heart rate: no session, one line
+# ---------------------------------------------------------------------------
+#
+# Every reply below is made up: a watch that does not exist, days in 2034 and figures no watch
+# would write. The expected lines are typed here from the command's documented wording, not read
+# from the module under test.
+
+
+def _resting_days(*changes: Any) -> list[dict[str, Any]]:
+    """One made-up ``days`` entry per change, shaped as the API's ``IngestRestingHr`` lists them."""
+    return [
+        {
+            "day": f"2034-03-{n:02d}",
+            "watch": "made-up watch",
+            "state": "settled",
+            "garmin_day_bpm": 20 + n,
+            "garmin_7day_avg_bpm": None,
+            "change": change,
+        }
+        for n, change in enumerate(changes, start=1)
+    ]
+
+
+def _resting_body(*changes: Any, **fields: Any) -> dict[str, Any]:
+    body = {
+        "resting_hr": True,
+        "file_type": "monitoring_b",
+        "filter_applied": False,
+        "days": _resting_days(*changes),
+    }
+    return {**body, **fields}
+
+
+def _resting_body_without_days() -> dict[str, Any]:
+    body = _resting_body()
+    del body["days"]
+    return body
+
+
+def test_an_all_day_file_with_one_day_prints_the_resting_hr_line(install_mock_client, fit_file) -> None:
+    _replying(install_mock_client, 200, _resting_body("stored"))
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Resting HR: 1 days (stored 1, updated 0, unchanged 0)\n", repr(result.output)
+    assert "Traceback" not in result.output
+    assert "Ingested as session" not in result.output
+    assert result.exception is None, repr(result.exception)
+
+
+def test_an_all_day_file_with_two_days_counts_each_outcome(install_mock_client, fit_file) -> None:
+    _replying(install_mock_client, 200, _resting_body("updated", "unchanged"))
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Resting HR: 2 days (stored 0, updated 1, unchanged 1)\n", repr(result.output)
+    assert "Traceback" not in result.output
+    assert "Ingested as session" not in result.output
+    assert result.exception is None, repr(result.exception)
+
+
+def test_the_resting_hr_line_counts_days_and_the_three_outcomes_apart(install_mock_client, fit_file) -> None:
+    # Each of the four numbers differs, so none can stand in for another.
+    changes = ("unchanged", "stored", "unchanged", "updated", "unchanged", "updated")
+    _replying(install_mock_client, 200, _resting_body(*changes))
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Resting HR: 6 days (stored 1, updated 2, unchanged 3)\n", repr(result.output)
+
+
+def test_the_resting_hr_line_prints_no_day_and_no_figure(install_mock_client, fit_file) -> None:
+    # ``runcoach resting-hr`` shows the rows; this line only counts what the store did.
+    _replying(install_mock_client, 200, _resting_body("stored", "updated"))
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 0, result.output
+    for served in ("2034", "made-up watch", "settled", "monitoring_b", "21", "22", "bpm"):
+        assert served not in result.output, served
+
+
+def test_an_empty_list_of_days_is_counted_as_no_days(install_mock_client, fit_file) -> None:
+    # As ``runcoach sync`` reads the same reply: a list with no entry is readable and counts nothing.
+    _replying(install_mock_client, 200, _resting_body())
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Resting HR: 0 days (stored 0, updated 0, unchanged 0)\n", repr(result.output)
+
+
+WITHOUT_DAYS = "Error: API returned 200 for daily resting HR without a list of days\n"
+NOT_AN_OBJECT = "Error: API returned 200 for daily resting HR with a day that is not an object\n"
+UNKNOWN_CHANGE = "Error: API returned 200 for daily resting HR with an unknown change"
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        (_resting_body_without_days(), WITHOUT_DAYS),
+        (_resting_body(days=None), WITHOUT_DAYS),
+        (_resting_body(days={"change": "stored"}), WITHOUT_DAYS),
+        (_resting_body(days="stored"), WITHOUT_DAYS),
+        (_resting_body(days=1), WITHOUT_DAYS),
+        (_resting_body(days=["stored"]), NOT_AN_OBJECT),
+        (_resting_body(days=[None]), NOT_AN_OBJECT),
+        (_resting_body(days=[["stored"]]), NOT_AN_OBJECT),
+        (_resting_body(days=[{"change": "merged"}]), f"{UNKNOWN_CHANGE} 'merged'\n"),
+        (_resting_body(days=[{"day": "2034-03-01"}]), f"{UNKNOWN_CHANGE} None\n"),
+        (_resting_body(days=[{"change": None}]), f"{UNKNOWN_CHANGE} None\n"),
+        (_resting_body(days=[{"change": "Stored"}]), f"{UNKNOWN_CHANGE} 'Stored'\n"),
+        (_resting_body(days=[{"change": ["stored"]}]), f"{UNKNOWN_CHANGE} ['stored']\n"),
+        (_resting_body(days=[{"change": True}]), f"{UNKNOWN_CHANGE} True\n"),
+        # A good entry before a bad one does not make the reply readable.
+        (_resting_body("stored", "merged", "updated"), f"{UNKNOWN_CHANGE} 'merged'\n"),
+    ],
+    ids=[
+        "no days",
+        "days null",
+        "days an object",
+        "days a string",
+        "days a number",
+        "an entry a string",
+        "an entry null",
+        "an entry a list",
+        "change merged",
+        "no change",
+        "change null",
+        "change in another case",
+        "change a list",
+        "change a boolean",
+        "a good entry then a bad one",
+    ],
+)
+def test_a_resting_hr_reply_with_unreadable_days_is_an_error_not_a_traceback(
+    install_mock_client, fit_file, body: dict[str, Any], line: str
+) -> None:
+    """A reply whose ``days`` is not a list of objects each with one of the three outcomes is not
+    counted, in whole or in part: one error line naming what was wrong, exit 1, no traceback."""
+    _replying(install_mock_client, 200, body)
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 1, result.output
+    assert result.output == line, repr(result.output)
+    assert "Traceback" not in result.output
+    assert "Resting HR:" not in result.output
+    assert "Ingested as session" not in result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+
+
+@pytest.mark.parametrize("not_true", [False, None, 1, "true", [True]], ids=repr)
+def test_only_the_json_value_true_names_a_resting_hr_reply(
+    install_mock_client, fit_file, not_true: Any
+) -> None:
+    # As ``runcoach sync`` reads it: anything but true is the reply it otherwise is, here a skip.
+    body = _resting_body("stored", resting_hr=not_true, skipped=True, reason="non_activity")
+    _replying(install_mock_client, 200, body)
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Skipped: non_activity\n", repr(result.output)
+
+
+def test_a_201_is_a_session_whatever_else_its_body_says(install_mock_client, fit_file) -> None:
+    # As ``runcoach sync`` reads it: only a 200 can be the resting heart rate reply.
+    body = _resting_body("stored", session_id="abc-123", quality_flags=[])
+    _replying(install_mock_client, 201, body)
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Ingested as session abc-123 (quality flags: none)\n", repr(result.output)
+
+
+def test_a_resting_hr_reply_cannot_write_an_escape_or_a_second_line(install_mock_client, fit_file) -> None:
+    # No value of a readable reply is printed, so none can reach the terminal.
+    days = _resting_days("stored")
+    days[0].update(day="2034-03-01" + HOSTILE, watch="watch" + HOSTILE, state="settled" + HOSTILE)
+    _replying(install_mock_client, 200, _resting_body(days=days, file_type="monitoring_b" + HOSTILE))
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Resting HR: 1 days (stored 1, updated 0, unchanged 0)\n", repr(result.output)
+
+
+def test_an_unknown_change_cannot_write_an_escape_or_a_second_line(install_mock_client, fit_file) -> None:
+    _replying(install_mock_client, 200, _resting_body("stored" + HOSTILE))
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 1, result.output
+    assert "\x1b" not in result.output
+    assert "\x07" not in result.output
+    assert result.output.count("\n") == 1, repr(result.output)
+    assert result.output.startswith(f"{UNKNOWN_CHANGE} "), repr(result.output)
+    assert "Traceback" not in result.output
+
+
+def test_a_long_unknown_change_is_cut_in_the_error_line(install_mock_client, fit_file) -> None:
+    _replying(install_mock_client, 200, _resting_body("x" * 5000))
+
+    result = runner.invoke(app, ["ingest", str(fit_file)])
+
+    assert result.exit_code == 1, result.output
+    assert result.output.count("\n") == 1, repr(result.output)
+    assert len(result.output) < 400, len(result.output)

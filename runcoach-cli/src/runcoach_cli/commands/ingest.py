@@ -3,7 +3,12 @@
 Loads config (T008's guard), calls the API client's upload_fit (T018), and
 prints the returned session_id / quality_flags as human-readable text (with the
 replaced session's id when the API names one), or ``Skipped: <reason>`` when the
-API's 200 says the file stored nothing. This
+API's 200 says the file stored nothing. A 200 for a watch's all-day file whose
+daily resting heart rate the API read prints
+``Resting HR: N days (stored S, updated U, unchanged C)``: the days of the reply
+and what the store did for each, read as ``runcoach sync`` reads the same reply
+(``sync._day_changes``); a reply whose days cannot be read prints an error line
+and exits 1. The line prints no day and no figure. This
 command does no FIT-parsing or format validation itself -- that boundary
 belongs to the API (POST /sessions).
 """
@@ -15,6 +20,10 @@ import typer
 from runcoach_cli import config
 from runcoach_cli.api_client import ApiUnreachableError, upload_fit
 from runcoach_cli.commands.sessions import _printable
+from runcoach_cli.commands.sync import DAY_CHANGES, _day_changes
+
+# The one line of an all-day file whose daily resting heart rate the API read: counts only.
+RESTING_HR_LINE = "Resting HR: {days} days (stored {stored}, updated {updated}, unchanged {unchanged})"
 
 
 def ingest(
@@ -50,6 +59,19 @@ def ingest(
         raise typer.Exit(code=1)
 
     body = resp.json()
+    if resp.status_code == 200 and body.get("resting_hr") is True:
+        # A watch's all-day file whose daily resting heart rate the API read: no session was
+        # stored, so the body names none. Its days are read by the rule ``runcoach sync`` reads
+        # the same reply by; a reply that rule cannot read is reported, never counted in part.
+        changes, problem = _day_changes(body)
+        if problem:
+            typer.echo(_printable(f"Error: API returned 200 for daily resting HR {problem}"), err=True)
+            raise typer.Exit(code=1)
+        stored, updated, unchanged = (changes.count(change) for change in DAY_CHANGES)
+        typer.echo(
+            RESTING_HR_LINE.format(days=len(changes), stored=stored, updated=updated, unchanged=unchanged)
+        )
+        return
     if body.get("skipped"):
         # A file that stored nothing. Every reason prints the same way, so a reason the
         # CLI does not know by name still prints, with control characters as ?.
