@@ -445,6 +445,9 @@ def test_a_resting_hr_reply_with_unreadable_days_is_an_error_not_a_traceback(
 
     assert result.exit_code == 1, result.output
     assert result.output == line, repr(result.output)
+    # The error line goes to stderr: ``output`` holds both streams, so it alone cannot tell.
+    assert result.stderr == line, repr(result.stderr)
+    assert result.stdout == "", repr(result.stdout)
     assert "Traceback" not in result.output
     assert "Resting HR:" not in result.output
     assert "Ingested as session" not in result.output
