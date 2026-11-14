@@ -126,11 +126,17 @@ and nothing is stored: the command prints the API's reply and exits 1. Given wit
 that holds no usable reading, the reply is the same 400 as without the option.
 
 **Loading the days already on disk.** With the updated API and CLI running, import the whole
-account export again, as Garmin delivered it (its runs, captures and nights read `Already
+account export again, as Garmin delivered it (its runs and resting captures read `Already
 stored`), then sync the days since the export was made:
 
     runcoach import <the export>
     runcoach sync --since 2026-10-10
+
+The export's nights read `Already stored` too when the export has been imported since the release
+that added nights to the import: the section "2026-10-21 through 2026-10-22 — Sprint 021: Overnight
+HRV from the watch's HRV_STATUS files" below. Otherwise this import stores each night the store does
+not hold yet, and that section says what the stored nights change. The daily resting heart rate rows
+cause none of that change: no metric reads them.
 
 `<the export>` is the path of the export's zip. Measured on this export (exported 2026-10-10) at
 sprint planning, into a store with no resting heart rate rows, the import should give these counts,

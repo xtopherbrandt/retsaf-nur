@@ -36,6 +36,7 @@ The same holds for every sentence that tells the reader to run a command.
 from __future__ import annotations
 
 import re
+import textwrap
 from pathlib import Path
 
 import yaml
@@ -66,6 +67,17 @@ NOT_REVISITED = "later runs do not return for it: it would fail the same way aga
 INGEST_LINE = "Resting HR: {days} days (stored {stored}, updated {updated}, unchanged {unchanged})"
 #: The reason in the API's 400 for a file with no session, as the API's mapping holds it.
 NO_SESSION = "no session or sport message found -- cannot determine sport"
+
+#: The withdrawn claim of the backfill import: the export's nights read ``Already stored`` with no
+#: condition. First its words, then the sentence that carried it, wrapped as the CHANGELOG had it.
+WITHDRAWN_NIGHTS_CLAIM = "its runs, captures and nights read `Already stored`"
+WITHDRAWN_NIGHTS_SENTENCE_AS_WRAPPED = (
+    "**Loading the days already on disk.** With the updated API and CLI running, import the whole\n"
+    "account export again, as Garmin delivered it (its runs, captures and nights read `Already\n"
+    "stored`), then sync the days since the export was made:\n"
+)
+#: The condition under which the export's nights read ``Already stored`` at the backfill import.
+NIGHTS_CONDITION = "when the export has been imported since the release that added nights to the import"
 
 #: The days of the athlete's export whose row stays not final, and the day the backfill settles.
 STAY_NOT_FINAL = {
@@ -150,6 +162,32 @@ def _notes() -> list[str]:
         _note("2.3.6", "Note the boundary with the athlete profile"),
         _note("2.7.2", "Independent of any API"),
     ]
+
+
+def _nights_release_heading() -> str:
+    """The ``## `` heading of the release that added nights to the import, as the CHANGELOG writes
+    it: the one entry with a part on loading the nights already on disk. It opens with its dates."""
+    holding = [
+        entry
+        for entry in re.split(r"(?m)^## ", _read(CHANGELOG))[1:]
+        if "\n**Loading the nights already on disk.**" in entry
+    ]
+    assert len(holding) == 1, len(holding)
+    heading = holding[0].split("\n", 1)[0].strip()
+    assert A_DAY.match(heading), heading
+    return heading
+
+
+def _says_the_nights_read_already_stored_without_a_condition(text: str) -> bool:
+    """True when a sentence of ``text`` (flattened here) says the nights read ``Already stored``
+    and does not carry the condition, an import of the export since the nights release. A
+    sentence ends at a full stop or a colon followed by a space."""
+    for sentence in re.split(r"(?<=[.:]) ", _flat(text)):
+        if re.search(r"\bnights\b[^.]*\bread `Already stored`", sentence) and (
+            NIGHTS_CONDITION not in sentence
+        ):
+            return True
+    return False
 
 
 def _cli_source(name: str) -> str:
@@ -324,6 +362,56 @@ def test_the_changelog_gives_the_backfill_commands_and_the_expected_counts() -> 
     assert "Resting HR files: X of N" in lines
     assert "Resting HR: N files (days stored S, updated U, unchanged C)" in lines
     assert "directly before `Non-activity files: N`" in lines
+
+
+def test_the_changelog_says_when_the_exports_nights_read_already_stored() -> None:
+    """The backfill import of the part "Loading the days already on disk.": the export's runs and
+    resting captures read ``Already stored`` whatever the store's history, and its nights only
+    when the export has been imported since the release that added nights to the import;
+    otherwise the import stores them. That release is named by its own dated heading, read here
+    from the CHANGELOG, so the pointer must resolve. The import's ``ingest_night`` bears the two
+    cases out: a night whose id the store holds is ``already_stored``, any other is written.
+
+    The withdrawn sentence said the nights read ``Already stored`` with no condition. It is
+    looked for three ways, each on flattened text: by its words, by what the import sentence's
+    parenthesis lists, and by any sentence that says so of the nights without the condition. The
+    first is shown to need the flattening: as the CHANGELOG wrapped the sentence a plain search
+    misses it, and under any other wrap the flattened search still finds it.
+    """
+    part = _part("Loading the days already on disk.")
+    assert WITHDRAWN_NIGHTS_CLAIM not in part
+    assert WITHDRAWN_NIGHTS_CLAIM not in WITHDRAWN_NIGHTS_SENTENCE_AS_WRAPPED
+    assert _says_the_nights_read_already_stored_without_a_condition(WITHDRAWN_NIGHTS_SENTENCE_AS_WRAPPED)
+    for width in range(20, 121):
+        again = textwrap.fill(_flat(WITHDRAWN_NIGHTS_SENTENCE_AS_WRAPPED), width)
+        assert WITHDRAWN_NIGHTS_CLAIM in _flat(again), width
+        assert _says_the_nights_read_already_stored_without_a_condition(again), width
+    assert not _says_the_nights_read_already_stored_without_a_condition(part)
+
+    # What reads `Already stored` whatever the store's history: the runs and the captures only.
+    listed = re.findall(r"as Garmin delivered it \((.*?)\), then sync", part)
+    assert listed == ["its runs and resting captures read `Already stored`"], listed
+
+    # The nights: the condition, the release it names, and what the import does otherwise.
+    release = _nights_release_heading()
+    assert (
+        "The export's nights read `Already stored` too when the export has been imported since "
+        f'the release that added nights to the import: the section "{release}" below.'
+    ) in part
+    assert (
+        "Otherwise this import stores each night the store does not hold yet, "
+        "and that section says what the stored nights change."
+    ) in part
+    assert "The daily resting heart rate rows cause none of that change: no metric reads them." in part
+
+    # The paragraph on the nights writes no number of its own: its only digits are the heading's.
+    paragraphs = [
+        _flat(block)
+        for block in re.split(r"\n[ \t]*\n", _section_text())
+        if block.startswith("The export's nights read ")
+    ]
+    assert len(paragraphs) == 1, len(paragraphs)
+    assert not re.search(r"\d", paragraphs[0].replace(release, "")), "a number in the paragraph on the nights"
 
 
 def test_the_changelog_limits_the_import_report_line_to_a_garmin_export() -> None:
