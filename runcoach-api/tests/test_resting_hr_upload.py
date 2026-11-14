@@ -34,6 +34,7 @@ and the rows are read with ``db.list_resting_hr`` and compared with every column
 from __future__ import annotations
 
 import importlib.util
+import struct
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -43,6 +44,7 @@ from fastapi.testclient import TestClient
 from runcoach_api import db
 from runcoach_api.ingestion import fit_parser
 from runcoach_api.ingestion.daily_resting_hr import day_readings
+from runcoach_api.ingestion.exceptions import FitParseFailure
 from runcoach_api.main import app
 
 TESTS = Path(__file__).parent
@@ -601,6 +603,72 @@ def test_a_file_whose_crc_does_not_match_is_400_and_writes_no_row(byte: int, dat
     assert response.json()["detail"].startswith("file could not be parsed: mismatching CRC in FIT footer")
     assert _rows() == []
     assert _sessions() == 0
+
+
+# The raw local time 0x10000000 is the one value the FIT profile names (``min``) for a
+# ``local_date_time`` field: the decoder adds that name to an integer and raises a plain TypeError.
+PROFILE_MIN_LOCAL_TIME = 0x10000000
+PROFILE_MIN_DETAIL = (
+    "file could not be parsed: the decoder refused a field value: "
+    "unsupported operand type(s) for +: 'int' and 'str'"
+)
+
+
+def _local_time_at_profile_min() -> bytes:
+    """The made-up watch's settled reading after a ``monitoring_info`` whose local time is 0x10000000."""
+    return built.monitoring_file(
+        BUILT_SERIAL,
+        BUILT_PRODUCT,
+        BUILT_CREATED,
+        [
+            built.MonitoringInfo(LOCAL_NOON_4TH - BUILT_OFFSET, PROFILE_MIN_LOCAL_TIME),
+            built.Reading(LOCAL_MIDNIGHT_5TH - BUILT_OFFSET, BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM),
+        ],
+    )
+
+
+@pytest.mark.parametrize("data", [None, SWITCH], ids=["plain", "switch"])
+def test_a_local_time_the_decoder_refuses_is_400_and_writes_no_row(data: dict | None) -> None:
+    """A field value the decoder raises a TypeError on is a refused file, not a 500."""
+    with TestClient(app) as client:
+        response = _post(client, _local_time_at_profile_min(), data)
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": PROFILE_MIN_DETAIL}
+    assert _rows() == []
+    assert _sessions() == 0
+
+
+def test_the_local_times_beside_the_profile_min_are_read() -> None:
+    """The neighbours of 0x10000000 decode: the refusal is that one value, not a range."""
+    for local in (PROFILE_MIN_LOCAL_TIME - 1, PROFILE_MIN_LOCAL_TIME + 1):
+        raw = built.monitoring_file(
+            BUILT_SERIAL,
+            BUILT_PRODUCT,
+            BUILT_CREATED,
+            [
+                built.MonitoringInfo(LOCAL_NOON_4TH - BUILT_OFFSET, local),
+                built.Reading(LOCAL_MIDNIGHT_5TH - BUILT_OFFSET, BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM),
+            ],
+        )
+        assert len(day_readings(fit_parser.decode(raw))) == 1
+
+
+#: A reading whose timestamp field is declared as an array of two, or as a string.
+MISSHAPEN_STAMPS = {
+    "array of two": (253, rule_pins.UINT32, struct.pack("<2I", rule_pins.NOON, rule_pins.NOON)),
+    "string": (253, rule_pins.STRING, b"12345\x00"),
+}
+
+
+@pytest.mark.parametrize("stamp", sorted(MISSHAPEN_STAMPS))
+def test_a_date_field_of_another_shape_is_a_parse_failure(stamp: str) -> None:
+    raw = rule_pins.raw_file(
+        rule_pins.FILE_ID,
+        rule_pins.INFO,
+        rule_pins.hr_data(MISSHAPEN_STAMPS[stamp], rule_pins.WEEK, rule_pins.DAY),
+    )
+    with pytest.raises(FitParseFailure, match="^the decoder refused a field value: "):
+        fit_parser.decode(raw)
 
 
 @pytest.mark.parametrize("route", sorted(ROUTES))

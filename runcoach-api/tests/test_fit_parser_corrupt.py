@@ -29,6 +29,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from runcoach_api import db
+from runcoach_api.ingestion import fit_parser
 from runcoach_api.ingestion.exceptions import FitParseFailure
 from runcoach_api.ingestion.fit_parser import decode
 from runcoach_api.main import app
@@ -285,3 +286,46 @@ def test_a_date_time_beyond_time_t_is_a_400_on_attach_laps(value: int) -> None:
         )
         _assert_unparseable_400(response)
         assert _lap_rows(session_id) == before
+
+
+# ---------------------------------------------------------------------------
+# A local_date_time field at 0x10000000, the value the FIT profile names
+# ``min``: fitdecode adds that name to an integer and raises a plain
+# TypeError, which the decode wrapper turns into the 400 any refused field
+# value gets, on the activity path as on the monitoring one.
+# ---------------------------------------------------------------------------
+
+ACTIVITY, LOCAL_TIMESTAMP = 34, 5
+PROFILE_MIN_LOCAL_TIME = 0x10000000
+
+
+def _activity_local_time_at_profile_min() -> bytes:
+    """The real fixture with ``activity.local_timestamp`` set to 0x10000000."""
+    fit_patch = _load_support("fit_patch")
+    return fit_patch.set_field(_real_fixture_bytes(), ACTIVITY, LOCAL_TIMESTAMP, PROFILE_MIN_LOCAL_TIME)
+
+
+def test_a_local_time_the_decoder_refuses_is_a_parse_failure() -> None:
+    with pytest.raises(FitParseFailure, match="^the decoder refused a field value: "):
+        decode(_activity_local_time_at_profile_min())
+
+
+def test_a_local_time_the_decoder_refuses_is_a_400_on_upload() -> None:
+    raw = _activity_local_time_at_profile_min()
+    with TestClient(app) as client:
+        for data in (None, {"runs_and_captures_only": "true"}):
+            response = client.post("/sessions", files={"file": ("min.fit", raw)}, data=data)
+            assert response.status_code == 400, response.text
+            assert response.json() == {
+                "detail": "file could not be parsed: the decoder refused a field value: "
+                "unsupported operand type(s) for +: 'int' and 'str'"
+            }
+        assert _session_count() == 0
+
+
+def test_a_type_error_of_the_frame_loop_itself_is_not_a_parse_failure(monkeypatch) -> None:
+    """Only the decoder's read of a frame is mapped: a TypeError the loop's own counting raises
+    (here a ceiling that is not a number) escapes as the bug it is, not as a 400."""
+    monkeypatch.setattr(fit_parser, "MAX_DATA_MESSAGES", None)
+    with pytest.raises(TypeError):
+        decode(_real_fixture_bytes())

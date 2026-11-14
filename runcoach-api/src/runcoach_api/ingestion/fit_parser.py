@@ -204,7 +204,10 @@ def decode(raw: bytes) -> list[fitdecode.FitDataMessage]:
             ``ValueError`` on Linux: the message names the
             ``date_time`` field), or the decoder raises any other plain
             ``ValueError`` (a field definition of size 0: the message
-            says only that a field value was refused).
+            says only that a field value was refused), or the decoder
+            raises a ``TypeError`` while reading a frame (a
+            ``local_date_time`` field at 0x10000000, or a date field
+            written as an array or a string: the same message).
         TooManyRecordsError: the stream passes one of the three
             ceilings -- more than ``MAX_RECORD_MESSAGES`` ``record``
             messages, more than ``MAX_DATA_MESSAGES`` data messages of
@@ -238,7 +241,20 @@ def decode(raw: bytes) -> list[fitdecode.FitDataMessage]:
             check_crc=fitdecode.CrcCheck.RAISE,
             error_handling=fitdecode.ErrorHandling.RAISE,
         ) as reader:
-            for frame in reader:
+            frames = iter(reader)
+            while True:
+                try:
+                    frame = next(frames)
+                except StopIteration:
+                    break
+                except TypeError as exc:
+                    # Only the decoder's own read of the next frame is wrapped: a
+                    # TypeError from the counting and appending below stays a bug.
+                    # fitdecode raises one while converting a date field it cannot
+                    # convert: a local_date_time at 0x10000000, whose profile name
+                    # ('min') it adds to an integer, or a date field written as an
+                    # array or a string.
+                    raise FitParseFailure(f"the decoder refused a field value: {exc}") from exc
                 if isinstance(frame, fitdecode.FitDataMessage):
                     data_message_count += 1
                     if data_message_count > MAX_DATA_MESSAGES:
