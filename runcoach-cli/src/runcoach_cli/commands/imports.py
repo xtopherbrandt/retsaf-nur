@@ -38,8 +38,8 @@ is not an object holding those four whole numbers makes the report unparseable. 
 never prints the line and does not read the key. While polling, when ``progress`` carries a
 ``monitoring_files_total`` greater than 0, the command prints ``Resting HR files: X of N`` each time
 ``monitoring_files_processed`` has passed a multiple of ``RESTING_HR_PROGRESS_STEP`` since the last
-such line (the API writes that count every 200 files, so a poll can skip a multiple: X is the count
-the poll served), and, when the job ends with the count past the last line, that final count once.
+such line (the API writes that count with every file that has a reading or fails, and at least
+every 200 other files, so a poll can skip a multiple: X is the count the poll served), and, when the job ends with the count past the last line, that final count once.
 No such line is printed when either field is absent or null or the total is 0.
 
 Exit codes: 0 when the import ends ``completed`` (failed rows included); 1 when it ends ``failed`` or
