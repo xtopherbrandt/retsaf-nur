@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-11-11 through 2026-11-14 — Sprint 028: Daily resting heart rate from the watch's all-day files
+
 ### Daily resting heart rate from the watch's all-day files
 
 F036: through the day the watch writes all-day files (FIT `file_id.type` `monitoring_b`), and some
