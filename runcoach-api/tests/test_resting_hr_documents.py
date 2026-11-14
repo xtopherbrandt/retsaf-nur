@@ -57,9 +57,10 @@ A_DAY = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 #: The two limits a later reader needs, as both notes state them.
 CLOCK_LIMIT = (
     "the rows are dated by the watch's own clock while runs are dated by `athlete_timezone`, "
-    "so on a travel day the two calendars can differ by a day"
+    "so on any day the watch's clock is in another zone (the row's `utc_offset_s` differs from that "
+    "zone's offset), the whole of a trip and not only the day of travel, the two calendars can differ by a day"
 )
-WATCH_LIMIT = "the level steps across a watch change, so compare within one watch"
+WATCH_LIMIT = "the level steps across a watch change, so compare within one `watch_serial`"
 
 #: What a sync's ``Failed:`` line says of a file it will not go back for, as ``sync.py`` holds it.
 NOT_REVISITED = "later runs do not return for it: it would fail the same way again"
@@ -279,25 +280,27 @@ def test_the_changelog_explains_settled_and_not_final() -> None:
     assert "when a later sync downloads that day's zip again" in part
 
 
-def test_the_changelog_states_the_watch_clock_and_the_travel_day_limit() -> None:
-    """A row is dated by the watch's own clock and a run by ``athlete_timezone``; no zone and no
-    time of day is written."""
-    part = _part("The watch's clock and travel days.")
+def test_the_changelog_states_the_watch_clock_and_the_other_zone_limit() -> None:
+    """A row is dated by the watch's own clock and a run by ``athlete_timezone``, on every day the
+    two zones differ and not only a day of travel; no zone and no time of day is written."""
+    part = _part("The watch's clock and other time zones.")
     assert "A row's `day` is the local day by the watch's own clock" in part
     assert "No configured time zone is read" in part
     assert (
-        "Runs are dated by `athlete_timezone`, so on a travel day the two calendars can differ by a day"
-        in part
+        "Runs are dated by `athlete_timezone`, so on any day the watch's clock is in another zone (the "
+        "row's `utc_offset_s` differs from that zone's offset), the whole of a trip and not only the day of "
+        "travel, the two calendars can differ by a day" in part
     )
     _no_reading(part)
 
 
 def test_the_changelog_says_one_row_per_watch_and_values_as_written() -> None:
-    """Two watches on one day keep two rows; rows are compared within one watch; no figure is
-    judged or changed."""
+    """Two watches on one day keep two rows; rows are compared within one ``watch_serial``, as a
+    replacement watch of the same model has the same ``watch`` name; no figure is judged or changed."""
     part = _part("One row per watch, values as written.")
     assert "has two rows, one per watch, and both are kept" in part
-    assert "The level steps across a watch change, so compare rows within one watch" in part
+    assert "The level steps across a watch change, so compare rows within one `watch_serial`" in part
+    assert "a replacement watch of the same model has the same `watch` name" in part
     assert "The figures are stored as the watch wrote them" in part
     assert "no plausibility range is applied and no figure is changed" in part
 

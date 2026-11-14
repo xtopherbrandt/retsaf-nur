@@ -2946,12 +2946,14 @@ def list_resting_hr(
 
     The two figures are Garmin's own, as the watch wrote them: stored and shown, and read by no
     metric. A ``not_final`` row is a reading from before the day closed; it is replaced when the
-    closing reading arrives.
+    closing reading arrives. A day whose closing reading never arrives (no file holds it, or the
+    file is damaged) stays ``not_final`` for good, as eight days of the account export do.
 
     Two limits for a reader of the rows. A row is dated by the watch's own clock, while runs are
-    dated by the configured time zone (``athlete_timezone``), so on travel days the two calendars
-    can differ by a day. And the level steps down across the watch change, so compare within one
-    watch, not across the two.
+    dated by the configured time zone (``athlete_timezone``), so on any day the watch's clock is in
+    another zone (the row's ``utc_offset_s`` differs from that zone's offset), the whole of a trip
+    and not only the day of travel, the two calendars can differ by a day. And the level steps down
+    across the watch change, so compare within one ``watch_serial``, not across the two.
 
     A ``since`` or ``until`` that is not a ``YYYY-MM-DD`` calendar date is a 422 on that
     parameter; ``since`` after ``until`` is a 422 on ``since``."""

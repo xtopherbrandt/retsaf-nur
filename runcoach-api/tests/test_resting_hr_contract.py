@@ -351,14 +351,20 @@ VALIDATION_422 = {"$ref": "#/components/responses/RequestValidationError"}
 THE_TWO_LIMITS = (
     (
         "A row is dated by the watch's own clock, while runs are dated by the configured time zone "
-        "(athlete_timezone), so on travel days the two calendars can differ by a day."
+        "(athlete_timezone), so on any day the watch's clock is in another zone (the row's utc_offset_s "
+        "differs from that zone's offset), the whole of a trip and not only the day of travel, the two "
+        "calendars can differ by a day."
     ),
-    "the level steps down across the watch change, so compare within one watch, not across the two.",
+    "the level steps down across the watch change, so compare within one watch_serial, not across the two.",
 )
 #: What the description also says: whose the figures are, and what becomes of a not-final row.
 ALSO_STATED = (
     "The two figures are Garmin's own, as the watch wrote them: stored and shown, and read by no metric.",
     "A not_final row is a reading from before the day closed; it is replaced when the closing reading arrives.",
+    (
+        "A day whose closing reading never arrives (no file holds it, or the file is damaged) stays not_final "
+        "for good, as eight days of the account export do."
+    ),
 )
 
 
@@ -472,7 +478,8 @@ def test_the_tag_is_in_the_top_level_list() -> None:
 def test_the_description_states_the_two_limits() -> None:
     """The operation's description says, in the contract and in the served document (the route's
     docstring), the two limits of reference section 7, that the two figures are Garmin's own and
-    that a ``not_final`` row is replaced when the closing reading arrives. It is plain ASCII and
+    that a ``not_final`` row is replaced when the closing reading arrives or, when none ever does,
+    stays so for good. It is plain ASCII and
     holds no figure: the only numbers in it are the feature's, the section's and the 422."""
     documents = (
         ("contract", _contract()["paths"][LIST_PATH]["get"]["description"]),

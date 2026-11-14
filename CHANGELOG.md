@@ -31,17 +31,19 @@ starts no later than the day before the newest stored run, capture or night, or,
 holds none of them, no later than 29 days before today. `runcoach sync --since <day>` reaches an
 earlier day.
 
-**The watch's clock and travel days.** A row's `day` is the local day by the watch's own clock:
-each all-day file records how far the watch's clock stood from UTC, and a reading is dated by the
-offset in force when it was written (the row's `utc_offset_s`). No configured time zone is read.
-Runs are dated by `athlete_timezone`, so on a travel day the two calendars can differ by a day.
-Nothing joins the rows to runs in this release.
+**The watch's clock and other time zones.** A row's `day` is the local day by the watch's own
+clock: each all-day file records how far the watch's clock stood from UTC, and a reading is dated by
+the offset in force when it was written (the row's `utc_offset_s`). No configured time zone is
+read. Runs are dated by `athlete_timezone`, so on any day the watch's clock is in another zone (the
+row's `utc_offset_s` differs from that zone's offset), the whole of a trip and not only the day of
+travel, the two calendars can differ by a day. Nothing joins the rows to runs in this release.
 
 **One row per watch, values as written.** A day on which two watches each wrote a reading has two
 rows, one per watch, and both are kept: nothing picks one or averages them. Each row names its
 watch (`watch`, for example `fr235` or `fr945_lte`). The level steps across a watch change, so
-compare rows within one watch, not across two; the release marks no such step. The figures are
-stored as the watch wrote them: no plausibility range is applied and no figure is changed.
+compare rows within one `watch_serial`, not across two (a replacement watch of the same model has
+the same `watch` name); the release marks no such step. The figures are stored as the watch wrote
+them: no plausibility range is applied and no figure is changed.
 
 **`runcoach resting-hr`.** The command prints the stored rows:
 

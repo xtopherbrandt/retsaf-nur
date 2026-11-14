@@ -707,7 +707,9 @@ class RestingHrRow(BaseModel):
     state: Literal["settled", "not_final"] = Field(
         description=(
             "`settled`: the reading the watch wrote at local midnight, closing the day. `not_final`: a reading "
-            "from earlier in the day, replaced when the closing reading arrives."
+            "from earlier in the day, replaced when the closing reading arrives; a day whose closing reading "
+            "never arrives (no file holds it, or the file is damaged) stays `not_final` for good, as eight "
+            "days of the account export do."
         )
     )
     garmin_day_bpm: int = Field(description="The day's own resting heart rate as the watch wrote it, in bpm.")
