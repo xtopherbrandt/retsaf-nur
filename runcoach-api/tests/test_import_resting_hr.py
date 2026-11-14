@@ -1029,3 +1029,17 @@ def test_a_held_file_is_removed_once_it_has_been_read(
     assert report["status"] == "completed", report["error"]
     assert left == [2, 1, 0]
     assert not work.exists()
+
+
+def test_a_file_that_outranks_the_stored_day_is_counted_updated(isolated_data_dir: Path, tmp_path: Path) -> None:
+    """The daytime file (not final) is read first and stored; the settled file of the same watch and
+    day is read second and replaces the row, so the import counts one day updated, none unchanged."""
+    inner = _zip([_entry(DAYTIME), _entry(SETTLED)])
+    report = _import(isolated_data_dir, _archive(tmp_path, [(OWN, inner)]))
+    assert report["counts"]["resting_hr"] == {
+        "files": 2,
+        "days_stored": 1,
+        "days_updated": 1,
+        "days_unchanged": 0,
+    }
+    assert _table(isolated_data_dir) == _rows_of(SETTLED)
