@@ -20,8 +20,8 @@ driven through the command:
 | any of the above on a Strava body (``source`` ``strava``) | no line: the Strava report does not read the key |
 
 The progress line, ``Resting HR files: X of N``, by the ``monitoring_files_processed`` each poll
-serves (the step is 2,000; the API writes its progress every 200 files, so a poll can skip a
-multiple):
+serves (the step is 2,000; the API writes its progress with every file that has a reading or fails,
+and at least every 200 other files, so a poll can skip a multiple):
 
 | polled counts, total | printed |
 |---|---|
