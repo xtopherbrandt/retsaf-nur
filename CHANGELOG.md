@@ -200,12 +200,15 @@ file is damaged: every one decodes to its end.
 ### Fixes
 
 - **A date field the decoder cannot convert is now a 400, not a 500.** A file with a local date-time
-  field whose raw value is exactly `0x10000000`, or a date field written as an array or a string, is
-  answered with a 400 `file could not be parsed: the decoder refused a field value: ...` on every
-  upload route (`POST /sessions` for activities and all-day files alike, with or without
-  `runs_and_captures_only`, and `PUT /sessions/{id}/laps`), and nothing is written. It was a bare
-  500. `runcoach import` of a Garmin export lists such a file failed with status 400, where it
-  had no status before.
+  field whose raw value is exactly `0x10000000`, or a date field after `file_id` written as an array
+  or a string, is answered with a 400 `file could not be parsed: the decoder refused a field value:
+  ...` on every upload route (`POST /sessions` for activities and all-day files alike, with or
+  without `runs_and_captures_only`, and `PUT /sessions/{id}/laps`), and nothing is written. It was a
+  bare 500. `runcoach import` of a Garmin export lists such a file failed with status 400, where it
+  had no status before. A `file_id.time_created` of that shape is refused by the `file_id` screen,
+  as before this fix: `runcoach import` lists the file failed with no status and the detail
+  `file_id could not be read: ...`, and `POST /sessions` answers a 400 with that detail with
+  `runs_and_captures_only` and the 400 above without it.
 
 ### Migration required
 
