@@ -8,6 +8,7 @@ from runcoach_cli.commands import (
     init,
     loads,
     profile,
+    response,
     resting_hr,
     sessions,
     state,
@@ -46,6 +47,7 @@ app.add_typer(loads_app, name="loads")
 app.add_typer(sync.sync_app, name="sync")
 app.add_typer(goal.goal_app, name="goal")
 app.add_typer(episodes.episodes_app, name="episodes")
+app.add_typer(response.response_app, name="response")
 
 
 def main():

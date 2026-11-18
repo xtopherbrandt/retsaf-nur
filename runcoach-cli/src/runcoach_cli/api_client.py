@@ -316,6 +316,19 @@ def recompute_session_load(base_url: str, session_id: str) -> httpx.Response:
         raise ApiUnreachableError(base_url) from exc
 
 
+def recompute_session_response(base_url: str, session_id: str) -> httpx.Response:
+    """Call POST {base_url}/sessions/{session_id}/response/recompute and return the raw response.
+
+    The body is the session's new steady-stretch response row. It reads the session's records, so
+    it gets ``RECOMPUTE_TIMEOUT`` as the load recompute does. Only network-layer failures (timeouts
+    included) are translated into ApiUnreachableError; status and body are the caller's job.
+    """
+    try:
+        return client.post(f"{base_url}/sessions/{session_id}/response/recompute", timeout=RECOMPUTE_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
 def upload_fit_bytes(base_url: str, data: bytes, *, runs_and_captures_only: bool = True) -> httpx.Response:
     """Upload ``data`` as the multipart part ``file`` of POST {base_url}/sessions.
 
