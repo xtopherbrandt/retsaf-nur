@@ -1,0 +1,402 @@
+"""The store half of F037: the ``session_response`` row ``db.persist`` saves, its recompute and its
+range read (F037 AC8, AC4 as stored; reference section 7).
+
+**The fixture** is ``strap_run_hrv.fit``, whose row in ``fixtures/README.md`` reads kind ``run``,
+1 Hz, FR945 LTE with an HRM-Pro Plus, run proof ``yes``. It is the repo's one 1 Hz chest-strap run;
+it scores ``computed`` with 37 steady minutes and 14 band minutes, too few for decoupling (no repo
+fixture reaches 20 band minutes; the decoupling path is pinned on constructed streams in the
+summary module's own tests).
+
+**The oracle** for the saved body is ``steady_response.summarize`` run here over the stored rows,
+read back through ``read_session_feature_inputs`` and ``session_features.segment_rows``: the row is
+checked to be that module's summary of what the store holds, not re-derived. The rules themselves
+are pinned in the summary module's tests.
+
+**The fault rows** (ruling R6) patch the seam ``db._session_response_body``, never the wrapper
+``db._save_session_response``: a summary that raises leaves the session, its records, its load and
+its laps stored, writes no row, and logs the session id; the connection stays usable and the next
+upload on it saves its row. A seam that returns None for a running session, and a body that is not
+JSON (a nan value), are faults too.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from runcoach_api import db
+from runcoach_api.metrics import session_features, steady_response
+from runcoach_api.main import app
+from runcoach_api.models import Session
+
+FIXTURES = Path(__file__).parent / "fixtures"
+STRAP_RUN = "strap_run_hrv.fit"
+CHILD_TABLES = ("records", "rr_intervals", "quarantine_sidecar", "session_loads", "laps", "workout_steps")
+
+
+def _upload(client: TestClient, name: str = STRAP_RUN) -> str:
+    response = client.post("/sessions", files={"file": (name, (FIXTURES / name).read_bytes())})
+    assert response.status_code == 201, response.text
+    return response.json()["session_id"]
+
+
+def _rows() -> list[dict]:
+    conn = db.get_connection()
+    try:
+        return [
+            {
+                "session_id": row["session_id"],
+                "rules_version": row["rules_version"],
+                "status": row["status"],
+                "body": json.loads(row["body"]),
+            }
+            for row in conn.execute("SELECT session_id, rules_version, status, body FROM session_response")
+        ]
+    finally:
+        conn.close()
+
+
+def _row(session_id: str) -> dict | None:
+    found = [row for row in _rows() if row["session_id"] == session_id]
+    assert len(found) <= 1
+    return found[0] if found else None
+
+
+def _stored(session_id: str) -> dict[str, object]:
+    """Each child table's row count for the session, plus whether the session row is there and its
+    ``laps_read_at``."""
+    conn = db.get_connection()
+    try:
+        out: dict[str, object] = {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id = ?", (session_id,)).fetchone()[0]
+            for table in CHILD_TABLES
+        }
+        row = conn.execute("SELECT laps_read_at FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+        out["session"] = row is not None
+        out["laps_read_at_set"] = row is not None and row["laps_read_at"] is not None
+        return out
+    finally:
+        conn.close()
+
+
+def _module_summary(session_id: str) -> dict | None:
+    """``summarize`` over the stored session and records, read independently of the seam."""
+    conn = db.get_connection()
+    try:
+        row = conn.execute(
+            "SELECT session_id, sport, recording_interval, hr_source FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        session = dict(row)
+
+        def load_segments():
+            feature_session, records = db.read_session_feature_inputs(conn, session_id)
+            return session_features.segment_rows(feature_session, records)
+
+        return steady_response.summarize(session, load_segments)
+    finally:
+        conn.close()
+
+
+def _session(n: int, **fields) -> Session:
+    base = {
+        "session_id": f"s-response-{n}",
+        "sport": "running",
+        "source_vendor": "garmin",
+        "start_time": f"2026-11-{n:02d}T07:00:00+00:00",
+        "source_device": "fr945",
+    }
+    base.update(fields)
+    return Session(**base)
+
+
+def _persist(conn, session: Session) -> None:
+    db.persist(conn, session, [], [], {})
+
+
+@pytest.fixture
+def store():
+    db.get_connection().close()
+    conn = db.get_connection()
+    db.init_schema(conn)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+# --- AC8: POST /sessions saves the row --------------------------------------------------------------
+
+
+def test_ac8_post_sessions_stores_one_row_at_rules_version_1() -> None:
+    with TestClient(app) as client:
+        session_id = _upload(client)
+    rows = _rows()
+    print(
+        f"{STRAP_RUN}: rows {len(rows)}; status {rows[0]['status']}; steady {rows[0]['body']['steady_minutes']}; "
+        f"band {rows[0]['body']['band_minutes']}; decoupling {rows[0]['body']['decoupling_pct']} "
+        f"({rows[0]['body']['decoupling_unavailable']})"
+    )
+    assert [row["session_id"] for row in rows] == [session_id]
+    row = rows[0]
+    assert row["rules_version"] == 1 == steady_response.RULES_VERSION
+    assert row["status"] == "computed" == row["body"]["status"]
+    assert row["body"]["rules_version"] == 1
+    assert row["body"]["steady_minutes"] == 37
+    assert row["body"]["band_minutes"] == 14 == len(row["body"]["band"])
+    assert row["body"]["decoupling_pct"] is None
+    assert row["body"]["decoupling_unavailable"] == "too_few_band_minutes"
+
+
+def test_the_saved_row_equals_the_module_summary_of_the_stored_records() -> None:
+    with TestClient(app) as client:
+        session_id = _upload(client)
+    expected = _module_summary(session_id)
+    assert expected is not None
+    # Through JSON, as the row is stored: floats survive the round trip exactly.
+    assert _row(session_id)["body"] == json.loads(json.dumps(expected))
+
+
+# --- AC8 and R6: a summary fault never refuses the run ---------------------------------------------
+
+
+def _raise(conn, session_id):
+    raise RuntimeError("summary exploded")
+
+
+def test_ac8_a_raising_summary_stores_the_session_records_load_and_laps_and_no_row(monkeypatch) -> None:
+    with TestClient(app) as client:
+        clean_id = _upload(client)
+        clean = _stored(clean_id)
+        assert client.delete(f"/sessions/{clean_id}").status_code == 204
+        monkeypatch.setattr(db, "_session_response_body", _raise)
+        session_id = _upload(client)
+    faulted = _stored(session_id)
+    print(f"clean {clean} | faulted {faulted}")
+    assert session_id == clean_id
+    assert faulted == clean
+    assert faulted["session"] and faulted["laps_read_at_set"]
+    assert faulted["records"] > 0 and faulted["session_loads"] == 1
+    assert _rows() == []
+
+
+def test_ac8_the_fault_log_names_the_session_id(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(db, "_session_response_body", _raise)
+    with caplog.at_level(logging.ERROR, logger=db.logger.name):
+        with TestClient(app) as client:
+            session_id = _upload(client)
+    messages = [r for r in caplog.records if r.name == db.logger.name and r.levelno == logging.ERROR]
+    assert len(messages) == 1
+    assert messages[0].getMessage() == f"session {session_id}: response summary not saved"
+    assert messages[0].exc_info is not None and "summary exploded" in str(messages[0].exc_info[1])
+
+
+def test_a_fault_leaves_the_connection_usable_and_the_next_upload_saves_its_row(store, monkeypatch) -> None:
+    real = db._session_response_body
+    calls: list[str] = []
+
+    def first_raises(conn, session_id):
+        calls.append(session_id)
+        if len(calls) == 1:
+            raise RuntimeError("first only")
+        return real(conn, session_id)
+
+    monkeypatch.setattr(db, "_session_response_body", first_raises)
+    first, second = _session(1), _session(2)
+    _persist(store, first)
+    assert not store.in_transaction
+    _persist(store, second)
+    assert not store.in_transaction
+    assert calls == [first.session_id, second.session_id]
+    assert _stored(first.session_id)["session"] and _stored(first.session_id)["session_loads"] == 1
+    assert _row(first.session_id) is None
+    saved = _row(second.session_id)
+    assert saved is not None and saved["status"] == "not_1hz"
+
+
+def test_a_seam_returning_none_for_a_running_session_is_a_fault(store, monkeypatch, caplog) -> None:
+    monkeypatch.setattr(db, "_session_response_body", lambda conn, session_id: None)
+    session = _session(3)
+    with caplog.at_level(logging.ERROR, logger=db.logger.name):
+        _persist(store, session)
+    assert _stored(session.session_id)["session"]
+    assert _row(session.session_id) is None
+    assert any(session.session_id in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR)
+
+
+def test_a_body_that_is_not_json_is_not_saved(store, monkeypatch, caplog) -> None:
+    def nan_body(conn, session_id):
+        body = steady_response._body(steady_response.STATUS_COMPUTED)
+        body.update(steady_minutes=1, band_minutes=0, decoupling_pct=math.nan)
+        return body
+
+    monkeypatch.setattr(db, "_session_response_body", nan_body)
+    session = _session(4)
+    with caplog.at_level(logging.ERROR, logger=db.logger.name):
+        _persist(store, session)
+    assert _stored(session.session_id)["session"]
+    assert _row(session.session_id) is None
+    assert any(session.session_id in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR)
+
+
+# --- AC4 as stored: the statuses ---------------------------------------------------------------------
+
+
+def test_a_non_running_session_gets_no_row(store) -> None:
+    session = _session(5, sport="other", recording_interval="1hz", hr_source="chest_strap")
+    _persist(store, session)
+    assert _stored(session.session_id)["session"]
+    assert _rows() == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "status"),
+    [
+        ({}, "not_1hz"),
+        ({"recording_interval": "smart", "hr_source": "chest_strap"}, "not_1hz"),
+        ({"recording_interval": "irregular", "hr_source": "chest_strap"}, "not_1hz"),
+        ({"recording_interval": "1hz"}, "not_chest_strap"),
+        ({"recording_interval": "1hz", "hr_source": "wrist_ppg"}, "not_chest_strap"),
+        ({"recording_interval": "1hz", "hr_source": "chest_strap"}, "no_segments"),
+    ],
+)
+def test_the_stored_status_of_a_run_without_records(store, fields, status) -> None:
+    session = _session(6, **fields)
+    _persist(store, session)
+    row = _row(session.session_id)
+    assert row is not None and row["status"] == status == row["body"]["status"]
+    assert row["body"]["steady_minutes"] is None and row["body"]["band"] == []
+
+
+def test_not_1hz_and_not_chest_strap_rows_read_no_records(store, monkeypatch) -> None:
+    smart = _session(7, recording_interval="smart", hr_source="chest_strap")
+    wrist = _session(8, recording_interval="1hz", hr_source="wrist_ppg")
+    for session in (smart, wrist):
+        _persist(store, session)
+    # Spy only after seeding: the persist-time calls are not what this counts.
+    real = db.read_session_feature_inputs
+    reads: list[str] = []
+
+    def spy(conn, session_id):
+        reads.append(session_id)
+        return real(conn, session_id)
+
+    monkeypatch.setattr(db, "read_session_feature_inputs", spy)
+    assert db.recompute_session_response(store, smart.session_id)["status"] == "not_1hz"
+    assert db.recompute_session_response(store, wrist.session_id)["status"] == "not_chest_strap"
+    assert reads == []
+    assert _row(smart.session_id)["status"] == "not_1hz"
+    assert _row(wrist.session_id)["status"] == "not_chest_strap"
+
+
+# --- the delete and the duplicate --------------------------------------------------------------------
+
+
+def test_deleting_the_session_deletes_its_row() -> None:
+    with TestClient(app) as client:
+        session_id = _upload(client)
+        assert _row(session_id) is not None
+        assert client.delete(f"/sessions/{session_id}").status_code == 204
+    assert _rows() == []
+
+
+def test_a_duplicate_upload_is_still_refused_and_writes_no_second_row() -> None:
+    with TestClient(app) as client:
+        session_id = _upload(client)
+        before = _rows()
+        again = client.post("/sessions", files={"file": (STRAP_RUN, (FIXTURES / STRAP_RUN).read_bytes())})
+    assert again.status_code == 409, again.text
+    assert _rows() == before and [row["session_id"] for row in before] == [session_id]
+
+
+# --- the recompute --------------------------------------------------------------------------------------
+
+
+def test_recompute_replaces_the_row() -> None:
+    with TestClient(app) as client:
+        session_id = _upload(client)
+    saved = _row(session_id)
+    conn = db.get_connection()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE session_response SET rules_version = 0, status = 'not_1hz', body = '{}' WHERE session_id = ?",
+                (session_id,),
+            )
+        assert _row(session_id)["rules_version"] == 0
+        body = db.recompute_session_response(conn, session_id)
+        assert not conn.in_transaction
+    finally:
+        conn.close()
+    assert body == saved["body"]
+    assert _row(session_id) == saved
+    assert len(_rows()) == 1
+
+
+def test_recompute_of_a_session_with_no_row_inserts_it(store, monkeypatch) -> None:
+    monkeypatch.setattr(db, "_session_response_body", _raise)
+    session = _session(9)
+    _persist(store, session)
+    assert _row(session.session_id) is None
+    monkeypatch.undo()
+    assert db.recompute_session_response(store, session.session_id)["status"] == "not_1hz"
+    assert _row(session.session_id)["status"] == "not_1hz"
+
+
+def test_a_failed_recompute_leaves_the_old_row(store, monkeypatch) -> None:
+    session = _session(10)
+    _persist(store, session)
+    before = _row(session.session_id)
+    monkeypatch.setattr(db, "_session_response_body", _raise)
+    with pytest.raises(RuntimeError, match="summary exploded"):
+        db.recompute_session_response(store, session.session_id)
+    assert not store.in_transaction
+    assert _row(session.session_id) == before
+
+
+def test_recompute_of_a_missing_session_returns_none(store) -> None:
+    assert db.recompute_session_response(store, "no-such-session") is None
+    assert not store.in_transaction
+    assert _rows() == []
+
+
+def test_recompute_of_a_non_running_session_raises_not_running(store) -> None:
+    session = _session(11, sport="other")
+    _persist(store, session)
+    with pytest.raises(db.SessionNotRunning):
+        db.recompute_session_response(store, session.session_id)
+    assert not store.in_transaction
+    assert _rows() == []
+
+
+# --- the range read ------------------------------------------------------------------------------------
+
+
+def test_the_range_read_returns_running_sessions_with_their_rows_or_none(store, monkeypatch) -> None:
+    before = _session(1, start_time="2026-10-31T23:59:59+00:00")
+    first = _session(2, start_time="2026-11-01T00:00:00+00:00")
+    ride = _session(3, sport="other", start_time="2026-11-03T07:00:00+00:00")
+    unsaved = _session(4, start_time="2026-11-04T07:00:00+00:00")
+    last = _session(5, start_time="2026-11-07T23:59:59+00:00", recording_interval="1hz", hr_source="wrist_ppg")
+    after = _session(6, start_time="2026-11-08T00:00:00+00:00")
+    for session in (before, first, ride, last, after):
+        _persist(store, session)
+    monkeypatch.setattr(db, "_session_response_body", _raise)
+    _persist(store, unsaved)
+
+    got = db.list_session_response_inputs(store, "2026-11-01T00:00:00+00:00", "2026-11-07T23:59:59+00:00")
+    print(got)
+    assert [(s["session_id"], s["start_time"]) for s in got] == [
+        (first.session_id, first.start_time),
+        (unsaved.session_id, unsaved.start_time),
+        (last.session_id, last.start_time),
+    ]
+    assert got[0]["body"]["status"] == "not_1hz"
+    assert got[1]["body"] is None
+    assert got[2]["body"]["status"] == "not_chest_strap"
+    assert all(set(s) == {"session_id", "start_time", "body"} for s in got)
+    assert db.list_session_response_inputs(store, "2026-12-01T00:00:00+00:00", "2026-12-07T00:00:00+00:00") == []

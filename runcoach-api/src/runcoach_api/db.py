@@ -14,8 +14,10 @@ anchor sync (``_sync_anchor_versions``), the settings seed
 load, and ``timer_time_s`` from the stored summary, for each session
 without one), in one transaction; ``persist`` writes one
 ingested session (session header, records, RR intervals, quarantined
-sidecar values, and F017's saved load, ``session_loads``) in a single
-transaction, and
+sidecar values, F017's saved load, ``session_loads``, and F037's
+response summary row, ``session_response``) in a single transaction,
+the summary row being the one step whose fault does not refuse the
+upload (ruling R6: it runs under a savepoint and is left unsaved), and
 ``delete_session`` removes that same row set in one -- children first,
 parent last -- which is what makes re-ingesting a file possible after
 the ``UNIQUE (source_device, start_time)`` constraint has claimed its
@@ -237,6 +239,17 @@ _SCHEMA_DDL = """
       -- table and delete_session removes the load with the session.
       session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
       load_value REAL, load_reason TEXT, body TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS session_response (
+      -- F037: one running session's steady-stretch response summary, saved by
+      -- persist under a savepoint (_save_session_response; a fault leaves no
+      -- row and never refuses the upload, ruling R6) and replaced by
+      -- recompute_session_response. body is the JSON text of the body
+      -- metrics.steady_response.summarize returns; rules_version and status
+      -- mirror its fields for a query. Named session_id so _child_tables lists
+      -- this table and delete_session removes the row with the session.
+      session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+      rules_version INTEGER NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS imports (
       -- F020: one row per archive import job (the Import the API serves,
@@ -770,6 +783,17 @@ def persist(
     archive import, an F022 sync) stores laps the same way. Two empty lists
     still set ``laps_read_at``. When not given, no lap row is written and
     ``laps_read_at`` stays NULL.
+
+    After the laps and before ``after_write``, a running session's
+    steady-stretch response summary is computed from the rows just stored and
+    saved as its ``session_response`` row (``_save_session_response``, F037).
+    It is the one step here whose fault does not refuse the upload (ruling
+    R6): it runs under ``SAVEPOINT session_response``, and an ``Exception``
+    in it rolls back to the savepoint only and is logged naming the session,
+    so the session, records, load and laps are stored with no summary row.
+    An ``OperationalError`` that aborts the outer transaction makes the
+    ``ROLLBACK TO`` fail in turn, and that error propagates, failing the
+    upload as any store error does.
     """
     load_kwargs = {} if zone is None else {"zone": zone}
     try:
@@ -783,6 +807,7 @@ def persist(
             if laps is not None:
                 session_laps, session_steps = laps
                 replace_session_laps(conn, session.session_id, session_laps, session_steps, laps_read_now())
+            _save_session_response(conn, session.session_id)
             if after_write is not None:
                 after_write(conn)
     except sqlite3.IntegrityError as exc:
@@ -3646,3 +3671,165 @@ def list_resting_hr(
         bounds,
     ).fetchall()
     return [{column: row[column] for column in _RESTING_HR_COLUMNS} for row in rows]
+
+
+# ---------------------------------------------------------------------------
+# F037: a running session's steady-stretch response summary (the
+# session_response table; reference section 7)
+#
+# Appended below the earlier readers with its own import, as the load's and
+# the daily resting heart rate's are, so the lines cited above stay in place.
+# The rules live in ``metrics.steady_response``; this reads its inputs from
+# the stored rows and writes the body it returns.
+# ---------------------------------------------------------------------------
+from runcoach_api.metrics import steady_response as _steady_response
+
+SESSION_RESPONSE_TABLE = "session_response"
+
+
+class SessionNotRunning(ValueError):
+    """The stored session's sport is not running, so it has no response summary to recompute."""
+
+
+def read_session_response_inputs(conn: sqlite3.Connection, session_id: str) -> dict | None:
+    """The session columns the response summary decides on before reading any record:
+    ``session_id``, ``sport``, ``recording_interval``, ``hr_source`` and ``start_time``, as stored
+    (null as None); or None when ``session_id`` is not stored. One SELECT; nothing is written."""
+    row = conn.execute(
+        "SELECT session_id, sport, recording_interval, hr_source, start_time FROM sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {key: row[key] for key in ("session_id", "sport", "recording_interval", "hr_source", "start_time")}
+
+
+def _session_is_running(conn: sqlite3.Connection, session_id: str) -> bool:
+    """Whether the stored session's sport is running, by ``_SPORT_IS_RUNNING``: one SELECT."""
+    return (
+        conn.execute(
+            f"SELECT 1 FROM sessions WHERE session_id = ? AND {_SPORT_IS_RUNNING}", (session_id,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _session_response_body(conn: sqlite3.Connection, session_id: str) -> dict | None:
+    """The stored session's summary body, ``steady_response.summarize`` over its stored rows, or
+    None for a session that is not a run; writes nothing.
+
+    The segments are read from the **stored** records (``read_session_feature_inputs`` then
+    ``session_features.segment_rows``), never from an upload's in-memory records, so an upload, an
+    import, a sync and a recompute all read the same rows. ``summarize`` calls the reader only for
+    a 1 Hz chest-strap run, so a ``not_1hz`` or ``not_chest_strap`` session reads no record. The
+    seam a test patches to force a fault. A session that is not stored raises ``ValueError``."""
+    session = read_session_response_inputs(conn, session_id)
+    if session is None:
+        raise ValueError(f"session {session_id} is not stored; nothing to summarise")
+
+    def load_segments() -> list[dict]:
+        inputs = read_session_feature_inputs(conn, session_id)
+        if inputs is None:
+            raise ValueError(f"session {session_id} is not stored; nothing to summarise")
+        feature_session, records = inputs
+        return session_features.segment_rows(feature_session, records)
+
+    return _steady_response.summarize(session, load_segments)
+
+
+def _write_session_response(conn: sqlite3.Connection, session_id: str, body: Mapping[str, object]) -> None:
+    """Insert or replace one session's row, ``rules_version`` and ``status`` mirrored from the body.
+    The body is serialised with ``allow_nan=False``, so a non-finite value raises ``ValueError``
+    before anything is written."""
+    text = json.dumps(body, allow_nan=False)
+    conn.execute(
+        f"""
+        INSERT INTO {SESSION_RESPONSE_TABLE} (session_id, rules_version, status, body) VALUES (?, ?, ?, ?)
+        ON CONFLICT (session_id) DO UPDATE SET
+            rules_version = excluded.rules_version, status = excluded.status, body = excluded.body
+        """,
+        (session_id, body["rules_version"], body["status"], text),
+    )
+
+
+def _computed_body(conn: sqlite3.Connection, session_id: str) -> dict | None:
+    """``_session_response_body``, with None for a stored run treated as a fault (``ValueError``):
+    only a session that is not a run has no body."""
+    body = _session_response_body(conn, session_id)
+    if body is None and _session_is_running(conn, session_id):
+        raise ValueError(f"session {session_id}: the summary returned no body for a run")
+    return body
+
+
+def _save_session_response(conn: sqlite3.Connection, session_id: str) -> None:
+    """Save the stored session's response summary inside ``persist``'s transaction (F037 AC8).
+
+    Runs under ``SAVEPOINT session_response``: the body is computed (``_session_response_body``)
+    and its one row inserted, then the savepoint is released. A session that is not a run gets no
+    row. Any ``Exception`` (not ``BaseException``) rolls back to the savepoint, releases it and is
+    logged with ``logger.exception`` naming the session; it is not raised, so the upload is stored
+    without its row (ruling R6, unlike the load's roll-back). A seam that returns None for a run,
+    and a body that is not JSON (a nan), are such faults. When the fault has aborted the outer
+    transaction, the ``ROLLBACK TO`` itself fails and that error propagates, as ``persist`` says."""
+    conn.execute("SAVEPOINT session_response")
+    try:
+        body = _computed_body(conn, session_id)
+        if body is not None:
+            _write_session_response(conn, session_id, body)
+    except Exception:
+        conn.execute("ROLLBACK TO session_response")
+        conn.execute("RELEASE session_response")
+        logger.exception("session %s: response summary not saved", session_id)
+        return
+    conn.execute("RELEASE session_response")
+
+
+def recompute_session_response(conn: sqlite3.Connection, session_id: str) -> dict | None:
+    """Recompute one stored session's response summary and replace its row, returning the new
+    body; or None when ``session_id`` is not stored, having written nothing (the route's 404, as
+    ``recompute_session_load`` has it).
+
+    One ``BEGIN IMMEDIATE`` transaction holds the write lock from the existence check to the
+    commit. A session that is not a run raises ``SessionNotRunning`` (the route's 422) and writes
+    nothing. Otherwise the body is computed as the upload's save computes it and written over any
+    saved row (``INSERT ... ON CONFLICT DO UPDATE``). Unlike the upload's save, any fault here rolls
+    the whole transaction back and propagates, so the saved row stays as it was."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not session_exists(conn, session_id):
+            conn.rollback()
+            return None
+        if not _session_is_running(conn, session_id):
+            raise SessionNotRunning(f"session {session_id} is not a run")
+        body = _computed_body(conn, session_id)
+        _write_session_response(conn, session_id, body)  # type: ignore[arg-type]
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return body
+
+
+def list_session_response_inputs(conn: sqlite3.Connection, first_utc: str, last_utc: str) -> list[dict]:
+    """The stored running sessions (``_SPORT_IS_RUNNING``) whose ``start_time`` lies in the UTC
+    window, both bounds inclusive, each as ``session_id``, ``start_time`` and ``body``: the saved
+    summary body (JSON-decoded) or None when no row is saved. Ordered by ``start_time`` then
+    ``session_id``. One SELECT; nothing is written.
+
+    The bounds are compared as stored text, so, as for ``read_hrv_rows``, they are ``isoformat()``
+    of aware UTC datetimes (``+00:00``, never ``Z``). The caller widens the window by a day each side
+    of the local weeks it serves, and ``metrics.response_weeks`` keeps the sessions whose local date
+    falls in them."""
+    rows = conn.execute(
+        f"""
+        SELECT s.session_id, s.start_time, r.body
+        FROM sessions s LEFT JOIN {SESSION_RESPONSE_TABLE} r ON r.session_id = s.session_id
+        WHERE s.{_SPORT_IS_RUNNING} AND s.start_time >= ? AND s.start_time <= ?
+        ORDER BY s.start_time, s.session_id
+        """,
+        (first_utc, last_utc),
+    ).fetchall()
+    return [
+        {"session_id": row["session_id"], "start_time": row["start_time"], "body": _json_load(row["body"])}
+        for row in rows
+    ]
