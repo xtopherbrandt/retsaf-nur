@@ -75,7 +75,7 @@ tags:
   - name: Subjective
     description: "Session-RPE, wellness, pain reports. x-readiness: planned. Owner: research/03, routed per spec/08 §8.4."
   - name: State & Metrics
-    description: "Physiological state model + derived metrics, with confidence. x-readiness: implemented for getState (GET /state, threshold pace, the endurance exponent b, and critical speed with D'), getHrvTrend (GET /metrics/hrv) and getLoadChart (GET /metrics/load, the fitness, fatigue and form chart); planned otherwise. Owner: spec/03, spec/04."
+    description: "Physiological state model + derived metrics, with confidence. x-readiness: implemented for getState (GET /state, threshold pace, the endurance exponent b, and critical speed with D'), getHrvTrend (GET /metrics/hrv) and getLoadChart (GET /metrics/load, the fitness, fatigue and form chart) and recomputeSessionResponse (POST /sessions/{session_id}/response/recompute, a running session's steady-stretch response summary); planned otherwise. Owner: spec/03, spec/04."
   - name: Decisions & Changes
     description: "Decision log (explainability) + apply-and-notify change feed. x-readiness: planned. Owner: spec/09, spec/06 §6.8."
   - name: Coach
@@ -1663,6 +1663,40 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RestingHrList" }
         "422": { $ref: "#/components/responses/RequestValidationError" }
+
+  /sessions/{session_id}/response/recompute:
+    post:
+      tags: [State & Metrics]
+      operationId: recomputeSessionResponse
+      summary: Recompute the running session's steady-stretch response summary and replace its saved row
+      description: >
+        F037 reference section 8. Recomputes the running session's steady-stretch response
+        summary and replaces its saved row in one transaction; a session with no saved row
+        gets one, and a row saved under older rules is replaced at the current ones. 200 with
+        the new row: session_id, rules_version, status, steady_minutes, band_minutes,
+        decoupling_pct (rounded to 0.1) and decoupling_unavailable; the band minutes are
+        saved but not served. An unknown session_id is a 404, writing nothing. A session that
+        is not a run is a 422 whose detail names its sport, writing nothing: this differs from
+        the load recompute, which answers 200 for a non-running session, because the fill
+        walks running sessions only. Any other fault is a 500 whose detail names the session;
+        the saved row is kept.
+      x-readiness: implemented
+      x-owner-spec: "spec/03 section 3.6; runcoach-api F037"
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: The new row, as now saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionResponseRow" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: "The session is not a run; the detail names its sport"
+          content: { application/json: { schema: { type: object } } }
+        "500":
+          description: "The summary could not be recomputed; the detail names the session, the saved row is kept"
+          content: { application/json: { schema: { type: object } } }
 
 components:
 
@@ -4516,6 +4550,55 @@ components:
         days_stored: { type: integer, default: 0, description: "Readings written as a new row: a day of a watch that had none." }
         days_updated: { type: integer, default: 0, description: "Readings that replaced the stored row of their day and watch." }
         days_unchanged: { type: integer, default: 0, description: "Readings that changed nothing: the stored row of their day and watch is equal or ranks higher." }
+    SessionResponseRow:
+      type: object
+      description: >
+        recomputeSessionResponse's 200 (F037 reference section 8): the running session's
+        steady-stretch response summary as now saved. The band minutes themselves are saved but
+        not served; decoupling_pct is rounded to 0.1 (reference section 6). Every key is served,
+        a value the status does not give as null.
+      required: [session_id, rules_version, status, steady_minutes, band_minutes, decoupling_pct, decoupling_unavailable]
+      properties:
+        session_id: { type: string }
+        rules_version:
+          type: integer
+          description: "The rules the row was computed under; the current rules are 1."
+        status:
+          type: string
+          enum: [computed, not_1hz, not_chest_strap, no_segments]
+          description: >
+            `computed` for a 1 Hz chest-strap run with counted segments; otherwise why it has no
+            values: `not_1hz` (smart, irregular or unknown recording), `not_chest_strap` (no
+            chest-strap heart rate) or `no_segments` (no counted segment in the stream).
+        steady_minutes:
+          type: integer
+          nullable: true
+          description: >
+            The run's steady one-minute blocks: minute 10 on, GAP pace within 5 % of both
+            neighbours, steepest grade 3 % or less. Null unless `computed`.
+        band_minutes:
+          type: integer
+          nullable: true
+          description: "The steady minutes at a GAP pace from 4:45/km (inclusive) to 5:15/km (exclusive). Null unless `computed`."
+        decoupling_pct:
+          type: number
+          nullable: true
+          description: >
+            With 20 or more band minutes: the first half's mean efficiency less the second
+            half's, over the first half's, in percent, rounded to 0.1. Otherwise null.
+        decoupling_unavailable:
+          type: string
+          enum: [too_few_band_minutes]
+          nullable: true
+          description: "`too_few_band_minutes` for a `computed` run with under 20 band minutes; otherwise null."
+      example:
+        session_id: "3f2a9c1b7d4e8a60"
+        rules_version: 1
+        status: computed
+        steady_minutes: 37
+        band_minutes: 14
+        decoupling_pct: null
+        decoupling_unavailable: too_few_band_minutes
     ThresholdPaceParameters:
       type: object
       description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4), so it can be redone by hand."

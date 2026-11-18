@@ -2984,3 +2984,79 @@ def list_resting_hr(
     return RestingHrList(
         rows=[RestingHrRow(**{name: row[name] for name in RestingHrRow.model_fields}) for row in stored]
     )
+
+
+# ---------------------------------------------------------------------------
+# POST /sessions/{session_id}/response/recompute (F037 reference section 8)
+#
+# Appended below the earlier routes with its own imports, as the routes
+# above are, so the lines cited by number stay in place.
+# ---------------------------------------------------------------------------
+import logging
+
+from runcoach_api.schemas import SessionResponseRow
+
+_response_logger = logging.getLogger(__name__)
+
+
+def _session_response_reply(session_id: str, body: dict) -> SessionResponseRow:
+    """The saved body as served: the band minutes left out and ``decoupling_pct`` rounded to 0.1
+    by Python's ``round`` (reference section 6)."""
+    decoupling = body["decoupling_pct"]
+    return SessionResponseRow(
+        session_id=session_id,
+        rules_version=body["rules_version"],
+        status=body["status"],
+        steady_minutes=body["steady_minutes"],
+        band_minutes=body["band_minutes"],
+        decoupling_pct=None if decoupling is None else round(decoupling, 1),
+        decoupling_unavailable=body["decoupling_unavailable"],
+    )
+
+
+@app.post(
+    "/sessions/{session_id}/response/recompute",
+    response_model=SessionResponseRow,
+    operation_id="recomputeSessionResponse",
+    tags=["State & Metrics"],
+    responses={
+        404: {"description": "No stored session has that session_id"},
+        422: {"description": "The session is not a run; the detail names its sport"},
+        500: {"description": "The summary could not be recomputed; the detail names the session, the saved row is kept"},
+    },
+)
+def recompute_session_response(session_id: str) -> SessionResponseRow:
+    """Recompute the running session's steady-stretch response summary and replace its saved row
+    (F037 AC9, reference section 8), returning the new row: ``session_id``, ``rules_version``,
+    ``status``, ``steady_minutes``, ``band_minutes``, ``decoupling_pct`` (rounded to 0.1) and
+    ``decoupling_unavailable``. The band minutes are saved but not served. A session with no saved
+    row gets one; a row saved under older rules is replaced at the current ones.
+
+    ``db.recompute_session_response`` computes and writes in one transaction. An unknown
+    ``session_id`` is a 404, writing nothing. A session that is not a run is a 422 whose detail
+    names its sport, writing nothing: this differs from the load recompute, which answers 200 for a
+    non-running session, because the fill walks running sessions only. Any other fault is a 500
+    whose detail names the session; the transaction is rolled back, so the saved row is kept."""
+    conn = db.get_connection()
+    try:
+        try:
+            body = db.recompute_session_response(conn, session_id)
+        except db.SessionNotRunning as exc:
+            stored = db.read_session_response_inputs(conn, session_id)
+            sport = None if stored is None else stored["sport"]
+            raise HTTPException(
+                422,
+                f"session {session_id} is a {sport} session, not a run: only running sessions have a response summary",
+            ) from exc
+        except Exception as exc:
+            _response_logger.exception("session %s: response summary not recomputed", session_id)
+            raise HTTPException(
+                500,
+                f"session {session_id}: the response summary could not be recomputed ({type(exc).__name__}: {exc}); "
+                "its saved row is kept",
+            ) from exc
+    finally:
+        conn.close()
+    if body is None:
+        raise HTTPException(404, f"session {session_id} not found")
+    return _session_response_reply(session_id, body)

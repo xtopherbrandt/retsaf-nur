@@ -2881,6 +2881,36 @@ class EpisodeSuggestions(BaseModel):
     notes_read: bool = Field(description="True when `strava_rows` is above 0.")
 
 
+class SessionResponseRow(BaseModel):
+    """`POST /sessions/{session_id}/response/recompute` 200 (F037 reference section 8): the running
+    session's steady-stretch response summary as now saved. The band minutes themselves are saved
+    but not served; `decoupling_pct` is rounded to 0.1 (reference section 6). Every key is served,
+    a value the status does not give as null."""
+
+    session_id: str
+    rules_version: int = Field(description="The rules the row was computed under; the current rules are 1.")
+    status: Literal["computed", "not_1hz", "not_chest_strap", "no_segments"] = Field(
+        description="`computed` for a 1 Hz chest-strap run with counted segments; otherwise why it has no values: "
+        "`not_1hz` (smart, irregular or unknown recording), `not_chest_strap` (no chest-strap heart rate) or "
+        "`no_segments` (no counted segment in the stream)."
+    )
+    steady_minutes: int | None = Field(
+        description="The run's steady one-minute blocks: minute 10 on, GAP pace within 5 % of both neighbours, "
+        "steepest grade 3 % or less. Null unless `computed`."
+    )
+    band_minutes: int | None = Field(
+        description="The steady minutes at a GAP pace from 4:45/km (inclusive) to 5:15/km (exclusive). "
+        "Null unless `computed`."
+    )
+    decoupling_pct: float | None = Field(
+        description="With 20 or more band minutes: the first half's mean efficiency less the second half's, "
+        "over the first half's, in percent, rounded to 0.1. Otherwise null."
+    )
+    decoupling_unavailable: Literal["too_few_band_minutes"] | None = Field(
+        description="`too_few_band_minutes` for a `computed` run with under 20 band minutes; otherwise null."
+    )
+
+
 class StateModel(BaseModel):
     """``GET /state``: the determinant profile, computed on read from the tagged races, the threshold
     workouts and the best stretches of the last 90 days of runs; nothing is stored."""
