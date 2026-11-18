@@ -4,6 +4,77 @@
 
 - `runcoach resting-hr`: the `Not final:` line now names the not-final days newest first, the 10 newest of them, then ` and K more`, so a day a sync can still settle is no longer crowded out by old days no file will close. The rows above it keep their order.
 
+### Steady-stretch response signals: `runcoach response` and `GET /metrics/response`
+
+F037: each week's heart rate at a fixed easy-steady pace, the efficiency beside it, and decoupling
+on each run long enough for it, worked out from the steady minutes of 1 Hz chest-strap runs. The
+values are stored and shown only: nothing reads them, no other metric, chart, estimate or goal
+changes, and a single week or run is not a verdict. They are for reading the trend over months.
+
+**The band.** The band is 4:45-5:15/km hill-adjusted (GAP, grade-adjusted pace): a minute at
+4:45/km counts, a minute at 5:15/km does not. The band is fixed; it does not follow threshold pace.
+
+**A steady minute.** A run is cut into one-minute blocks of its moving time. A minute is steady when
+it starts at least 10 minutes into the run, the minute before it and the minute after it each have
+a hill-adjusted pace within 5 % of its own, its steepest stretch is no steeper than 3 %, and no more
+than a fifth of it is ungraded (so a treadmill run has no steady minute). A pause or a GPS gap
+inside a minute, or a stretch with no heart rate, drops that minute and breaks the run of minutes
+there: the minutes on either side of it lose that neighbour, so neither can be steady. A pause that
+falls exactly between two minutes drops nothing. A band minute is a steady minute whose
+hill-adjusted pace is in the band.
+
+**1 Hz recording and a chest strap are required.** Only a run recorded at one record per second
+with chest-strap heart rate is computed. Values therefore start where 1 Hz recording starts:
+2023-01-27 on the athlete's store. This is by recording, not by date: a run recorded in Smart mode
+or with wrist heart rate, whenever it was run, is saved with the status `not_1hz` or
+`not_chest_strap` and no values, and a 1 Hz chest-strap run with no counted stretch is
+`no_segments`.
+
+**The week and the run.** Weeks run Monday to Sunday in `athlete_timezone`. A week with at least
+10 band minutes gets the median heart rate of its band minutes and their median efficiency (EF:
+hill-adjusted speed in metres per minute per beat); a week with fewer has neither. Decoupling needs
+20 band minutes in one run: it compares the efficiency of the first half of the run's band minutes
+with that of the second half, as a percentage of the first, so a positive value means heart rate
+rose against pace.
+
+**Saved at every upload.** When a run is stored, by `POST /sessions`, `runcoach import` or
+`runcoach sync`, its summary is saved beside it. A run whose summary cannot be saved is stored
+anyway, with its records, load and laps, and the API log names it; it is counted `not_saved` until
+`runcoach response fill` saves it. Deleting a run deletes its summary.
+
+**`runcoach response`.** The command prints the weeks:
+
+    runcoach response [--since DATE] [--until DATE]
+
+With no option it shows the 26 weeks ending with this week. Each week is one line under the header
+`Week of  Band min  HR at 4:45-5:15  EF  Runs`, a value the week does not have printing as `-`.
+Then `Runs with decoupling:` lists each run with a decoupling value (local date, band minutes, the
+percentage), or `none`, and a counts line ends the listing:
+
+    Computed N, not 1 Hz N, not chest strap N, no segments N, not saved N, older rules N
+
+When a run in the range has no summary, or one saved under older rules, a last line names
+`runcoach response fill`. A date the API refuses prints the API's reason and exits 1; an API older
+than this release prints a line saying to update `runcoach-api` and exits 1.
+
+**`GET /metrics/response`.** It takes `from` and `to`, local dates each widened to its whole
+Monday-to-Sunday week, and serves the band, the rules version, the weeks, the runs with at least
+one band minute and the counts. `to` before `from`, a range over 260 weeks or a malformed date is a
+422. **`POST /sessions/{session_id}/response/recompute`** recomputes one running session's summary
+and saves it: an unknown session is a 404, a session that is not a run a 422.
+
+### Migration required
+
+None to run: the API adds the `session_response` table at its first start, and
+`contracts/openapi.yaml` `info.version` stays `0.7.0-draft`. Runs stored before this release have
+no summary, so run `runcoach response fill` once, with the updated API running, to save them. It
+sends one request per running session (1,756 on the athlete's store); only the 681 1 Hz
+chest-strap runs read their records, about 2.3 minutes of computing, so the fill is estimated at
+about 4 to 6 minutes in all. It prints `Progress: N of TOTAL` every 100 sessions, then one line per
+status (`Computed:`, `Not 1 Hz:`, `Not chest strap:`, `No segments:`) and `Failed:`. A session
+that fails is listed with its reason and the fill goes on; it exits 1 at the end if any failed.
+Running it again saves the same rows.
+
 ## 2026-11-11 through 2026-11-14 — Sprint 028: Daily resting heart rate from the watch's all-day files
 
 ### Daily resting heart rate from the watch's all-day files

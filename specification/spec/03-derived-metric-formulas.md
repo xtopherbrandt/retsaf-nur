@@ -173,7 +173,7 @@ Because the scalar chart is intensity-blind, the system layers session-type-spec
 
 ## 3.6 Training-response signals
 
-Response metrics answer whether fitness is moving and in which direction, separating genuine adaptation from day-to-day noise. Each is a raw-derived feature computed on qualifying steady segments and interpreted only as a **within-athlete trend**, never as a single-session verdict (`research/05` §2.2; `research/04` §5.4).
+Response metrics answer whether fitness is moving and in which direction, separating genuine adaptation from day-to-day noise. Each is a raw-derived feature computed on qualifying steady segments and interpreted only as a **within-athlete trend**, never as a single-session verdict (`research/05` §2.2; `research/04` §5.4). Dated note 2026-11-18 (F037): as built, the three signals are computed only on runs recorded at 1 Hz with chest-strap HR, on steady one-minute blocks (from minute 10, each neighbour's GAP pace within 5 % of the minute's own, steepest grade 3 % or less, at most a fifth of it ungraded, no pause, GPS gap or missing HR inside it or its neighbours), and HR-at-reference-pace and EF are read at one fixed anchor band, 4:45-5:15/km GAP, as the week's medians over at least 10 band minutes; decoupling is computed on runs with at least 20 band minutes, first half of the band minutes against the second, by EF. The values are saved per run and served by `GET /metrics/response` and `runcoach response`; nothing reads them, so neither the corroboration rule of section 3.6.4 nor durability (section 3.8) is applied to them yet.
 
 ### 3.6.1 Pace–HR decoupling (aerobic decoupling)
 
