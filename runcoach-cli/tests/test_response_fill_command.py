@@ -272,7 +272,10 @@ def test_progress_every_100(serve) -> None:
     assert response.PROGRESS_STEP == 100
 
 
-def test_the_response_group_lists_fill_when_called_bare() -> None:
-    result = runner.invoke(app, ["response"])
+def test_the_response_group_help_lists_fill() -> None:
+    # Bare ``runcoach response`` prints the weekly listing (test_response_command.py); the group's
+    # help still names the subcommand.
+    result = runner.invoke(app, ["response", "--help"])
 
+    assert result.exit_code == 0, result.output
     assert "fill" in result.output
