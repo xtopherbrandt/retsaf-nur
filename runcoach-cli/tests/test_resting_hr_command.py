@@ -23,8 +23,10 @@ command reads, each driven through the command.
 | 31 days, 33 rows, no option; two watches on the 30th-newest day and on the oldest | ``Showing the newest 30 of 31 days``, both rows of the 30th-newest day, neither of the oldest | ``test_more_than_thirty_days_print_the_newest_thirty_under_a_showing_line`` |
 | 31 days, ``--since`` the oldest day; ``--until`` alone; both | every row, no ``Showing`` line | ``test_an_option_prints_every_row_whatever_the_count`` |
 | 31 days, no option, the oldest day not final | the day is not printed, the footer counts it and ``Not final:`` names it | ``test_the_footer_counts_every_row_of_the_call`` |
-| two not-final rows on one day (two watches); rows served newest first | the day named once; the days oldest first | ``test_the_not_final_line_names_each_day_once_oldest_first`` |
-| 10, 11 and 12 not-final days | ten days and no more; ten then ``and 1 more``; ten then ``and 2 more`` | ``test_more_than_ten_not_final_days_end_with_and_k_more`` |
+| three not-final days served oldest first, as the API serves them | the days newest first | ``test_the_not_final_line_names_the_newest_days_first`` |
+| two not-final rows on one day (two watches); rows served newest first | the day named once; the days newest first | ``test_the_not_final_line_names_each_day_once_newest_first`` |
+| 10, 11 and 12 not-final days | the ten newest and no more; then ``and 1 more``; then ``and 2 more`` | ``test_more_than_ten_not_final_days_name_the_ten_newest_and_k_more`` |
+| ``--since`` before eight old not-final days and three recent ones | the three recent days first, then seven old ones and ``and 1 more`` | ``test_eight_old_not_final_days_and_three_recent_name_the_three_recent_first`` |
 | a 7-day figure of null; a 7-day figure of 0 | ``-`` in its column; ``0`` | ``test_a_null_7day_average_prints_a_dash`` |
 | a three-digit figure, a one-digit figure | right-aligned in the same 3 characters | ``test_one_line_per_row_with_day_watch_and_both_figures`` |
 | a watch name longer than 11 characters | every line's watch column widens to it | ``test_a_longer_watch_name_widens_the_column_for_every_line`` |
@@ -324,7 +326,26 @@ def test_the_footer_counts_every_row_of_the_call(serve) -> None:
     assert lines[31:] == ["Rows: 32 (31 settled, 1 not final)", f"Not final: {oldest}"]
 
 
-def test_the_not_final_line_names_each_day_once_oldest_first(serve) -> None:
+def test_the_not_final_line_names_the_newest_days_first(serve) -> None:
+    # Served oldest first, as the API serves its rows; the line names the newest day first.
+    rows = [
+        _row("2032-04-01", NEW_WATCH, "not_final"),
+        _row("2032-04-02", NEW_WATCH, "settled"),
+        _row("2032-04-03", NEW_WATCH, "not_final"),
+        _row("2032-04-06", NEW_WATCH, "not_final"),
+    ]
+    serve(rows)
+
+    lines = _listing()
+
+    assert lines[:4] == [_line(row) for row in rows]
+    assert lines[4:] == [
+        "Rows: 4 (1 settled, 3 not final)",
+        "Not final: 2032-04-06, 2032-04-03, 2032-04-01",
+    ]
+
+
+def test_the_not_final_line_names_each_day_once_newest_first(serve) -> None:
     # Served newest first, and both watches not final on 2032-03-05.
     rows = [
         _row("2032-03-09", NEW_WATCH, "not_final"),
@@ -337,11 +358,11 @@ def test_the_not_final_line_names_each_day_once_oldest_first(serve) -> None:
 
     lines = _listing()
 
-    # The row lines keep the served order; the days of the last line are sorted, each once.
+    # The row lines keep the served order; the days of the last line are newest first, each once.
     assert lines[:5] == [_line(row) for row in rows]
     assert lines[5:] == [
         "Rows: 5 (1 settled, 4 not final)",
-        "Not final: 2032-03-02, 2032-03-05, 2032-03-09",
+        "Not final: 2032-03-09, 2032-03-05, 2032-03-02",
     ]
 
 
@@ -353,22 +374,48 @@ def test_the_not_final_line_names_each_day_once_oldest_first(serve) -> None:
         pytest.param(12, " and 2 more", id="twelve"),
     ],
 )
-def test_more_than_ten_not_final_days_end_with_and_k_more(serve, not_final_days: int, ending: str) -> None:
+def test_more_than_ten_not_final_days_name_the_ten_newest_and_k_more(
+    serve, not_final_days: int, ending: str
+) -> None:
     days = _days(14)
-    # Two settled days first, then the not-final ones, the first of them on two watches.
+    # Two settled days first, then the not-final ones, the newest of them on two watches.
+    newest = days[1 + not_final_days]
     rows = [_row(day) for day in days[:2]]
-    rows += [_row(days[2], NEW_WATCH, "not_final"), _row(days[2], OLD_WATCH, "not_final")]
-    rows += [_row(day, state="not_final") for day in days[3 : 2 + not_final_days]]
+    rows += [_row(day, state="not_final") for day in days[2 : 1 + not_final_days]]
+    rows += [_row(newest, NEW_WATCH, "not_final"), _row(newest, OLD_WATCH, "not_final")]
     serve(rows)
 
     lines = _listing()
 
-    named = days[2:12]
-    assert len(named) == 10
+    named = days[2 : 2 + not_final_days][::-1][:10]
+    assert len(named) == 10 and named[0] == newest
     assert lines[-2] == f"Rows: {len(rows)} (2 settled, {not_final_days + 1} not final)"
-    # The ten oldest not-final days, then how many more days (not rows) there are.
+    # The ten newest not-final days, newest first, then how many more days (not rows) there are.
     assert lines[-1] == "Not final: " + ", ".join(named) + ending
     assert lines[-1].count("2032-") == 10
+
+
+def test_eight_old_not_final_days_and_three_recent_name_the_three_recent_first(serve) -> None:
+    # Eight old days that no file will close, and three recent ones a sync can still settle; the
+    # API serves them oldest first, a settled day between the two groups.
+    old = ["2030-06-07", "2030-09-01", "2030-11-12", "2031-01-05", "2031-03-03", "2031-05-20", "2031-07-22", "2031-08-30"]
+    recent = ["2032-05-10", "2032-05-12", "2032-05-13"]
+    rows = [_row(day, state="not_final") for day in old]
+    rows += [_row("2032-05-01")]
+    rows += [_row(day, state="not_final") for day in recent]
+    api = serve(rows)
+
+    lines = _listing("--since", "2030-01-01")
+
+    assert dict(api.requests[0].url.params) == {"since": "2030-01-01"}
+    assert lines[: len(rows)] == [_line(row) for row in rows]
+    assert lines[-2] == "Rows: 12 (1 settled, 11 not final)"
+    # The three recent days first, newest first, then the seven newest old days; the oldest is
+    # counted in ``and 1 more``.
+    assert lines[-1] == (
+        "Not final: 2032-05-13, 2032-05-12, 2032-05-10, 2031-08-30, 2031-07-22, 2031-05-20, "
+        "2031-03-03, 2031-01-05, 2030-11-12, 2030-09-01 and 1 more"
+    )
 
 
 def test_no_not_final_row_prints_no_not_final_line(serve) -> None:

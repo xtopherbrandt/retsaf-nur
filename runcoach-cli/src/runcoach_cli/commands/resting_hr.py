@@ -17,7 +17,8 @@ computes nothing from them.
   ``--since`` or ``--until`` it prints every row the API returns and no such line.
 - **The footer.** ``Rows: N (S settled, F not final)`` counts every row of the call, printed or
   not. When a row is not final a second line, ``Not final: ``, names the not-final days, each once
-  and oldest first, the first ``NAMED_NOT_FINAL_DAYS`` of them, then ``and K more``.
+  and newest first, the ``NAMED_NOT_FINAL_DAYS`` newest of them, then ``and K more``: a day a
+  sync can still settle comes before an old day no file will close.
 - **No rows.** One line saying where the rows come from.
 
 ``--since`` and ``--until`` go to the API as typed; the API owns their validation. A refused value
@@ -42,7 +43,7 @@ from runcoach_cli.commands.sessions import _write_utf8
 
 #: With no option, the rows of this many of the newest days are printed.
 NEWEST_DAYS = 30
-#: The ``Not final:`` line names at most this many days.
+#: The ``Not final:`` line names at most this many days, the newest.
 NAMED_NOT_FINAL_DAYS = 10
 #: The watch column's least width; a longer watch name widens it.
 WATCH_WIDTH = 11
@@ -115,7 +116,8 @@ def _footer_lines(rows: list[_Row]) -> list[str]:
     not_final = [row for row in rows if row.not_final]
     lines = [f"Rows: {len(rows)} ({len(rows) - len(not_final)} settled, {len(not_final)} not final)"]
     if not_final:
-        days = sorted({row.day for row in not_final})
+        # Newest first, so the days a sync can still settle are named before the old ones.
+        days = sorted({row.day for row in not_final}, reverse=True)
         named = ", ".join(days[:NAMED_NOT_FINAL_DAYS])
         more = len(days) - NAMED_NOT_FINAL_DAYS
         lines.append(f"Not final: {named}" + (f" and {more} more" if more > 0 else ""))

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `runcoach resting-hr`: the `Not final:` line now names the not-final days newest first, the 10 newest of them, then ` and K more`, so a day a sync can still settle is no longer crowded out by old days no file will close. The rows above it keep their order.
+
 ## 2026-11-11 through 2026-11-14 — Sprint 028: Daily resting heart rate from the watch's all-day files
 
 ### Daily resting heart rate from the watch's all-day files
