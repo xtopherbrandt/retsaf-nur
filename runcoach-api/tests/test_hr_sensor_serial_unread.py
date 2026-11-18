@@ -105,7 +105,7 @@ SERIAL_POLAR = 785102823
 # app and held equal to this literal; extend the literal *and* the walk when
 # a metric route is added.
 METRIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
-    {("GET", "/metrics/hrv"), ("GET", "/metrics/load")}
+    {("GET", "/metrics/hrv"), ("GET", "/metrics/load"), ("GET", "/metrics/response")}
 )
 
 # The one route whose body carries a verdict; the last-day verdict check
