@@ -3060,3 +3060,133 @@ def recompute_session_response(session_id: str) -> SessionResponseRow:
     if body is None:
         raise HTTPException(404, f"session {session_id} not found")
     return _session_response_reply(session_id, body)
+
+
+# ---------------------------------------------------------------------------
+# GET /metrics/response (F037 reference sections 6 and 8)
+#
+# Appended below the earlier routes with its own imports, as the routes
+# above are, so the lines cited by number stay in place. sqlite3, Query,
+# RequestValidationError, _query_since, _today_in and _midnight_utc are the
+# blocks' above.
+# ---------------------------------------------------------------------------
+from runcoach_api.metrics import response_weeks as _response_weeks
+from runcoach_api.metrics import steady_response as _steady_response
+from runcoach_api.schemas import ResponseMetrics
+
+# SQLite's words for a SELECT on a store last opened before the session_response table existed.
+_NO_SESSION_RESPONSE_TABLE = f"no such table: {db.SESSION_RESPONSE_TABLE}"
+
+
+def _response_window(first: datetime.date, last: datetime.date) -> tuple[str, str]:
+    """The UTC read window around the local days ``first`` to ``last``, widened by a day each side
+    (a local day lies within a day of its UTC date in any zone), as the stored text compares:
+    ``isoformat()`` of aware UTC midnights. A bound that would run off the calendar stays at its
+    day, which is then the calendar's own edge."""
+    day = datetime.timedelta(days=1)
+    low = first - day if first > datetime.date.min else first
+    try:
+        high = last + 2 * day
+    except OverflowError:
+        high = datetime.date.max
+    return _midnight_utc(low).isoformat(), _midnight_utc(high).isoformat()
+
+
+def _response_sessions_without_table(conn: sqlite3.Connection, first_utc: str, last_utc: str) -> list[dict]:
+    """``db.list_session_response_inputs`` on a store that has no ``session_response`` table: the
+    running sessions in the window, each with no saved body, so every one is counted ``not_saved``.
+    One SELECT; no table is made here."""
+    rows = conn.execute(
+        f"""
+        SELECT session_id, start_time FROM sessions
+        WHERE {db._SPORT_IS_RUNNING} AND start_time >= ? AND start_time <= ?
+        ORDER BY start_time, session_id
+        """,
+        (first_utc, last_utc),
+    ).fetchall()
+    return [{"session_id": row["session_id"], "start_time": row["start_time"], "body": None} for row in rows]
+
+
+@app.get(
+    "/metrics/response",
+    response_model=ResponseMetrics,
+    operation_id="getResponseMetrics",
+    tags=["State & Metrics"],
+    responses={
+        422: {
+            "description": "A malformed or unreal date, to before from, or a range over 260 weeks; "
+            "the detail names the parameter"
+        }
+    },
+)
+def get_response_metrics(
+    from_: str | None = Query(
+        None,
+        alias="from",
+        description="YYYY-MM-DD, a local date: the range starts on the Monday of its week.",
+        json_schema_extra={"format": "date"},
+    ),
+    to: str | None = Query(
+        None,
+        description="YYYY-MM-DD, a local date: the range ends on the Sunday of its week.",
+        json_schema_extra={"format": "date"},
+    ),
+) -> ResponseMetrics:
+    """The weekly heart rate and efficiency at a fixed easy-steady pace, and per-run decoupling,
+    from the saved steady-stretch response rows (F037 reference sections 6 and 8).
+
+    The band is 4:45-5:15/km hill-adjusted (GAP). A steady minute is a one-minute block from minute
+    10 on whose hill-adjusted pace is within 5 % of the minutes either side and whose steepest grade
+    is 3 % or less. Values need 1 Hz runs recorded with a chest strap.
+
+    ``from`` and ``to`` are local dates in ``athlete_timezone``, each snapped to its Monday-to-Sunday
+    week; with neither, the 26 weeks ending with this week; with only ``from``, through this week;
+    with only ``to``, the 26 weeks ending with its week. A malformed or unreal date is a 422 on its
+    parameter; ``to`` before ``from`` is a 422 on ``from``; more than 260 weeks is a 422 on ``to``
+    when given, else on ``from``.
+
+    ``weeks`` (oldest first) holds the band minutes, the runs and the steady minutes, and with 10 or
+    more band minutes the median heart rate and efficiency of those minutes; ``runs`` holds each
+    computed run with band minutes and its decoupling; ``counts`` holds each saved status,
+    ``not_saved`` (a run with no saved row) and ``older_rules`` (a row saved under older rules,
+    still served). ``not_saved`` and ``older_rules`` are repaired by ``runcoach response fill``. A
+    store last opened before the table existed counts every run ``not_saved``.
+
+    Computed on read; nothing is written, and nothing reads these values."""
+    from_day = _query_since(from_, "from")
+    to_day = _query_since(to, "to")
+    zone = ZoneInfo(db._load_config_cached().athlete_timezone)
+    try:
+        first, last = _response_weeks.resolve_range(from_day, to_day, _today_in(zone))
+    except _response_weeks.RangeError as exc:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("query", exc.param),
+                    "msg": f"Value error, {exc.message}",
+                    "input": from_ if exc.param == "from" else to,
+                }
+            ]
+        ) from exc
+    first_utc, last_utc = _response_window(first, last)
+    conn = db.get_connection()
+    try:
+        try:
+            sessions = db.list_session_response_inputs(conn, first_utc, last_utc)
+        except sqlite3.OperationalError as exc:
+            # A store last opened before this feature has no table: every run is not saved, and
+            # no table is made here.
+            if _NO_SESSION_RESPONSE_TABLE not in str(exc):
+                raise
+            sessions = _response_sessions_without_table(conn, first_utc, last_utc)
+    finally:
+        conn.close()
+    reply = _response_weeks.weekly(
+        sessions, zone, first, last, rules_version=_steady_response.RULES_VERSION
+    )
+    return ResponseMetrics(
+        band={"from_s_km": _steady_response.BAND_FROM_S_KM, "to_s_km": _steady_response.BAND_TO_S_KM},
+        rules_version=_steady_response.RULES_VERSION,
+        **reply,
+    )

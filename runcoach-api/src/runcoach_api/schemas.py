@@ -2911,6 +2911,81 @@ class SessionResponseRow(BaseModel):
     )
 
 
+class ResponseBand(BaseModel):
+    """`GET /metrics/response`'s band: the GAP paces a steady minute is counted at, from inclusive to
+    exclusive (F037 reference section 4)."""
+
+    from_s_km: float = Field(description="The band's fast edge, inclusive: 285 s/km (4:45/km).")
+    to_s_km: float = Field(description="The band's slow edge, exclusive: 315 s/km (5:15/km).")
+
+
+class ResponseWeek(BaseModel):
+    """One Monday-to-Sunday week of `GET /metrics/response` (F037 reference section 6), in
+    `athlete_timezone`. Every key is served, a value the week does not give as null."""
+
+    week_start: datetime.date = Field(description="The week's Monday, a local date.")
+    band_minutes: int = Field(description="The band minutes of the week's computed runs, summed.")
+    runs: int = Field(description="The week's computed runs with at least one band minute.")
+    steady_minutes: int = Field(description="The steady minutes of the week's computed runs, summed.")
+    hr_at_reference_bpm: float | None = Field(
+        description="With 10 or more band minutes: the median heart rate of the band minutes, rounded to 0.1. "
+        "Otherwise null."
+    )
+    ef: float | None = Field(
+        description="With 10 or more band minutes: the median efficiency of the band minutes (metres per minute "
+        "per beat), rounded to 0.001. Otherwise null."
+    )
+    unavailable: Literal["too_few_minutes", "no_runs"] | None = Field(
+        description="`no_runs` for a week with no computed run, `too_few_minutes` for one under 10 band minutes; "
+        "otherwise null."
+    )
+
+
+class ResponseRun(BaseModel):
+    """One computed run with at least one band minute in `GET /metrics/response`'s range (F037
+    reference section 8), oldest first."""
+
+    session_id: str
+    local_date: datetime.date = Field(description="The local date of the run's start, in `athlete_timezone`.")
+    steady_minutes: int = Field(description="The run's steady minutes.")
+    band_minutes: int = Field(description="The run's steady minutes in the band.")
+    decoupling_pct: float | None = Field(
+        description="With 20 or more band minutes: the first half's mean efficiency less the second half's, "
+        "over the first half's, in percent, rounded to 0.1. Otherwise null."
+    )
+    decoupling_unavailable: Literal["too_few_band_minutes"] | None = Field(
+        description="`too_few_band_minutes` for a run with under 20 band minutes; otherwise null."
+    )
+
+
+class ResponseCounts(BaseModel):
+    """`GET /metrics/response`'s counts over the range's whole weeks (F037 reference section 8)."""
+
+    computed: int = Field(description="Running sessions whose saved row is `computed`.")
+    not_1hz: int = Field(description="Running sessions whose saved row is `not_1hz`.")
+    not_chest_strap: int = Field(description="Running sessions whose saved row is `not_chest_strap`.")
+    no_segments: int = Field(description="Running sessions whose saved row is `no_segments`.")
+    not_saved: int = Field(
+        description="Running sessions with no saved row; `runcoach response fill` saves them."
+    )
+    older_rules: int = Field(
+        description="Saved rows computed under rules older than the current ones, still served and counted "
+        "under their status; `runcoach response fill` recomputes them."
+    )
+
+
+class ResponseMetrics(BaseModel):
+    """`GET /metrics/response` 200 (F037 reference sections 6 and 8): the band, the current rules
+    version, the weeks oldest first, the computed runs with band minutes and the counts. Computed
+    on read from the saved rows; nothing is written and nothing reads these values."""
+
+    band: ResponseBand
+    rules_version: int = Field(description="The current rules version; a row saved under an older one is counted.")
+    weeks: list[ResponseWeek]
+    runs: list[ResponseRun]
+    counts: ResponseCounts
+
+
 class StateModel(BaseModel):
     """``GET /state``: the determinant profile, computed on read from the tagged races, the threshold
     workouts and the best stretches of the last 90 days of runs; nothing is stored."""

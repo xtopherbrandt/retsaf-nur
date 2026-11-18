@@ -321,11 +321,20 @@ def test_the_route_is_implemented_in_the_contract_with_404_and_422() -> None:
     assert "recomputeSessionResponse" in tag
     assert contract["info"]["version"] == "0.7.0-draft"
 
-    # Placement and ASCII: the path is the last of paths, the component sits right before
-    # ThresholdPaceParameters (the file's last component), and both blocks and the tag are ASCII.
+    # Placement and ASCII: the path is the last of paths, the component sits before
+    # ThresholdPaceParameters (the file's last component) with only GET /metrics/response's
+    # components between, and both blocks and the tag are ASCII.
     assert list(contract["paths"])[-1] == PATH
     components = list(contract["components"]["schemas"])
-    assert components[-2:] == ["SessionResponseRow", "ThresholdPaceParameters"]
+    assert components[-7:] == [
+        "SessionResponseRow",
+        "ResponseBand",
+        "ResponseWeek",
+        "ResponseRun",
+        "ResponseCounts",
+        "ResponseMetrics",
+        "ThresholdPaceParameters",
+    ]
     text = CONTRACT.read_text(encoding="utf-8")
     start = text.index(f"  {PATH}:")
     path_block = text[start : text.index("\ncomponents:", start)]

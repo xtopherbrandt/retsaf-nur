@@ -75,7 +75,7 @@ tags:
   - name: Subjective
     description: "Session-RPE, wellness, pain reports. x-readiness: planned. Owner: research/03, routed per spec/08 §8.4."
   - name: State & Metrics
-    description: "Physiological state model + derived metrics, with confidence. x-readiness: implemented for getState (GET /state, threshold pace, the endurance exponent b, and critical speed with D'), getHrvTrend (GET /metrics/hrv) and getLoadChart (GET /metrics/load, the fitness, fatigue and form chart) and recomputeSessionResponse (POST /sessions/{session_id}/response/recompute, a running session's steady-stretch response summary); planned otherwise. Owner: spec/03, spec/04."
+    description: "Physiological state model + derived metrics, with confidence. x-readiness: implemented for getState (GET /state, threshold pace, the endurance exponent b, and critical speed with D'), getHrvTrend (GET /metrics/hrv) and getLoadChart (GET /metrics/load, the fitness, fatigue and form chart) and recomputeSessionResponse (POST /sessions/{session_id}/response/recompute, a running session's steady-stretch response summary) and getResponseMetrics (GET /metrics/response, the weekly heart rate and efficiency at 4:45-5:15/km and per-run decoupling); planned otherwise. Owner: spec/03, spec/04."
   - name: Decisions & Changes
     description: "Decision log (explainability) + apply-and-notify change feed. x-readiness: planned. Owner: spec/09, spec/06 §6.8."
   - name: Coach
@@ -1078,6 +1078,53 @@ paths:
               schema: { $ref: "#/components/schemas/LoadChart" }
         "422":
           description: "from after to, to after the local today, or a malformed date (FastAPI-default {detail})"
+          content: { application/json: { schema: { type: object } } }
+
+  /metrics/response:
+    get:
+      tags: [State & Metrics]
+      operationId: getResponseMetrics
+      summary: Weekly heart rate and efficiency at 4:45-5:15/km, and per-run decoupling
+      description: >
+        F037 reference sections 6 and 8. The band is 4:45-5:15/km hill-adjusted (GAP). A
+        steady minute is a one-minute block from minute 10 on whose hill-adjusted pace is
+        within 5 % of the minutes either side and whose steepest grade is 3 % or less.
+        Values need 1 Hz runs recorded with a chest strap. from and to are local dates in
+        athlete_timezone, each snapped to its Monday-to-Sunday week; with neither, the 26
+        weeks ending with this week; with only from, through this week; with only to, the 26
+        weeks ending with its week. weeks (oldest first) holds the band minutes, the runs and
+        the steady minutes, and with 10 or more band minutes the median heart rate and
+        efficiency of those minutes; runs holds each computed run with band minutes and its
+        decoupling; counts holds each saved status, not_saved (a run with no saved row) and
+        older_rules (a row saved under older rules, still served). not_saved and older_rules
+        are repaired by runcoach response fill. A store last opened before the table existed
+        counts every run not_saved. Computed on read from the saved rows; nothing is written,
+        and nothing reads these values. 422 on ["query", "from"] or ["query", "to"] for a
+        value that is not a YYYY-MM-DD calendar date, on ["query", "from"] for a to before
+        from, and for more than 260 weeks on ["query", "to"] when to is given, else on
+        ["query", "from"].
+      x-readiness: implemented
+      x-owner-spec: "spec/03 section 3.6; runcoach-api F037"
+      x-story: [view-state]
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: "YYYY-MM-DD, a local date: the range starts on the Monday of its week."
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: false
+          description: "YYYY-MM-DD, a local date: the range ends on the Sunday of its week."
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The band, the rules version, the weeks, the runs and the counts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResponseMetrics" }
+        "422":
+          description: "A malformed or unreal date, to before from, or a range over 260 weeks; the detail names the parameter"
           content: { application/json: { schema: { type: object } } }
 
   # -------------------------------------------------------- Decisions & Changes
@@ -4599,6 +4646,110 @@ components:
         band_minutes: 14
         decoupling_pct: null
         decoupling_unavailable: too_few_band_minutes
+    ResponseBand:
+      type: object
+      description: "getResponseMetrics' band: the GAP paces a steady minute is counted at, from inclusive to exclusive (F037 reference section 4)."
+      required: [from_s_km, to_s_km]
+      properties:
+        from_s_km: { type: number, description: "The band's fast edge, inclusive: 285 s/km (4:45/km)." }
+        to_s_km: { type: number, description: "The band's slow edge, exclusive: 315 s/km (5:15/km)." }
+    ResponseWeek:
+      type: object
+      description: >
+        One Monday-to-Sunday week of getResponseMetrics (F037 reference section 6), in
+        athlete_timezone. Every key is served, a value the week does not give as null.
+      required: [week_start, band_minutes, runs, steady_minutes, hr_at_reference_bpm, ef, unavailable]
+      properties:
+        week_start: { type: string, format: date, description: "The week's Monday, a local date." }
+        band_minutes: { type: integer, description: "The band minutes of the week's computed runs, summed." }
+        runs: { type: integer, description: "The week's computed runs with at least one band minute." }
+        steady_minutes: { type: integer, description: "The steady minutes of the week's computed runs, summed." }
+        hr_at_reference_bpm:
+          type: number
+          nullable: true
+          description: "With 10 or more band minutes: the median heart rate of the band minutes, rounded to 0.1. Otherwise null."
+        ef:
+          type: number
+          nullable: true
+          description: >
+            With 10 or more band minutes: the median efficiency of the band minutes (metres per
+            minute per beat), rounded to 0.001. Otherwise null.
+        unavailable:
+          type: string
+          enum: [too_few_minutes, no_runs]
+          nullable: true
+          description: "`no_runs` for a week with no computed run, `too_few_minutes` for one under 10 band minutes; otherwise null."
+    ResponseRun:
+      type: object
+      description: "One computed run with at least one band minute in getResponseMetrics' range (F037 reference section 8), oldest first."
+      required: [session_id, local_date, steady_minutes, band_minutes, decoupling_pct, decoupling_unavailable]
+      properties:
+        session_id: { type: string }
+        local_date: { type: string, format: date, description: "The local date of the run's start, in athlete_timezone." }
+        steady_minutes: { type: integer, description: "The run's steady minutes." }
+        band_minutes: { type: integer, description: "The run's steady minutes in the band." }
+        decoupling_pct:
+          type: number
+          nullable: true
+          description: >
+            With 20 or more band minutes: the first half's mean efficiency less the second
+            half's, over the first half's, in percent, rounded to 0.1. Otherwise null.
+        decoupling_unavailable:
+          type: string
+          enum: [too_few_band_minutes]
+          nullable: true
+          description: "`too_few_band_minutes` for a run with under 20 band minutes; otherwise null."
+    ResponseCounts:
+      type: object
+      description: "getResponseMetrics' counts over the range's whole weeks (F037 reference section 8)."
+      required: [computed, not_1hz, not_chest_strap, no_segments, not_saved, older_rules]
+      properties:
+        computed: { type: integer, description: "Running sessions whose saved row is computed." }
+        not_1hz: { type: integer, description: "Running sessions whose saved row is not_1hz." }
+        not_chest_strap: { type: integer, description: "Running sessions whose saved row is not_chest_strap." }
+        no_segments: { type: integer, description: "Running sessions whose saved row is no_segments." }
+        not_saved: { type: integer, description: "Running sessions with no saved row; runcoach response fill saves them." }
+        older_rules:
+          type: integer
+          description: >
+            Saved rows computed under rules older than the current ones, still served and
+            counted under their status; runcoach response fill recomputes them.
+    ResponseMetrics:
+      type: object
+      description: >
+        getResponseMetrics' 200 (F037 reference sections 6 and 8): the band, the current rules
+        version, the weeks oldest first, the computed runs with band minutes and the counts.
+        Computed on read from the saved rows; nothing is written and nothing reads these values.
+      required: [band, rules_version, weeks, runs, counts]
+      properties:
+        band: { $ref: "#/components/schemas/ResponseBand" }
+        rules_version: { type: integer, description: "The current rules version; a row saved under an older one is counted." }
+        weeks:
+          type: array
+          items: { $ref: "#/components/schemas/ResponseWeek" }
+        runs:
+          type: array
+          items: { $ref: "#/components/schemas/ResponseRun" }
+        counts: { $ref: "#/components/schemas/ResponseCounts" }
+      example:
+        band: { from_s_km: 285.0, to_s_km: 315.0 }
+        rules_version: 1
+        weeks:
+          - week_start: "2026-11-02"
+            band_minutes: 11
+            runs: 2
+            steady_minutes: 11
+            hr_at_reference_bpm: 145.0
+            ef: 1.35
+            unavailable: null
+        runs:
+          - session_id: "3f2a9c1b7d4e8a60"
+            local_date: "2026-11-02"
+            steady_minutes: 6
+            band_minutes: 6
+            decoupling_pct: null
+            decoupling_unavailable: too_few_band_minutes
+        counts: { computed: 2, not_1hz: 0, not_chest_strap: 0, no_segments: 0, not_saved: 0, older_rules: 0 }
     ThresholdPaceParameters:
       type: object
       description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4), so it can be redone by hand."
