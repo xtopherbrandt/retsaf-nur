@@ -31,6 +31,7 @@ import re
 from pathlib import Path
 
 from runcoach_api.metrics import response_weeks, steady_response
+from runcoach_cli.commands.response import WEEK_HEADER
 
 TESTS = Path(__file__).parent
 REPO = TESTS.resolve().parents[1]
@@ -137,8 +138,31 @@ def test_the_changelog_names_the_fill_once():
     # The listing's hint names the fill, as the CLI holds it.
     assert "run `runcoach response fill` to save them." in cli
     assert "a last line names `runcoach response fill`" in _flat(_section())
-    # A run whose summary cannot be saved is stored anyway and counted.
+    # A run whose summary cannot be saved is stored anyway and counted, unless the store itself
+    # broke (the athlete's ruling of 2026-11-18): that fails the upload, as it does for any upload.
     assert "stored anyway" in _flat(_section()) and "`not_saved`" in _flat(_section())
+    assert (
+        "A fault of the store itself (a locked, corrupt or full database) fails the upload, as it does for any upload."
+        in _flat(_section())
+    )
+
+
+def test_the_changelog_quotes_the_listing_header_as_printed():
+    assert WEEK_HEADER == "Week of     Band min  HR at 4:45-5:15     EF  Runs"
+    lines = _section().splitlines()
+    assert "    " + WEEK_HEADER in lines
+
+
+def test_the_changelog_says_what_runs_counts():
+    section = _flat(_section())
+    assert "`Runs` counts the week's computed runs with at least one band minute" in section
+    assert "a week whose runs were all wrist HR or not 1 Hz shows 0 runs, like a week with no running" in section
+
+
+def test_the_changelog_states_the_measured_fill_time():
+    migration = _flat(_migration())
+    assert "about 3 minutes on a store of about 1,750 runs" in migration
+    assert "4 to 6 minutes" not in migration
 
 
 def test_spec03_section_3_6_carries_the_dated_note():
@@ -147,6 +171,9 @@ def test_spec03_section_3_6_carries_the_dated_note():
     before, note = notes[0]
     assert before.strip(), "the note must close a line that was there before it"
     assert "4:45-5:15/km" in note and "`GET /metrics/response`" in note and "nothing reads them" in note
+    # A GPS gap or missing HR between two minutes breaks both neighbour conditions; only a pause
+    # there does not (steady_response.minute_blocks).
+    assert "no GPS gap or missing HR between it and either neighbour (a pause there breaks nothing)" in note
 
 
 def test_spec04_section_4_2_4_carries_the_dated_note():

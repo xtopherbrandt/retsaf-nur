@@ -40,16 +40,21 @@ rose against pace.
 **Saved at every upload.** When a run is stored, by `POST /sessions`, `runcoach import` or
 `runcoach sync`, its summary is saved beside it. A run whose summary cannot be saved is stored
 anyway, with its records, load and laps, and the API log names it; it is counted `not_saved` until
-`runcoach response fill` saves it. Deleting a run deletes its summary.
+`runcoach response fill` saves it. A fault of the store itself (a locked, corrupt or full
+database) fails the upload, as it does for any upload. Deleting a run deletes its summary.
 
 **`runcoach response`.** The command prints the weeks:
 
     runcoach response [--since DATE] [--until DATE]
 
 With no option it shows the 26 weeks ending with this week. Each week is one line under the header
-`Week of  Band min  HR at 4:45-5:15  EF  Runs`, a value the week does not have printing as `-`.
-Then `Runs with decoupling:` lists each run with a decoupling value (local date, band minutes, the
-percentage), or `none`, and a counts line ends the listing:
+
+    Week of     Band min  HR at 4:45-5:15     EF  Runs
+
+A value the week does not have prints as `-`. `Runs` counts the week's computed runs with at least
+one band minute, so a week whose runs were all wrist HR or not 1 Hz shows 0 runs, like a week with
+no running. Then `Runs with decoupling:` lists each run with a decoupling value (local date, band
+minutes, the percentage), or `none`, and a counts line ends the listing:
 
     Computed N, not 1 Hz N, not chest strap N, no segments N, not saved N, older rules N
 
@@ -69,8 +74,8 @@ None to run: the API adds the `session_response` table at its first start, and
 `contracts/openapi.yaml` `info.version` stays `0.7.0-draft`. Runs stored before this release have
 no summary, so run `runcoach response fill` once, with the updated API running, to save them. It
 sends one request per running session (1,756 on the athlete's store); only the 681 1 Hz
-chest-strap runs read their records, about 2.3 minutes of computing, so the fill is estimated at
-about 4 to 6 minutes in all. It prints `Progress: N of TOTAL` every 100 sessions, then one line per
+chest-strap runs read their records, and the fill takes about 3 minutes on a store of about 1,750
+runs. It prints `Progress: N of TOTAL` every 100 sessions, then one line per
 status (`Computed:`, `Not 1 Hz:`, `Not chest strap:`, `No segments:`) and `Failed:`. A session
 that fails is listed with its reason and the fill goes on; it exits 1 at the end if any failed.
 Running it again saves the same rows.
