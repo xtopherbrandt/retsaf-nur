@@ -795,10 +795,15 @@ def persist(
     ``Exception`` in it rolls back to the savepoint only and is logged naming
     the session, so the session, records, load and laps are stored with no
     summary row. A fault of the store itself (a locked, corrupt or full
-    database: ``OperationalError``, ``InternalError`` or a bare
-    ``DatabaseError``) is the exception: it propagates and ``with conn:``
-    rolls the whole upload back, failing it as any store fault does (the
-    athlete's ruling of 2026-11-18).
+    database) is the exception: it propagates and ``with conn:`` rolls the
+    whole upload back, failing it as any store fault does (the athlete's
+    ruling of 2026-11-18). ``_is_store_fault`` decides: an error SQLite
+    raised is a store fault when its error code is BUSY, LOCKED, NOMEM,
+    READONLY, IOERR, CORRUPT, FULL, CANTOPEN, PROTOCOL or NOTADB; an error
+    in our own SQL (a missing column or table, a syntax error) carries
+    SQLITE_ERROR and is an ordinary fault, so the run is stored; an error
+    raised by hand with no code is judged by type (``OperationalError``,
+    ``InternalError`` or a bare ``DatabaseError``).
     """
     load_kwargs = {} if zone is None else {"zone": zone}
     try:
@@ -3766,13 +3771,42 @@ def _computed_body(conn: sqlite3.Connection, session_id: str) -> dict | None:
     return body
 
 
+# SQLite's primary result codes for a fault of the store itself: a busy or locked file, out of
+# memory, a read-only file, a disk I/O error, a corrupt file, a full disk, a file that cannot be
+# opened, a locking protocol error, a file that is not a database (F037 reference section 7).
+_STORE_FAULT_CODES = frozenset(
+    {
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_NOMEM,
+        sqlite3.SQLITE_READONLY,
+        sqlite3.SQLITE_IOERR,
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_CANTOPEN,
+        sqlite3.SQLITE_PROTOCOL,
+        sqlite3.SQLITE_NOTADB,
+    }
+)
+
+
 def _is_store_fault(exc: BaseException) -> bool:
     """Whether ``exc`` is a fault of the store itself (the athlete's ruling of 2026-11-18, F037
-    reference section 7): an ``OperationalError`` (a locked file, a disk I/O error, a full disk), an
-    ``InternalError``, or an error whose type is exactly ``DatabaseError`` (a corrupt or non-database
-    file raises the base class). ``IntegrityError``, ``ProgrammingError``, ``DataError`` and
-    ``NotSupportedError`` come from our own statement or data, so they are ordinary faults of the
-    summary code."""
+    reference section 7: "a locked or corrupt file, a full disk").
+
+    An error SQLite raised carries its result code (``sqlite_errorcode``): it is a store fault if
+    and only if the primary code (``code & 0xFF``) is BUSY, LOCKED, NOMEM, READONLY, IOERR,
+    CORRUPT, FULL, CANTOPEN, PROTOCOL or NOTADB. An error in our own SQL ("no such column", "no
+    such table", a syntax error) carries SQLITE_ERROR, so it is an ordinary fault of the summary
+    code even though its type is ``OperationalError``, as is any other code.
+
+    An error with no code (raised by hand, not by SQLite) is judged by its type: an
+    ``OperationalError``, an ``InternalError``, or an error whose type is exactly ``DatabaseError``
+    is a store fault; ``IntegrityError``, ``ProgrammingError``, ``DataError`` and
+    ``NotSupportedError`` are ordinary faults."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(exc, sqlite3.Error) and code is not None:
+        return (code & 0xFF) in _STORE_FAULT_CODES
     if isinstance(exc, (sqlite3.OperationalError, sqlite3.InternalError)):
         return True
     return type(exc) is sqlite3.DatabaseError
@@ -3783,10 +3817,10 @@ def _save_session_response(conn: sqlite3.Connection, session_id: str) -> None:
 
     Runs under ``SAVEPOINT session_response``: the body is computed (``_session_response_body``)
     and its one row inserted, then the savepoint is released. A session that is not a run gets no
-    row. A fault of the store itself (``_is_store_fault``: a locked, corrupt or full database) is
-    re-raised with the savepoint still open, and ``persist``'s ``with conn:`` rolls the whole upload
+    row. A fault of the store itself (``_is_store_fault``: a locked, corrupt or full database,
+    judged by SQLite's error code when the error carries one) is re-raised with the savepoint still open, and ``persist``'s ``with conn:`` rolls the whole upload
     back, as any store fault fails an upload (the athlete's ruling of 2026-11-18). Any other
-    ``Exception`` (not ``BaseException``) rolls back to the savepoint, releases it and is logged
+    ``Exception`` (not ``BaseException``), an error in our own SQL (SQLITE_ERROR) included, rolls back to the savepoint, releases it and is logged
     with ``logger.exception`` naming the session; it is not raised, so the upload is stored
     without its row (ruling R6, unlike the load's roll-back). A seam that returns None for a run,
     and a body that is not JSON (a nan), are such faults."""

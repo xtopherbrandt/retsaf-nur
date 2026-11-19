@@ -17,10 +17,15 @@ are pinned in the summary module's tests.
 its laps stored, writes no row, and logs the session id; the connection stays usable and the next
 upload on it saves its row. A seam that returns None for a running session, and a body that is not
 JSON (a nan value), are faults too. A fault of the store itself (a locked, corrupt or full
-database: ``OperationalError``, ``InternalError`` or a bare ``DatabaseError``) is the exception
-the athlete ruled on 2026-11-18: it fails the whole upload and stores nothing, as any store fault
-does. An ``IntegrityError`` or ``ProgrammingError`` comes from our own statement or data, so it
-stays an ordinary fault.
+database) is the exception the athlete ruled on 2026-11-18: it fails the whole upload and stores
+nothing, as any store fault does. An error SQLite raised is judged by its error code: BUSY, LOCKED,
+NOMEM, READONLY, IOERR, CORRUPT, FULL, CANTOPEN, PROTOCOL and NOTADB are the store's (pinned with a
+real full disk and a real busy lock). An error in our own SQL ("no such column", "no such table",
+a syntax error) is an ``OperationalError`` carrying SQLITE_ERROR: it is our fault, not the store's,
+so the run is stored without its row (pinned with real statements). An error raised by hand with
+no code is judged by type: ``OperationalError``, ``InternalError`` and a bare ``DatabaseError``
+fail the upload; ``IntegrityError``, ``ProgrammingError``, ``DataError`` and
+``NotSupportedError`` stay ordinary faults.
 """
 
 from __future__ import annotations
@@ -296,8 +301,9 @@ def _upload_with_seam(monkeypatch, attr: str, replacement) -> int:
         sqlite3.OperationalError("database is locked"),
         sqlite3.OperationalError("disk I/O error"),
         sqlite3.DatabaseError("database disk image is malformed"),
+        sqlite3.InternalError("internal sqlite error"),
     ],
-    ids=["locked", "disk_io", "corrupt"],
+    ids=["locked", "disk_io", "corrupt", "internal"],
 )
 def test_a_store_fault_in_the_summary_step_fails_the_whole_upload(monkeypatch, fault) -> None:
     def store_breaks(conn, session_id):
@@ -330,8 +336,62 @@ def test_a_real_full_disk_on_the_row_insert_fails_the_whole_upload(monkeypatch) 
     print(f"raised {raised!r}; POST /sessions -> {status}; store {counts}")
     assert len(raised) == 1 and isinstance(raised[0], sqlite3.OperationalError)
     assert "full" in str(raised[0])
+    assert raised[0].sqlite_errorcode & 0xFF == sqlite3.SQLITE_FULL
     assert status == 500
     assert counts == dict.fromkeys(counts, 0)
+
+
+def test_a_real_busy_store_in_the_summary_step_fails_the_whole_upload(monkeypatch) -> None:
+    """A second connection that cannot take the write lock the upload holds raises a real
+    SQLITE_BUSY (with its error code) inside the summary step: the store is locked, so the whole
+    upload fails."""
+    raised: list[BaseException] = []
+
+    def locked_out(conn, session_id):
+        other = db.get_connection(timeout=0)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+        except BaseException as exc:
+            raised.append(exc)
+            raise
+        finally:
+            other.close()
+
+    status = _upload_with_seam(monkeypatch, "_session_response_body", locked_out)
+    counts = _whole_store_counts()
+    print(f"raised {raised!r} code {getattr(raised[0], 'sqlite_errorcode', None) if raised else None}; "
+          f"POST /sessions -> {status}; store {counts}")
+    assert len(raised) == 1 and raised[0].sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+    assert status == 500
+    assert counts == dict.fromkeys(counts, 0)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["SELECT no_such_column FROM sessions", "SELEC 1", "SELECT * FROM no_such_table"],
+    ids=["no_such_column", "syntax", "no_such_table"],
+)
+def test_a_real_sql_bug_in_the_summary_code_still_stores_the_run(monkeypatch, statement) -> None:
+    """An error in our own SQL is an ``OperationalError`` carrying SQLITE_ERROR (1), not a fault of
+    the store: the run is stored without its row."""
+    raised: list[BaseException] = []
+
+    def buggy_reader(conn, session_id):
+        try:
+            conn.execute(statement)
+        except BaseException as exc:
+            raised.append(exc)
+            raise
+
+    status = _upload_with_seam(monkeypatch, "_session_response_body", buggy_reader)
+    counts = _whole_store_counts()
+    print(f"raised {raised!r} code {getattr(raised[0], 'sqlite_errorcode', None) if raised else None}; "
+          f"POST /sessions -> {status}; store {counts}")
+    assert len(raised) == 1 and isinstance(raised[0], sqlite3.OperationalError)
+    assert raised[0].sqlite_errorcode == sqlite3.SQLITE_ERROR
+    assert status == 201
+    assert counts["sessions"] == 1 and counts["records"] > 0 and counts["session_loads"] == 1
+    assert counts["session_response"] == 0
 
 
 @pytest.mark.parametrize(
@@ -342,8 +402,10 @@ def test_a_real_full_disk_on_the_row_insert_fails_the_whole_upload(monkeypatch) 
         TypeError("odd type"),
         sqlite3.IntegrityError("NOT NULL constraint failed: session_response.status"),
         sqlite3.ProgrammingError("Incorrect number of bindings supplied"),
+        sqlite3.DataError("string or blob too big"),
+        sqlite3.NotSupportedError("not supported"),
     ],
-    ids=["value_error", "runtime_error", "type_error", "integrity", "programming"],
+    ids=["value_error", "runtime_error", "type_error", "integrity", "programming", "data", "not_supported"],
 )
 def test_an_ordinary_fault_in_the_summary_code_still_stores_the_run(monkeypatch, fault) -> None:
     def code_breaks(conn, session_id):
