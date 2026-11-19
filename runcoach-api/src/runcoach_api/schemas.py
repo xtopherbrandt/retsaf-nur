@@ -2896,7 +2896,8 @@ class SessionResponseRow(BaseModel):
     )
     steady_minutes: int | None = Field(
         description="The run's steady one-minute blocks: minute 10 on, GAP pace within 5 % of both neighbours, "
-        "steepest grade 3 % or less. Null unless `computed`."
+        "both neighbours in its chain (no block or segment dropped between), steepest grade 3 % or less, "
+        "no more than a fifth of it (20 %) ungraded. Null unless `computed`."
     )
     band_minutes: int | None = Field(
         description="The steady minutes at a GAP pace from 4:45/km (inclusive) to 5:15/km (exclusive). "

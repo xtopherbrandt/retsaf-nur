@@ -537,11 +537,23 @@ def test_the_route_is_implemented_in_the_contract() -> None:
             "A steady minute is a one-minute block from minute 10 on",
             "within 5 % of the minutes either side",
             "steepest grade is 3 % or less",
+            # Reference section 4 rules 2 and 4: the ungraded share and the unbroken neighbours.
+            "no more than a fifth of it (20 %) is ungraded",
+            "the minutes either side are in its chain: no block or segment was dropped between them",
+            "a pause that falls exactly between two minutes drops nothing",
             "Values need 1 Hz runs recorded with a chest strap",
             "repaired by runcoach response fill",
             "nothing reads these values",
+            # The two reachable refusals beyond the reference's three (section 6).
+            "a from after this week is a 422 on from",
+            "a range that runs off the calendar is a 422",
         ):
             assert phrase in flat.replace("``", ""), (label, phrase)
+    for label, document in (("contract", op), ("served", served)):
+        refusals = document["responses"]["422"]["description"]
+        print(f"  {label} 422: {refusals}")
+        assert "a from after this week" in refusals and "a range that runs off the calendar" in refusals, label
+    assert op["responses"]["422"]["description"] == served["responses"]["422"]["description"]
 
 
 def test_the_reply_validates_against_the_contract(athlete) -> None:

@@ -3043,11 +3043,15 @@ def recompute_session_response(session_id: str) -> SessionResponseRow:
             body = db.recompute_session_response(conn, session_id)
         except db.SessionNotRunning as exc:
             stored = db.read_session_response_inputs(conn, session_id)
-            sport = None if stored is None else stored["sport"]
-            raise HTTPException(
-                422,
-                f"session {session_id} is a {sport} session, not a run: only running sessions have a response summary",
-            ) from exc
+            if stored is None:
+                # Deleted between the rolled-back recompute and this read.
+                detail = f"session {session_id} is not a run: it is no longer stored"
+            else:
+                detail = (
+                    f"session {session_id} is not a run (sport: {stored['sport']}): "
+                    "only running sessions have a response summary"
+                )
+            raise HTTPException(422, detail) from exc
         except Exception as exc:
             _response_logger.exception("session %s: response summary not recomputed", session_id)
             raise HTTPException(
@@ -3114,8 +3118,8 @@ def _response_sessions_without_table(conn: sqlite3.Connection, first_utc: str, l
     tags=["State & Metrics"],
     responses={
         422: {
-            "description": "A malformed or unreal date, to before from, or a range over 260 weeks; "
-            "the detail names the parameter"
+            "description": "A malformed or unreal date, to before from, a from after this week, a range over "
+            "260 weeks or a range that runs off the calendar; the detail names the parameter"
         }
     },
 )
@@ -3137,13 +3141,18 @@ def get_response_metrics(
 
     The band is 4:45-5:15/km hill-adjusted (GAP). A steady minute is a one-minute block from minute
     10 on whose hill-adjusted pace is within 5 % of the minutes either side and whose steepest grade
-    is 3 % or less. Values need 1 Hz runs recorded with a chest strap.
+    is 3 % or less; no more than a fifth of it (20 %) is ungraded, and the minutes either side are in
+    its chain: no block or segment was dropped between them (a GPS gap or a stretch without heart
+    rate drops one; a pause that falls exactly between two minutes drops nothing). Values need 1 Hz
+    runs recorded with a chest strap.
 
     ``from`` and ``to`` are local dates in ``athlete_timezone``, each snapped to its Monday-to-Sunday
     week; with neither, the 26 weeks ending with this week; with only ``from``, through this week;
     with only ``to``, the 26 weeks ending with its week. A malformed or unreal date is a 422 on its
     parameter; ``to`` before ``from`` is a 422 on ``from``; more than 260 weeks is a 422 on ``to``
-    when given, else on ``from``.
+    when given, else on ``from``. With only ``from``, a ``from`` after this week is a 422 on
+    ``from``; a range that runs off the calendar is a 422 on the parameter an over-long range
+    names.
 
     ``weeks`` (oldest first) holds the band minutes, the runs and the steady minutes, and with 10 or
     more band minutes the median heart rate and efficiency of those minutes; ``runs`` holds each

@@ -162,7 +162,7 @@ def test_ac9_a_failed_recompute_is_listed_and_exits_1_after_the_walk(serve) -> N
         if session_id == "r3":
             return httpx.Response(200, json={"session_id": "r3", "status": "sideways"})
         if session_id == "r4":
-            return httpx.Response(422, json={"detail": "session r4 is a cycling session, not a run"})
+            return httpx.Response(422, json={"detail": "session r4 is not a run (sport: cycling)"})
         return _ok(session_id)
 
     api = serve([[_summary(s) for s in ("r1", "r2", "r3", "r4", "r5")]], answer)
@@ -179,7 +179,7 @@ def test_ac9_a_failed_recompute_is_listed_and_exits_1_after_the_walk(serve) -> N
         == "  r2: API returned 500: session r2: the response summary could not be recomputed"
     )
     assert lines[failed_at + 2].startswith("  r3: the API's response could not be understood")
-    assert lines[failed_at + 3] == "  r4: API returned 422: session r4 is a cycling session, not a run"
+    assert lines[failed_at + 3] == "  r4: API returned 422: session r4 is not a run (sport: cycling)"
     assert "3 of 5 sessions failed" in result.output
 
 

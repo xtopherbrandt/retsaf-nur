@@ -256,8 +256,24 @@ def test_a_non_running_session_is_422() -> None:
     detail = response.json()["detail"]
     print(f"  422: {detail}")
     assert isinstance(detail, str)
-    assert session_id in detail and "cycling" in detail
+    assert detail == (
+        f"session {session_id} is not a run (sport: cycling): only running sessions have a response summary"
+    )
     assert _row(session_id) is None
+
+
+def test_a_session_gone_before_the_reread_says_it_is_not_stored(monkeypatch) -> None:
+    """The recompute refused the session as not a run, and the session was deleted before the route
+    read its sport back: the detail says it is not stored, not "a None session"."""
+    session_id = _persist("s-recompute-vanished", sport="other")
+    monkeypatch.setattr(db, "read_session_response_inputs", lambda conn, sid: None)
+    with TestClient(app) as client:
+        response = client.post(_url(session_id))
+    detail = response.json()["detail"]
+    print(f"  {response.status_code}: {detail}")
+    assert response.status_code == 422
+    assert detail == f"session {session_id} is not a run: it is no longer stored"
+    assert "None" not in detail
 
 
 def test_a_fault_is_500_and_keeps_the_old_row(monkeypatch) -> None:
@@ -315,6 +331,10 @@ def test_the_route_is_implemented_in_the_contract_with_404_and_422() -> None:
         )
         assert contract_walk.normalised(properties["decoupling_pct"]) == {"nullable": True, "type": "number"}
         assert contract_walk.normalised(properties["steady_minutes"]) == {"nullable": True, "type": "integer"}
+        # Reference section 4 in full: rules 2 and 4 beside the pace and grade rules.
+        steady = " ".join(properties["steady_minutes"]["description"].split())
+        assert "no more than a fifth of it (20 %) ungraded" in steady, steady
+        assert "both neighbours in its chain (no block or segment dropped between)" in steady, steady
 
     # The tag's description names the operation; the version stays.
     tag = next(t for t in contract["tags"] if t["name"] == "State & Metrics")["description"]
