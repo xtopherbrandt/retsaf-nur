@@ -183,6 +183,30 @@ def test_ac9_a_failed_recompute_is_listed_and_exits_1_after_the_walk(serve) -> N
     assert "3 of 5 sessions failed" in result.output
 
 
+@pytest.mark.parametrize("status", [[], {}, 7, None], ids=["list", "object", "number", "null"])
+def test_a_status_that_is_not_a_string_is_a_listed_failure_and_the_walk_goes_on(serve, status) -> None:
+    def answer(session_id: str) -> httpx.Response:
+        if session_id == "odd":
+            return httpx.Response(200, json={**_row("odd"), "status": status})
+        return _ok(session_id)
+
+    api = serve([[_summary("r1"), _summary("odd"), _summary("r3")]], answer)
+
+    result = runner.invoke(app, ["response", "fill"])
+
+    print(result.output)
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1, result.output
+    assert api.recomputed == ["r1", "odd", "r3"]
+    lines = result.output.splitlines()
+    assert "Computed: 2" in lines
+    failed_at = lines.index("Failed: 1")
+    assert lines[failed_at + 1] == (
+        "  odd: the API's response could not be understood: not a response row of a known status "
+        f"({status!r})"
+    )
+
+
 def test_an_unreachable_api_exits_1_at_once(serve, install_mock_client) -> None:
     def answer(session_id: str) -> httpx.Response:
         if session_id == "r2":

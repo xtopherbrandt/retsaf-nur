@@ -246,7 +246,7 @@ def _recompute(api_url: str, session_id: str, first: bool) -> str:
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise _Failed(f"the API's response could not be understood: {exc}") from None
     status = body.get("status") if isinstance(body, dict) else None
-    if status not in dict(STATUS_LINES):
+    if not isinstance(status, str) or status not in dict(STATUS_LINES):
         raise _Failed(
             f"the API's response could not be understood: not a response row of a known status ({status!r})"
         )
