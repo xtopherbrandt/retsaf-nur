@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-11-18 through 2026-11-19 — Sprint 029: Steady-stretch response signals, and the newest not-final days first
+
 - `runcoach resting-hr`: the `Not final:` line now names the not-final days newest first, the 10 newest of them, then ` and K more`, so a day a sync can still settle is no longer crowded out by old days no file will close. The rows above it keep their order.
 
 ### Steady-stretch response signals: `runcoach response` and `GET /metrics/response`
