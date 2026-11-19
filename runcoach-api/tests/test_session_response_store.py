@@ -246,6 +246,26 @@ def test_a_body_that_is_not_json_is_not_saved(store, monkeypatch, caplog) -> Non
     assert any(session.session_id in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR)
 
 
+def test_a_fault_after_the_row_insert_leaves_no_row(store, monkeypatch) -> None:
+    """The writer inserts the row and then raises, so the row exists inside the savepoint when the
+    fault lands: the ``ROLLBACK TO`` removes it before the release. Every other fault here raises
+    before the one INSERT, so they cannot see the rollback go missing."""
+    real_write = db._write_session_response
+
+    def write_then_fail(conn, session_id, body):
+        real_write(conn, session_id, body)
+        raise RuntimeError("fault after the INSERT")
+
+    monkeypatch.setattr(db, "_write_session_response", write_then_fail)
+    session = _session(6)
+    _persist(store, session)
+    stored = _stored(session.session_id)
+    row = _row(session.session_id)
+    print(f"[slice compared] session stored={stored['session']} session_response row={row}")
+    assert stored["session"] and stored["session_loads"] == 1
+    assert row is None
+
+
 # --- The athlete's ruling of 2026-11-18: a fault of the store itself fails the upload --------------
 
 
