@@ -17,9 +17,8 @@ are pinned in the summary module's tests.
 its laps stored, writes no row, and logs the session id; the connection stays usable and the next
 upload on it saves its row. A seam that returns None for a running session, and a body that is not
 JSON (a nan value), are faults too. A fault of the store itself (a locked, corrupt or full
-database) is the exception the athlete ruled on 2026-11-18: it fails the whole upload and stores
-nothing, as any store fault does; an IntegrityError or ProgrammingError from the summary's own
-statement stays an ordinary fault.
+database: any ``sqlite3.DatabaseError``) is the exception the athlete ruled on 2026-11-18: it fails
+the whole upload and stores nothing, as any store fault does.
 """
 
 from __future__ import annotations
@@ -275,8 +274,9 @@ def _upload_with_seam(monkeypatch, attr: str, replacement) -> int:
         sqlite3.OperationalError("database is locked"),
         sqlite3.OperationalError("disk I/O error"),
         sqlite3.DatabaseError("database disk image is malformed"),
+        sqlite3.IntegrityError("NOT NULL constraint failed: session_response.status"),
     ],
-    ids=["locked", "disk_io", "corrupt"],
+    ids=["locked", "disk_io", "corrupt", "integrity"],
 )
 def test_a_store_fault_in_the_summary_step_fails_the_whole_upload(monkeypatch, fault) -> None:
     def store_breaks(conn, session_id):
@@ -315,8 +315,8 @@ def test_a_real_full_disk_on_the_row_insert_fails_the_whole_upload(monkeypatch) 
 
 @pytest.mark.parametrize(
     "fault",
-    [ValueError("odd data"), sqlite3.IntegrityError("NOT NULL constraint failed"), sqlite3.ProgrammingError("bad")],
-    ids=["value_error", "integrity_error", "programming_error"],
+    [ValueError("odd data"), RuntimeError("a bug"), TypeError("odd type")],
+    ids=["value_error", "runtime_error", "type_error"],
 )
 def test_an_ordinary_fault_in_the_summary_code_still_stores_the_run(monkeypatch, fault) -> None:
     def code_breaks(conn, session_id):

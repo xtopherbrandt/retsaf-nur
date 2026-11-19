@@ -17,7 +17,9 @@ ingested session (session header, records, RR intervals, quarantined
 sidecar values, F017's saved load, ``session_loads``, and F037's
 response summary row, ``session_response``) in a single transaction,
 the summary row being the one step whose fault does not refuse the
-upload (ruling R6: it runs under a savepoint and is left unsaved), and
+upload (ruling R6: it runs under a savepoint and is left unsaved),
+unless the fault is the store's own (a locked, corrupt or full
+database), which fails the upload as any store fault does, and
 ``delete_session`` removes that same row set in one -- children first,
 parent last -- which is what makes re-ingesting a file possible after
 the ``UNIQUE (source_device, start_time)`` constraint has claimed its
@@ -793,8 +795,8 @@ def persist(
     ``Exception`` in it rolls back to the savepoint only and is logged naming
     the session, so the session, records, load and laps are stored with no
     summary row. A fault of the store itself (a locked, corrupt or full
-    database: ``OperationalError``, ``InternalError`` or a plain
-    ``DatabaseError``) is the exception: it propagates and ``with conn:``
+    database: any ``sqlite3.DatabaseError``, ``OperationalError``
+    included) is the exception: it propagates and ``with conn:``
     rolls the whole upload back, failing it as any store fault does (the
     athlete's ruling of 2026-11-18).
     """
@@ -3764,25 +3766,14 @@ def _computed_body(conn: sqlite3.Connection, session_id: str) -> dict | None:
     return body
 
 
-def _is_store_fault(exc: BaseException) -> bool:
-    """Whether ``exc`` is a fault of the store itself (the athlete's ruling of 2026-11-18, F037
-    reference section 7): an ``OperationalError`` (a locked file, a disk I/O error, a full disk),
-    an ``InternalError``, or a plain ``DatabaseError`` (a corrupt or non-database file raises
-    exactly that class). The other ``DatabaseError`` subclasses (``IntegrityError``,
-    ``ProgrammingError``, ``DataError``, ``NotSupportedError``) come from the statement or the
-    values the summary code sent, so they are ordinary faults of that code."""
-    if isinstance(exc, (sqlite3.OperationalError, sqlite3.InternalError)):
-        return True
-    return type(exc) is sqlite3.DatabaseError
-
-
 def _save_session_response(conn: sqlite3.Connection, session_id: str) -> None:
     """Save the stored session's response summary inside ``persist``'s transaction (F037 AC8).
 
     Runs under ``SAVEPOINT session_response``: the body is computed (``_session_response_body``)
     and its one row inserted, then the savepoint is released. A session that is not a run gets no
-    row. A fault of the store itself (``_is_store_fault``: a locked, corrupt or full database) is
-    raised with the savepoint still open, and ``persist``'s ``with conn:`` rolls the whole upload
+    row. A fault of the store itself, any ``sqlite3.DatabaseError`` (``OperationalError`` for a
+    locked file or a full disk, a plain ``DatabaseError`` for a corrupt one), is re-raised with the
+    savepoint still open, and ``persist``'s ``with conn:`` rolls the whole upload
     back, as any store fault fails an upload (the athlete's ruling of 2026-11-18). Any other
     ``Exception`` (not ``BaseException``) rolls back to the savepoint, releases it and is logged
     with ``logger.exception`` naming the session; it is not raised, so the upload is stored
@@ -3793,9 +3784,9 @@ def _save_session_response(conn: sqlite3.Connection, session_id: str) -> None:
         body = _computed_body(conn, session_id)
         if body is not None:
             _write_session_response(conn, session_id, body)
-    except Exception as exc:
-        if _is_store_fault(exc):
-            raise
+    except sqlite3.DatabaseError:
+        raise
+    except Exception:
         conn.execute("ROLLBACK TO session_response")
         conn.execute("RELEASE session_response")
         logger.exception("session %s: response summary not saved", session_id)
