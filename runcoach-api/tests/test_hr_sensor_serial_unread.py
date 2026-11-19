@@ -11,7 +11,11 @@ three ways, from the outside in:
    as ``declared_capture``, so one running session dated on ``SERIES_START``
    carries a planted counted load (``tests/support/session_loads.py``) and
    history starts on its date, which every window covers -- each window's
-   load response carries its days of curves, and the first carries the run).
+   load response carries its days of curves, and the first carries the run;
+   the same run carries a planted ``computed`` response row with 12 band
+   minutes, so the ``GET /metrics/response`` walk compares a week holding
+   band minutes, medians and a run in every state, not only ``no_runs``
+   weeks).
    One isolated store is seeded
    once through the real ``to_canonical -> classify -> db.persist`` path and
    then **mutated in place** -- never copied, never re-pointed -- through
@@ -50,7 +54,8 @@ so a new metric route reddens this module until it is added to the walk.
 
 Axes held constant (per ``a-sweep-must-name-the-axes-it-holds-constant``):
 tier ``chest_strap_raw``; **daily** capture density; one era, no tier
-switch; one running session with one planted counted load; one fixed 70-day series ending on ``SERIES_END``; the three windows;
+switch; one running session with one planted counted load and one planted
+computed response row; one fixed 70-day series ending on ``SERIES_END``; the three windows;
 the ``UTC`` athlete zone; the declared profile name. The varied axis is
 ``hr_sensor_serial`` and nothing else. The windows are fixed past dates
 because ``to`` defaults to wall-clock today and future days are withheld,
@@ -131,6 +136,20 @@ LOAD_ROUTE = ("GET", "/metrics/load")
 RUN_DEVICE = "fr945-load-run"
 RUN_START = datetime(SERIES_START.year, SERIES_START.month, SERIES_START.day, 12, 0, tzinfo=UTC).isoformat()
 RUN_LOAD = 55.0
+RESPONSE_ROUTE = ("GET", "/metrics/response")
+RUN_BAND_MINUTES = 12
+RUN_RESPONSE_BODY = {
+    "rules_version": 1,
+    "status": "computed",
+    "steady_minutes": RUN_BAND_MINUTES,
+    "band_minutes": RUN_BAND_MINUTES,
+    "band": [
+        {"minute": 10.0 + i, "gap_pace_s_km": 300.0, "hr": 140.0 + i, "ef": 1.30 + i / 100}
+        for i in range(RUN_BAND_MINUTES)
+    ],
+    "decoupling_pct": None,
+    "decoupling_unavailable": "too_few_band_minutes",
+}
 
 
 def _load_support(name: str):
@@ -189,7 +208,8 @@ def _seed(seed_hrv_series) -> int:
 
 
 def _seed_run(persist_sessions) -> str:
-    """One running session on ``SERIES_START`` with a counted saved load of ``RUN_LOAD``."""
+    """One running session on ``SERIES_START`` with a counted saved load of ``RUN_LOAD`` and a
+    saved ``computed`` response row of ``RUN_BAND_MINUTES`` band minutes."""
     run = Session(
         session_id=derive_session_id(RUN_DEVICE, RUN_START),
         sport="running",
@@ -201,6 +221,8 @@ def _seed_run(persist_sessions) -> str:
     conn = db_module.get_connection()
     try:
         session_loads.plant_load(conn, run.session_id, value=RUN_LOAD)
+        with conn:
+            db_module._write_session_response(conn, run.session_id, RUN_RESPONSE_BODY)
     finally:
         conn.close()
     return run.session_id
@@ -243,6 +265,7 @@ def test_every_metric_route_serves_identical_bytes_across_the_three_serial_state
     baseline: dict[tuple[str, str, date, date], bytes] = {}
     compared = 0
     verdicts_on_last_day: set[str] = set()
+    response_weeks_with_band: dict[str, int] = {}
     with TestClient(app) as client:
         for name, sql, params, expected_serials in states:
             if sql is not None:
@@ -277,6 +300,15 @@ def test_every_metric_route_serves_identical_bytes_across_the_three_serial_state
                         assert len(chart["days"]) == (to - from_).days + 1, chart["days"]
                         if from_ == SERIES_START:
                             assert chart["days"][0]["counted"] == [{"session_id": run_id, "load": RUN_LOAD}]
+                    if (method, path) == RESPONSE_ROUTE:
+                        weekly = response.json()
+                        with_band = [week for week in weekly["weeks"] if week["band_minutes"] > 0]
+                        response_weeks_with_band[name] = response_weeks_with_band.get(name, 0) + len(with_band)
+                        days = f" response weeks with band minutes={with_band} runs={weekly['runs']}"
+                        if from_ == SERIES_START:
+                            assert [week["band_minutes"] for week in with_band] == [RUN_BAND_MINUTES], weekly
+                            assert with_band[0]["hr_at_reference_bpm"] is not None, weekly
+                            assert [run["session_id"] for run in weekly["runs"]] == [run_id], weekly
                     print(
                         f"\n[slice compared] state={name} serials={sorted(serials, key=str)} "
                         f"route={method} {path} window={from_.isoformat()}..{to.isoformat()} rows={seeded}{days}"
@@ -296,6 +328,8 @@ def test_every_metric_route_serves_identical_bytes_across_the_three_serial_state
     # every (route, window) pair was compared in both mutated states.
     assert verdicts_on_last_day and verdicts_on_last_day != {"hrv_unavailable"}, verdicts_on_last_day
     assert compared == 2 * len(METRIC_ROUTES) * len(WINDOWS)
+    # The response walk compared a week holding band minutes in every state, not only empty weeks.
+    assert response_weeks_with_band == {"A": 1, "B": 1, "C": 1}, response_weeks_with_band
     print(f"\n[slice compared] responses compared={compared} last-day verdicts={sorted(verdicts_on_last_day)}")
 
 
