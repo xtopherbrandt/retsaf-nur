@@ -486,3 +486,16 @@ def test_the_module_reads_no_clock_and_no_store():
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
     }
     assert not called & {"today", "now", "utcnow", "time"}, called
+
+
+def test_runs_are_served_oldest_first_when_their_ids_sort_the_other_way():
+    """Real session ids are hashes, so their order is not the date order: here the older run has
+    the larger id, and ``runs`` must still be oldest first (the contract's ``ResponseRun`` order)."""
+    sessions = [
+        _session("a-newer", "2026-01-09T07:00:00+00:00", _computed([140] * 3, steady=3)),
+        _session("z-older", "2026-01-06T07:00:00+00:00", _computed([140] * 4, steady=4)),
+    ]
+    result = weekly(sessions, UTC, MON, SUN, rules_version=RULES)
+    order = [(run["local_date"], run["session_id"]) for run in result["runs"]]
+    print(f"[slice compared] runs={order}")
+    assert order == [("2026-01-06", "z-older"), ("2026-01-09", "a-newer")]

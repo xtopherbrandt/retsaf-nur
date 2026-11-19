@@ -428,3 +428,47 @@ def test_rules_constants():
     )
     assert (SR.BAND_FROM_S_KM, SR.BAND_TO_S_KM, SR.DECOUPLING_MIN_BAND_MINUTES) == (285.0, 315.0, 20)
     assert SR.RULES_VERSION == 1
+
+
+def test_band_minutes_keep_their_unrounded_hr_through_the_served_week():
+    """A 1 Hz stream at 145.4 bpm: each saved band minute keeps 145.4 (not ``round(hr)``), and the
+    week served from the saved body reads 145.4. Every other stream here runs at a whole-number
+    heart rate, so a rounded band ``hr`` would pass them all."""
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    from runcoach_api.metrics import response_weeks
+
+    hr = 145.4
+    v = 1000.0 / 300.0
+    segments = [
+        {
+            "t_start": float(k),
+            "dt": 1.0,
+            "v_actual": v,
+            "i": 0.0,
+            "graded": True,
+            "g": 1.0,
+            "heart_rate": hr,
+            "hr_excluded": False,
+            "moving_gap": False,
+        }
+        for k in range(2400)
+    ]
+    body = SR.summarize(RUN_1HZ_STRAP, lambda: segments)
+    assert body is not None and body["status"] == "computed"
+    saved = json.loads(json.dumps(body, allow_nan=False))  # as the store round-trips it
+    print(f"[slice compared] band_minutes={saved['band_minutes']} band hr values={sorted({m['hr'] for m in saved['band']})}")
+    assert saved["band_minutes"] == 29
+    assert all(m["hr"] == pytest.approx(hr) for m in saved["band"])
+
+    reply = response_weeks.weekly(
+        [{"session_id": "s1", "start_time": "2026-11-03T07:00:00+00:00", "body": saved}],
+        ZoneInfo("UTC"),
+        date(2026, 11, 2),
+        date(2026, 11, 8),
+        rules_version=SR.RULES_VERSION,
+    )
+    week = reply["weeks"][0]
+    print(f"[slice compared] week={week}")
+    assert week["hr_at_reference_bpm"] == 145.4
