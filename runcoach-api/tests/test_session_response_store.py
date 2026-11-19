@@ -16,7 +16,10 @@ are pinned in the summary module's tests.
 ``db._save_session_response``: a summary that raises leaves the session, its records, its load and
 its laps stored, writes no row, and logs the session id; the connection stays usable and the next
 upload on it saves its row. A seam that returns None for a running session, and a body that is not
-JSON (a nan value), are faults too.
+JSON (a nan value), are faults too. A fault of the store itself (a locked, corrupt or full
+database) is the exception the athlete ruled on 2026-11-18: it fails the whole upload and stores
+nothing, as any store fault does; an IntegrityError or ProgrammingError from the summary's own
+statement stays an ordinary fault.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -161,7 +165,7 @@ def test_the_saved_row_equals_the_module_summary_of_the_stored_records() -> None
     assert _row(session_id)["body"] == json.loads(json.dumps(expected))
 
 
-# --- AC8 and R6: a summary fault never refuses the run ---------------------------------------------
+# --- AC8 and R6: a fault of the summary code never refuses the run --------------------------------
 
 
 def _raise(conn, session_id):
@@ -241,6 +245,89 @@ def test_a_body_that_is_not_json_is_not_saved(store, monkeypatch, caplog) -> Non
     assert _stored(session.session_id)["session"]
     assert _row(session.session_id) is None
     assert any(session.session_id in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR)
+
+
+# --- The athlete's ruling of 2026-11-18: a fault of the store itself fails the upload --------------
+
+
+def _whole_store_counts() -> dict[str, int]:
+    """Every row of the session and its child tables in the store, whatever its session id."""
+    conn = db.get_connection()
+    try:
+        return {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("sessions", *CHILD_TABLES, "session_response")
+        }
+    finally:
+        conn.close()
+
+
+def _upload_with_seam(monkeypatch, attr: str, replacement) -> int:
+    with TestClient(app, raise_server_exceptions=False) as client:
+        monkeypatch.setattr(db, attr, replacement)
+        response = client.post("/sessions", files={"file": (STRAP_RUN, (FIXTURES / STRAP_RUN).read_bytes())})
+    return response.status_code
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        sqlite3.OperationalError("database is locked"),
+        sqlite3.OperationalError("disk I/O error"),
+        sqlite3.DatabaseError("database disk image is malformed"),
+    ],
+    ids=["locked", "disk_io", "corrupt"],
+)
+def test_a_store_fault_in_the_summary_step_fails_the_whole_upload(monkeypatch, fault) -> None:
+    def store_breaks(conn, session_id):
+        raise fault
+
+    status = _upload_with_seam(monkeypatch, "_session_response_body", store_breaks)
+    counts = _whole_store_counts()
+    print(f"{fault!r}: POST /sessions -> {status}; store {counts}")
+    assert status == 500
+    assert counts == dict.fromkeys(counts, 0)
+
+
+def test_a_real_full_disk_on_the_row_insert_fails_the_whole_upload(monkeypatch) -> None:
+    real_write = db._write_session_response
+    raised: list[BaseException] = []
+
+    def full_write(conn, session_id, body):
+        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        conn.execute(f"PRAGMA max_page_count = {pages}")
+        big = dict(body)
+        big["band"] = [{"minute": float(i), "gap_pace_s_km": 300.0, "hr": 145.0, "ef": 1.3} for i in range(20000)]
+        try:
+            real_write(conn, session_id, big)
+        except BaseException as exc:
+            raised.append(exc)
+            raise
+
+    status = _upload_with_seam(monkeypatch, "_write_session_response", full_write)
+    counts = _whole_store_counts()
+    print(f"raised {raised!r}; POST /sessions -> {status}; store {counts}")
+    assert len(raised) == 1 and isinstance(raised[0], sqlite3.OperationalError)
+    assert "full" in str(raised[0])
+    assert status == 500
+    assert counts == dict.fromkeys(counts, 0)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [ValueError("odd data"), sqlite3.IntegrityError("NOT NULL constraint failed"), sqlite3.ProgrammingError("bad")],
+    ids=["value_error", "integrity_error", "programming_error"],
+)
+def test_an_ordinary_fault_in_the_summary_code_still_stores_the_run(monkeypatch, fault) -> None:
+    def code_breaks(conn, session_id):
+        raise fault
+
+    status = _upload_with_seam(monkeypatch, "_session_response_body", code_breaks)
+    counts = _whole_store_counts()
+    print(f"{fault!r}: POST /sessions -> {status}; store {counts}")
+    assert status == 201
+    assert counts["sessions"] == 1 and counts["records"] > 0 and counts["session_loads"] == 1
+    assert counts["session_response"] == 0
 
 
 # --- AC4 as stored: the statuses ---------------------------------------------------------------------

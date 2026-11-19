@@ -242,8 +242,9 @@ _SCHEMA_DDL = """
     );
     CREATE TABLE IF NOT EXISTS session_response (
       -- F037: one running session's steady-stretch response summary, saved by
-      -- persist under a savepoint (_save_session_response; a fault leaves no
-      -- row and never refuses the upload, ruling R6) and replaced by
+      -- persist under a savepoint (_save_session_response; a fault of the
+      -- summary code leaves no row and does not refuse the upload, ruling R6,
+      -- but a fault of the store itself fails the upload) and replaced by
       -- recompute_session_response. body is the JSON text of the body
       -- metrics.steady_response.summarize returns; rules_version and status
       -- mirror its fields for a query. Named session_id so _child_tables lists
@@ -787,13 +788,15 @@ def persist(
     After the laps and before ``after_write``, a running session's
     steady-stretch response summary is computed from the rows just stored and
     saved as its ``session_response`` row (``_save_session_response``, F037).
-    It is the one step here whose fault does not refuse the upload (ruling
-    R6): it runs under ``SAVEPOINT session_response``, and an ``Exception``
-    in it rolls back to the savepoint only and is logged naming the session,
-    so the session, records, load and laps are stored with no summary row.
-    An ``OperationalError`` that aborts the outer transaction makes the
-    ``ROLLBACK TO`` fail in turn, and that error propagates, failing the
-    upload as any store error does.
+    It is the one step here whose ordinary fault does not refuse the upload
+    (ruling R6): it runs under ``SAVEPOINT session_response``, and an
+    ``Exception`` in it rolls back to the savepoint only and is logged naming
+    the session, so the session, records, load and laps are stored with no
+    summary row. A fault of the store itself (a locked, corrupt or full
+    database: ``OperationalError``, ``InternalError`` or a plain
+    ``DatabaseError``) is the exception: it propagates and ``with conn:``
+    rolls the whole upload back, failing it as any store fault does (the
+    athlete's ruling of 2026-11-18).
     """
     load_kwargs = {} if zone is None else {"zone": zone}
     try:
@@ -3761,22 +3764,38 @@ def _computed_body(conn: sqlite3.Connection, session_id: str) -> dict | None:
     return body
 
 
+def _is_store_fault(exc: BaseException) -> bool:
+    """Whether ``exc`` is a fault of the store itself (the athlete's ruling of 2026-11-18, F037
+    reference section 7): an ``OperationalError`` (a locked file, a disk I/O error, a full disk),
+    an ``InternalError``, or a plain ``DatabaseError`` (a corrupt or non-database file raises
+    exactly that class). The other ``DatabaseError`` subclasses (``IntegrityError``,
+    ``ProgrammingError``, ``DataError``, ``NotSupportedError``) come from the statement or the
+    values the summary code sent, so they are ordinary faults of that code."""
+    if isinstance(exc, (sqlite3.OperationalError, sqlite3.InternalError)):
+        return True
+    return type(exc) is sqlite3.DatabaseError
+
+
 def _save_session_response(conn: sqlite3.Connection, session_id: str) -> None:
     """Save the stored session's response summary inside ``persist``'s transaction (F037 AC8).
 
     Runs under ``SAVEPOINT session_response``: the body is computed (``_session_response_body``)
     and its one row inserted, then the savepoint is released. A session that is not a run gets no
-    row. Any ``Exception`` (not ``BaseException``) rolls back to the savepoint, releases it and is
-    logged with ``logger.exception`` naming the session; it is not raised, so the upload is stored
+    row. A fault of the store itself (``_is_store_fault``: a locked, corrupt or full database) is
+    raised with the savepoint still open, and ``persist``'s ``with conn:`` rolls the whole upload
+    back, as any store fault fails an upload (the athlete's ruling of 2026-11-18). Any other
+    ``Exception`` (not ``BaseException``) rolls back to the savepoint, releases it and is logged
+    with ``logger.exception`` naming the session; it is not raised, so the upload is stored
     without its row (ruling R6, unlike the load's roll-back). A seam that returns None for a run,
-    and a body that is not JSON (a nan), are such faults. When the fault has aborted the outer
-    transaction, the ``ROLLBACK TO`` itself fails and that error propagates, as ``persist`` says."""
+    and a body that is not JSON (a nan), are such faults."""
     conn.execute("SAVEPOINT session_response")
     try:
         body = _computed_body(conn, session_id)
         if body is not None:
             _write_session_response(conn, session_id, body)
-    except Exception:
+    except Exception as exc:
+        if _is_store_fault(exc):
+            raise
         conn.execute("ROLLBACK TO session_response")
         conn.execute("RELEASE session_response")
         logger.exception("session %s: response summary not saved", session_id)
