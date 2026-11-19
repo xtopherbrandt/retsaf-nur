@@ -262,18 +262,19 @@ def test_a_non_running_session_is_422() -> None:
     assert _row(session_id) is None
 
 
-def test_a_session_gone_before_the_reread_says_it_is_not_stored(monkeypatch) -> None:
+def test_a_session_gone_before_the_reread_is_404_as_not_stored(monkeypatch) -> None:
     """The recompute refused the session as not a run, and the session was deleted before the route
-    read its sport back: the detail says it is not stored, not "a None session"."""
+    read its sport back: it is a session that is not stored, so the route's own rule for one
+    applies, a 404 with the unknown-session detail, not a 422 (and not "a None session")."""
     session_id = _persist("s-recompute-vanished", sport="other")
     monkeypatch.setattr(db, "read_session_response_inputs", lambda conn, sid: None)
     with TestClient(app) as client:
         response = client.post(_url(session_id))
     detail = response.json()["detail"]
     print(f"  {response.status_code}: {detail}")
-    assert response.status_code == 422
-    assert detail == f"session {session_id} is not a run: it is no longer stored"
-    assert "None" not in detail
+    assert response.status_code == 404
+    assert detail == f"session {session_id} not found"
+    assert _row(session_id) is None
 
 
 def test_a_fault_is_500_and_keeps_the_old_row(monkeypatch) -> None:

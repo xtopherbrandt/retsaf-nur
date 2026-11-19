@@ -1726,11 +1726,11 @@ paths:
         gets one, and a row saved under older rules is replaced at the current ones. 200 with
         the new row: session_id, rules_version, status, steady_minutes, band_minutes,
         decoupling_pct (rounded to 0.1) and decoupling_unavailable; the band minutes are
-        saved but not served. An unknown session_id is a 404, writing nothing. A session that
-        is not a run is a 422 whose detail names its sport, writing nothing: this differs from
-        the load recompute, which answers 200 for a non-running session, because the fill
-        walks running sessions only. Any other fault is a 500 whose detail names the session;
-        the saved row is kept.
+        saved but not served. An unknown session_id is a 404, writing nothing, and so is a
+        session deleted while the recompute runs. A session that is not a run is a 422 whose
+        detail names its sport, writing nothing: this differs from the load recompute, which
+        answers 200 for a non-running session, because the fill walks running sessions only.
+        Any other fault is a 500 whose detail names the session; the saved row is kept.
       x-readiness: implemented
       x-owner-spec: "spec/03 section 3.6; runcoach-api F037"
       parameters:

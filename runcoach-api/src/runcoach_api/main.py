@@ -3033,10 +3033,11 @@ def recompute_session_response(session_id: str) -> SessionResponseRow:
     row gets one; a row saved under older rules is replaced at the current ones.
 
     ``db.recompute_session_response`` computes and writes in one transaction. An unknown
-    ``session_id`` is a 404, writing nothing. A session that is not a run is a 422 whose detail
-    names its sport, writing nothing: this differs from the load recompute, which answers 200 for a
-    non-running session, because the fill walks running sessions only. Any other fault is a 500
-    whose detail names the session; the transaction is rolled back, so the saved row is kept."""
+    ``session_id`` is a 404, writing nothing, and so is a session deleted while the recompute
+    runs. A session that is not a run is a 422 whose detail names its sport, writing nothing: this
+    differs from the load recompute, which answers 200 for a non-running session, because the fill
+    walks running sessions only. Any other fault is a 500 whose detail names the session; the
+    transaction is rolled back, so the saved row is kept."""
     conn = db.get_connection()
     try:
         try:
@@ -3044,14 +3045,14 @@ def recompute_session_response(session_id: str) -> SessionResponseRow:
         except db.SessionNotRunning as exc:
             stored = db.read_session_response_inputs(conn, session_id)
             if stored is None:
-                # Deleted between the rolled-back recompute and this read.
-                detail = f"session {session_id} is not a run: it is no longer stored"
-            else:
-                detail = (
-                    f"session {session_id} is not a run (sport: {stored['sport']}): "
-                    "only running sessions have a response summary"
-                )
-            raise HTTPException(422, detail) from exc
+                # Deleted between the rolled-back recompute and this read: a session that is not
+                # stored, so the unknown-session 404.
+                raise HTTPException(404, f"session {session_id} not found") from exc
+            raise HTTPException(
+                422,
+                f"session {session_id} is not a run (sport: {stored['sport']}): "
+                "only running sessions have a response summary",
+            ) from exc
         except Exception as exc:
             _response_logger.exception("session %s: response summary not recomputed", session_id)
             raise HTTPException(
