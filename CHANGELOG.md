@@ -39,9 +39,11 @@ rose against pace.
 
 **Saved at every upload.** When a run is stored, by `POST /sessions`, `runcoach import` or
 `runcoach sync`, its summary is saved beside it. A run whose summary cannot be saved is stored
-anyway, with its records, load and laps, and the API log names it; it is counted `not_saved` until
-`runcoach response fill` saves it. A fault of the store itself (a locked, corrupt or full
-database) fails the upload, as it does for any upload. Deleting a run deletes its summary.
+anyway, with its records, load and laps, and the API's console window (where `runcoach-api serve`
+runs) names it; nothing writes that line to a file, so the lasting signal is the `not_saved` count
+in `runcoach response`. The run is counted `not_saved` until `runcoach response fill` saves it. A
+fault of the store itself (a locked, corrupt or full database) fails the upload, as it does for any
+upload. Deleting a run deletes its summary.
 
 **`runcoach response`.** The command prints the weeks:
 
@@ -64,9 +66,10 @@ than this release prints a line saying to update `runcoach-api` and exits 1.
 
 **`GET /metrics/response`.** It takes `from` and `to`, local dates each widened to its whole
 Monday-to-Sunday week, and serves the band, the rules version, the weeks, the runs with at least
-one band minute and the counts. `to` before `from`, a range over 260 weeks or a malformed date is a
-422. **`POST /sessions/{session_id}/response/recompute`** recomputes one running session's summary
-and saves it: an unknown session is a 404, a session that is not a run a 422.
+one band minute and the counts. `to` before `from`, a `from` after this week, a range that runs off
+the calendar, a range over 260 weeks or a malformed date is a 422.
+**`POST /sessions/{session_id}/response/recompute`** recomputes one running session's summary and
+saves it: an unknown session is a 404, a session that is not a run a 422.
 
 ### Migration required
 
@@ -79,6 +82,10 @@ runs. It prints `Progress: N of TOTAL` every 100 sessions, then one line per
 status (`Computed:`, `Not 1 Hz:`, `Not chest strap:`, `No segments:`) and `Failed:`. A session
 that fails is listed with its reason and the fill goes on; it exits 1 at the end if any failed.
 Running it again saves the same rows.
+
+Restart `runcoach-api` after updating: a server that is already running keeps the old code until it
+restarts. Rolling back to a release before this one needs the `session_response` table dropped first
+(`DROP TABLE session_response;`), or deleting a run fails on its foreign key.
 
 ## 2026-11-11 through 2026-11-14 — Sprint 028: Daily resting heart rate from the watch's all-day files
 

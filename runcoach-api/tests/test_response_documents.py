@@ -147,6 +147,43 @@ def test_the_changelog_names_the_fill_once():
     )
 
 
+def test_the_changelog_names_the_console_window_and_the_lasting_count():
+    # Nothing in runcoach_api configures logging and `runcoach-api serve` calls plain uvicorn.run,
+    # so the not-saved line reaches only the server's console (logging.lastResort, stderr).
+    section = _flat(_section())
+    assert "API log" not in section
+    assert (
+        "the API's console window (where `runcoach-api serve` runs) names it; nothing writes that line to a file, "
+        "so the lasting signal is the `not_saved` count in `runcoach response`"
+    ) in section
+    for path in (REPO / "runcoach-api" / "src" / "runcoach_api").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        for name in ("basicConfig", "dictConfig", "log_config", "addHandler", "FileHandler"):
+            assert name not in text, f"{path.name} configures logging ({name}): reword the CHANGELOG"
+
+
+def test_the_changelog_lists_every_422_of_the_get_route():
+    section = _flat(_section())
+    assert (
+        "`to` before `from`, a `from` after this week, a range that runs off the calendar, a range over 260 weeks "
+        "or a malformed date is a 422."
+    ) in section
+
+
+def test_the_migration_says_to_restart_the_api_and_how_to_roll_back():
+    migration = _flat(_migration())
+    assert (
+        "Restart `runcoach-api` after updating: a server that is already running keeps the old code until it "
+        "restarts."
+    ) in migration
+    # Proved at review with 608a1b2's db.py: its delete_session raises IntegrityError FOREIGN KEY
+    # constraint failed on a session with a session_response row, and succeeds after the drop.
+    assert (
+        "Rolling back to a release before this one needs the `session_response` table dropped first "
+        "(`DROP TABLE session_response;`), or deleting a run fails on its foreign key."
+    ) in migration
+
+
 def test_the_changelog_quotes_the_listing_header_as_printed():
     assert WEEK_HEADER == "Week of     Band min  HR at 4:45-5:15     EF  Runs"
     lines = _section().splitlines()
