@@ -92,14 +92,20 @@ def _computed(session_id: str, start_time: str, hrs: list[float], efs: list[floa
             {"minute": 10.0 + i, "gap_pace_s_km": 300.0, "hr": hr, "ef": ef}
             for i, (hr, ef) in enumerate(zip(hrs, efs, strict=True))
         ]
+        # A body at the current rules: every steady minute in ``steady`` (here all in band) and
+        # the fade keys of a run under 90 minutes, so the counts line reads "older rules 0".
         body = {
-            "rules_version": 1,
+            "rules_version": 2,
             "status": "computed",
             "steady_minutes": len(band),
             "band_minutes": len(band),
+            "steady": [dict(m) for m in band],
             "band": band,
             "decoupling_pct": None,
             "decoupling_unavailable": "too_few_band_minutes",
+            "fade": None,
+            "fade_unavailable": "short_run",
+            "fade_minutes": None,
         }
         db._write_session_response(conn, session_id, body)
         conn.commit()

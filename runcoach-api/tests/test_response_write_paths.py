@@ -333,7 +333,8 @@ def test_ac8_post_sessions_the_garmin_import_and_the_sync_leave_equal_rows(
             f"{path}: {row['status']} v{row['rules_version']} steady {body['steady_minutes']} band {body['band_minutes']}"
         )
     reference = rows["post_sessions"]
-    assert reference["rules_version"] == 1 == reference["body"]["rules_version"]
+    assert reference["rules_version"] == 2 == reference["body"]["rules_version"]
+    assert {"steady", "fade", "fade_unavailable", "fade_minutes"} <= set(reference["body"])
     assert reference["status"] == "computed" == reference["body"]["status"]
     assert reference["body"]["band_minutes"] > 0 and reference["body"]["steady_minutes"] > 0
     for path in ("garmin_import", "sync"):
@@ -346,7 +347,7 @@ def test_the_strava_archive_import_leaves_the_same_row(
     reference = _only_row(_store_by("post_sessions", tmp_path, monkeypatch))
     imported = _only_row(_store_by("strava_import", tmp_path, monkeypatch))
     print(f"strava_import: {imported['status']} v{imported['rules_version']}")
-    assert imported["rules_version"] == 1
+    assert imported["rules_version"] == 2
     assert _comparable(imported) == _comparable(reference)
 
 

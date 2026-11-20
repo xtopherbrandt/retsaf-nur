@@ -4613,7 +4613,7 @@ components:
         session_id: { type: string }
         rules_version:
           type: integer
-          description: "The rules the row was computed under; the current rules are 1."
+          description: "The rules the row was computed under; the current rules are 2."
         status:
           type: string
           enum: [computed, not_1hz, not_chest_strap, no_segments]
@@ -4646,7 +4646,7 @@ components:
           description: "`too_few_band_minutes` for a `computed` run with under 20 band minutes; otherwise null."
       example:
         session_id: "3f2a9c1b7d4e8a60"
-        rules_version: 1
+        rules_version: 2
         status: computed
         steady_minutes: 37
         band_minutes: 14
@@ -4739,7 +4739,7 @@ components:
         counts: { $ref: "#/components/schemas/ResponseCounts" }
       example:
         band: { from_s_km: 285.0, to_s_km: 315.0 }
-        rules_version: 1
+        rules_version: 2
         weeks:
           - week_start: "2026-11-02"
             band_minutes: 11

@@ -111,7 +111,7 @@ def test_ac1_2400_segments_give_40_blocks_and_29_steady_minutes():
     assert body["status"] == "computed"
     assert body["steady_minutes"] == 29
     assert body["band_minutes"] == 29
-    assert body["rules_version"] == 1
+    assert body["rules_version"] == 2
 
 
 def test_ac1_2399_segments_drop_the_partial_block():
@@ -207,7 +207,7 @@ def test_a_body_that_is_not_computed_has_an_empty_steady_list():
         body = SR.summarize(session, loader)
         assert body["status"] == status
         assert body["steady"] == [] and body["band"] == []
-        assert body["rules_version"] == 1
+        assert body["rules_version"] == 2
 
 
 # AC2 (changes strictly inside minute 20, at offset 30 s) -----------------------------------------
@@ -325,8 +325,10 @@ def _session(interval, source, sport="running"):
     return {"sport": sport, "recording_interval": interval, "hr_source": source}
 
 
+# A body that is not computed carries no fade key (F040 reference section 2): equality with this
+# dict, which has none, pins that.
 NULL_BODY = {
-    "rules_version": 1,
+    "rules_version": 2,
     "steady_minutes": None,
     "band_minutes": None,
     "steady": [],
@@ -519,7 +521,7 @@ def test_rules_constants():
         0.05,
     )
     assert (SR.BAND_FROM_S_KM, SR.BAND_TO_S_KM, SR.DECOUPLING_MIN_BAND_MINUTES) == (285.0, 315.0, 20)
-    assert SR.RULES_VERSION == 1
+    assert SR.RULES_VERSION == 2
 
 
 def test_band_minutes_keep_their_unrounded_hr_through_the_served_week():
@@ -576,3 +578,115 @@ def test_the_tied_band_edges_are_divided_not_multiplied_by_a_reciprocal():
     assert edge == 276.1363636363636 and reciprocal > edge
     assert SR.in_tied_band(276.1363636363636, t)
     assert not SR.in_tied_band(math.nextafter(edge, 0.0), t)
+
+
+# F040 AC1 and AC3: the fade is saved in the computed body (F040 reference section 2) ------------
+
+# GAP pace is held at 300 s/km throughout, so a block's ef is (60000 / 300) / hr = 200 / hr. These
+# heart rates give ef 1.40 and 1.33 exactly up to rounding: 200 / 1.40 = 142.857... bpm and
+# 200 / 1.33 = 150.375... bpm.
+HR_EF_140 = 200.0 / 1.40
+HR_EF_133 = 200.0 / 1.33
+#: The steep grade every non-target minute carries: above GRADE_MAX (0.03), so the minute is not
+#: steady. Its GAP pace stays 300 (``g`` is 1), so the target minutes' neighbour rule still holds.
+STEEP_I = 0.05
+FIRST_TARGET = range(10, 18)  # 8 minutes, all < 100 / 3
+FINAL_TARGET = range(70, 82)  # 12 minutes, all >= 200 / 3
+
+
+def _fade_stream(first_minutes, final_minutes) -> list[dict]:
+    """A 100-minute 1 Hz stream (6000 one-second segments, blocks at minutes 0 to 99, so S = 100).
+
+    The minutes in ``first_minutes`` run at ``HR_EF_140`` and those in ``final_minutes`` at
+    ``HR_EF_133``, on flat ground: those are the steady minutes. Every other minute is graded at
+    ``STEEP_I`` and runs at 145 bpm, so it is not steady and enters neither third."""
+    out = []
+    for k in range(6000):
+        m = k // 60
+        if m in first_minutes:
+            out.append(seg(k, hr=HR_EF_140))
+        elif m in final_minutes:
+            out.append(seg(k, hr=HR_EF_133))
+        else:
+            out.append(seg(k, i=STEEP_I))
+    return out
+
+
+def _run(timer_s=None, duration_s=None) -> dict:
+    return {**RUN_1HZ_STRAP, "timer_time_s": timer_s, "duration_s": duration_s}
+
+
+def test_f040_ac1_a_100_minute_run_saves_its_fade_at_rules_version_2():
+    body = SR.summarize(_run(6000), lambda: _fade_stream(FIRST_TARGET, FINAL_TARGET))
+    saved = json.loads(json.dumps(body, allow_nan=False))  # as the store round-trips it
+    print(f"[slice compared] status={saved['status']} steady={saved['steady_minutes']} fade={saved['fade']} "
+          f"unavailable={saved['fade_unavailable']} counts={saved['fade_minutes']}")
+    assert saved["rules_version"] == 2 == SR.RULES_VERSION
+    assert saved["status"] == "computed"
+    assert saved["steady_minutes"] == 20
+    assert [round(m["minute"]) for m in saved["steady"]] == [*FIRST_TARGET, *FINAL_TARGET]
+    fade = saved["fade"]
+    assert abs(fade["fade_pct"] - 5.0) < 1e-9
+    assert abs(fade["ef_first"] - 1.40) < 1e-9
+    assert abs(fade["ef_final"] - 1.33) < 1e-9
+    assert (fade["minutes_first"], fade["minutes_final"]) == (8, 12)
+    assert fade["minutes_total"] == 100
+    assert abs(fade["median_steady_gap_s_km"] - 300.0) < 1e-9
+    assert saved["fade_unavailable"] is None
+    assert saved["fade_minutes"] is None
+
+
+def test_f040_ac3_5399_s_of_timer_is_a_short_run():
+    body = SR.summarize(_run(5399, 6000), lambda: _fade_stream(FIRST_TARGET, FINAL_TARGET))
+    assert body["status"] == "computed"
+    assert (body["fade"], body["fade_unavailable"], body["fade_minutes"]) == (None, "short_run", None)
+    # The steady half of the body is unchanged by the fade.
+    assert body["steady_minutes"] == 20
+
+
+def test_f040_ac3_5400_s_is_judged():
+    body = SR.summarize(_run(5400), lambda: _fade_stream(FIRST_TARGET, FINAL_TARGET))
+    assert body["fade_unavailable"] is None
+    assert abs(body["fade"]["fade_pct"] - 5.0) < 1e-9
+
+
+def test_f040_ac3_a_null_timer_falls_back_to_the_summary_duration():
+    def stream():
+        return _fade_stream(FIRST_TARGET, FINAL_TARGET)
+
+    judged = SR.summarize(_run(None, 6000), stream)
+    assert judged["fade_unavailable"] is None and abs(judged["fade"]["fade_pct"] - 5.0) < 1e-9
+    neither = SR.summarize(_run(None, None), stream)
+    assert (neither["fade"], neither["fade_unavailable"]) == (None, "short_run")
+    # No key at all reads as None: a session mapping without the two keys is a short run.
+    absent = SR.summarize(RUN_1HZ_STRAP, stream)
+    assert (absent["fade"], absent["fade_unavailable"]) == (None, "short_run")
+    # A timer stored as text is not a timer: it falls back to the summary's duration.
+    text_timer = SR.summarize(_run("6000", None), stream)
+    assert text_timer["fade_unavailable"] == "short_run"
+    text_timer_with_duration = SR.summarize(_run("6000", 6000), stream)
+    assert text_timer_with_duration["fade_unavailable"] is None
+
+
+def test_f040_ac3_too_few_equal_pace_minutes_keep_both_counts():
+    body = SR.summarize(_run(6000), lambda: _fade_stream(FIRST_TARGET, range(70, 74)))
+    saved = json.loads(json.dumps(body, allow_nan=False))
+    print(f"[slice compared] fade={saved['fade']} unavailable={saved['fade_unavailable']} "
+          f"counts={saved['fade_minutes']}")
+    assert saved["fade"] is None
+    assert saved["fade_unavailable"] == "too_few_minutes"
+    assert saved["fade_minutes"] == {"first": 8, "final": 4}
+
+
+def test_f040_a_body_that_is_not_computed_has_no_fade_key():
+    fade_keys = {"fade", "fade_unavailable", "fade_minutes"}
+    for session, loader, status in (
+        ({**_session("smart", "chest_strap"), "timer_time_s": 6000}, _raises, "not_1hz"),
+        ({**_session("1hz", "wrist_ppg"), "timer_time_s": 6000}, _raises, "not_chest_strap"),
+        ({**_session("1hz", "chest_strap"), "timer_time_s": 6000}, list, "no_segments"),
+    ):
+        body = SR.summarize(session, loader)
+        assert body["status"] == status
+        assert not fade_keys & set(body), body
+    computed = SR.summarize(_run(6000), lambda: _fade_stream(FIRST_TARGET, FINAL_TARGET))
+    assert fade_keys <= set(computed)

@@ -139,6 +139,7 @@ RUN_LOAD = 55.0
 RESPONSE_ROUTE = ("GET", "/metrics/response")
 RUN_BAND_MINUTES = 12
 RUN_RESPONSE_BODY = {
+    # Kept at rules 1: the test compares the served bytes across serial states only.
     "rules_version": 1,
     "status": "computed",
     "steady_minutes": RUN_BAND_MINUTES,

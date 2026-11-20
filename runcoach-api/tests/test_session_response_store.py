@@ -94,14 +94,18 @@ def _stored(session_id: str) -> dict[str, object]:
 
 
 def _module_summary(session_id: str) -> dict | None:
-    """``summarize`` over the stored session and records, read independently of the seam."""
+    """``summarize`` over the stored session and records, read independently of the seam: the
+    session's columns, its stored timer and its summary's ``duration_s`` (the fade reads both)."""
     conn = db.get_connection()
     try:
         row = conn.execute(
-            "SELECT session_id, sport, recording_interval, hr_source FROM sessions WHERE session_id = ?",
+            "SELECT session_id, sport, recording_interval, hr_source, timer_time_s, summary"
+            " FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         session = dict(row)
+        summary = json.loads(session.pop("summary"))
+        session["duration_s"] = summary.get("duration_s") if isinstance(summary, dict) else None
 
         def load_segments():
             feature_session, records = db.read_session_feature_inputs(conn, session_id)
@@ -142,7 +146,7 @@ def store():
 # --- AC8: POST /sessions saves the row --------------------------------------------------------------
 
 
-def test_ac8_post_sessions_stores_one_row_at_rules_version_1() -> None:
+def test_ac8_post_sessions_stores_one_row_at_the_current_rules_version() -> None:
     with TestClient(app) as client:
         session_id = _upload(client)
     rows = _rows()
@@ -153,9 +157,9 @@ def test_ac8_post_sessions_stores_one_row_at_rules_version_1() -> None:
     )
     assert [row["session_id"] for row in rows] == [session_id]
     row = rows[0]
-    assert row["rules_version"] == 1 == steady_response.RULES_VERSION
+    assert row["rules_version"] == 2 == steady_response.RULES_VERSION
     assert row["status"] == "computed" == row["body"]["status"]
-    assert row["body"]["rules_version"] == 1
+    assert row["body"]["rules_version"] == 2
     assert row["body"]["steady_minutes"] == 37
     assert row["body"]["band_minutes"] == 14 == len(row["body"]["band"])
     assert row["body"]["decoupling_pct"] is None
@@ -187,7 +191,81 @@ def test_the_saved_row_lists_every_steady_minute() -> None:
     assert all(set(m) == {"minute", "gap_pace_s_km", "hr", "ef"} for m in steady_list)
     assert in_band == body["band"]
     assert body["band_minutes"] == len(body["band"]) == 14
-    assert body["rules_version"] == 1
+    assert body["rules_version"] == 2
+
+
+# --- F040 AC1 and AC3: the timer and the summary duration reach the summary -------------------------
+
+
+def test_read_session_response_inputs_returns_the_timer_and_summary_duration(store) -> None:
+    """The stored timer as stored, and the summary's ``duration_s`` when the summary decodes to an
+    object, else None (a JSON list, a summary that is not JSON, no summary)."""
+    keyed = _session(20, timer_time_s=6000.0, summary={"duration_s": 6100.0})
+    bare = _session(21)
+    as_list = _session(22, timer_time_s=5000.0)
+    not_json = _session(23, timer_time_s=5000.0)
+    text_timer = _session(24, summary={"duration_s": 5500.0})
+    for session in (keyed, bare, as_list, not_json, text_timer):
+        _persist(store, session)
+    store.execute("UPDATE sessions SET summary = '[6000]' WHERE session_id = ?", (as_list.session_id,))
+    store.execute("UPDATE sessions SET summary = 'not json' WHERE session_id = ?", (not_json.session_id,))
+    store.execute("UPDATE sessions SET timer_time_s = '6000' WHERE session_id = ?", (text_timer.session_id,))
+    store.commit()
+
+    read = {s.session_id: db.read_session_response_inputs(store, s.session_id) for s in (keyed, bare, as_list, not_json, text_timer)}
+    print(f"[slice compared] {[(sid[-2:], r['timer_time_s'], r['duration_s']) for sid, r in read.items()]}")
+    assert set(read[keyed.session_id]) == {
+        "session_id",
+        "sport",
+        "recording_interval",
+        "hr_source",
+        "start_time",
+        "timer_time_s",
+        "duration_s",
+    }
+    assert (read[keyed.session_id]["timer_time_s"], read[keyed.session_id]["duration_s"]) == (6000.0, 6100.0)
+    assert (read[bare.session_id]["timer_time_s"], read[bare.session_id]["duration_s"]) == (None, None)
+    assert (read[as_list.session_id]["timer_time_s"], read[as_list.session_id]["duration_s"]) == (5000.0, None)
+    assert (read[not_json.session_id]["timer_time_s"], read[not_json.session_id]["duration_s"]) == (5000.0, None)
+    # As stored: a text timer is handed on as text, and the fade does not read it as a timer.
+    assert (read[text_timer.session_id]["timer_time_s"], read[text_timer.session_id]["duration_s"]) == ("6000", 5500.0)
+    assert db.read_session_response_inputs(store, "no-such-session") is None
+
+
+def test_the_seam_hands_the_stored_timer_and_duration_to_the_summary(monkeypatch) -> None:
+    """Every write path computes its row through ``_session_response_body``; this spies on
+    ``summarize`` there during an upload and checks the session mapping it was handed carries the
+    stored timer and the stored summary's ``duration_s``, and the saved row carries the fade keys."""
+    real = steady_response.summarize
+    handed: list[dict] = []
+
+    def spy(session, load_segments):
+        handed.append(dict(session))
+        return real(session, load_segments)
+
+    monkeypatch.setattr(steady_response, "summarize", spy)
+    with TestClient(app) as client:
+        session_id = _upload(client)
+    conn = db.get_connection()
+    try:
+        stored = conn.execute(
+            "SELECT timer_time_s, summary FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    duration = json.loads(stored["summary"])["duration_s"]
+    mine = [s for s in handed if s["session_id"] == session_id]
+    print(f"[slice compared] stored timer={stored['timer_time_s']} duration={duration}; handed={mine}")
+    assert mine
+    assert stored["timer_time_s"] is not None and duration is not None
+    for session in mine:
+        assert session["timer_time_s"] == stored["timer_time_s"]
+        assert session["duration_s"] == duration
+    body = _row(session_id)["body"]
+    assert body["status"] == "computed"
+    # This fixture is under 90 minutes of timer, so its fade is unavailable as a short run.
+    assert stored["timer_time_s"] < 5400
+    assert (body["fade"], body["fade_unavailable"], body["fade_minutes"]) == (None, "short_run", None)
 
 
 # --- AC8 and R6: a fault of the summary code never refuses the run --------------------------------

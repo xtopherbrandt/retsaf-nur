@@ -9,7 +9,9 @@ through ``metrics.finite``.
 - ``steady_flags`` marks the steady minutes (section 4, ruling R2).
 - ``summarize`` decides the run's status (section 2) and builds the JSON-ready body the store saves
   and the week reads: the steady and band minute counts, each steady minute, each band minute, and
-  decoupling on band minutes (section 5, rulings R3 and R4).
+  decoupling on band minutes (section 5, rulings R3 and R4), and, for a computed run, the long-run
+  fade keys ``metrics.long_run_fade.run_fade`` builds from the same blocks and flags and the
+  session's ``timer_time_s`` and ``duration_s`` (F040 reference section 2).
 
 The body's ``steady`` lists every steady minute of a computed run in time order, each as
 ``minute``, ``gap_pace_s_km``, ``hr`` and ``ef``, unrounded (F038 reference section 1); ``band`` is
@@ -29,6 +31,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+from runcoach_api.metrics import long_run_fade
 from runcoach_api.metrics.finite import finite
 
 # The rules. Changing any of these constants, or the segment stream, grade or GAP code this module
@@ -54,7 +57,11 @@ TIED_FROM_FRACTION = 0.80
 TIED_TO_FRACTION = 0.88
 #: Decoupling needs at least this many band minutes (R4).
 DECOUPLING_MIN_BAND_MINUTES = 20
-RULES_VERSION = 1
+#: The version of the rules a saved body was computed under. It covers the constants above, the
+#: ``steady`` list of every steady minute (F038 reference section 1) and the long-run fade keys
+#: ``metrics.long_run_fade.run_fade`` builds (F040 reference section 2), with that module's
+#: constants: version 2 is the first whose computed bodies carry both.
+RULES_VERSION = 2
 
 STATUS_NOT_1HZ = "not_1hz"
 STATUS_NOT_CHEST_STRAP = "not_chest_strap"
@@ -256,4 +263,9 @@ def summarize(
         body["decoupling_pct"] = (first - second) / first * 100.0
     else:
         body["decoupling_unavailable"] = TOO_FEW_BAND_MINUTES
+    # The long-run fade (F040 reference section 2), on the same blocks and flags: ``fade``,
+    # ``fade_unavailable`` and ``fade_minutes``. Only a computed body carries these keys.
+    body.update(
+        long_run_fade.run_fade(blocks, flags, session.get("timer_time_s"), session.get("duration_s"))
+    )
     return body

@@ -122,7 +122,7 @@ def _persist(session_id: str, start_time: str, sport: str = "running", **fields)
     return session_id
 
 
-def _computed(session_id: str, start_time: str, hrs, efs, *, rules_version: int = 1, extra_steady: int = 0) -> str:
+def _computed(session_id: str, start_time: str, hrs, efs, *, rules_version: int = steady_response.RULES_VERSION, extra_steady: int = 0) -> str:
     """A running session whose saved row is ``computed`` with one band minute per (hr, ef) pair, and
     ``extra_steady`` steady minutes outside the band."""
     _persist(session_id, start_time)
@@ -327,7 +327,7 @@ def test_the_band_and_rules_version_are_served(athlete) -> None:
     athlete("Europe/Berlin")
     reply = _get()
     assert reply["band"] == {"from_s_km": 285, "to_s_km": 315}
-    assert reply["rules_version"] == 1 == steady_response.RULES_VERSION
+    assert reply["rules_version"] == 2 == steady_response.RULES_VERSION
 
 
 # --- the range ---------------------------------------------------------------------------------------

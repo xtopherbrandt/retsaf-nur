@@ -109,7 +109,7 @@ def test_ac9_the_fill_against_the_app_computes_three_sessions(cli_against_app: T
     ]
     rows = _rows()
     assert {row[0]: row[2] for row in rows} == expected
-    assert {row[1] for row in rows} == {1}
+    assert {row[1] for row in rows} == {2}
 
 
 def test_ac9_a_second_fill_against_the_app_leaves_every_row_equal(cli_against_app: TestClient) -> None:

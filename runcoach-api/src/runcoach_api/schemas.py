@@ -2888,7 +2888,7 @@ class SessionResponseRow(BaseModel):
     a value the status does not give as null."""
 
     session_id: str
-    rules_version: int = Field(description="The rules the row was computed under; the current rules are 1.")
+    rules_version: int = Field(description="The rules the row was computed under; the current rules are 2.")
     status: Literal["computed", "not_1hz", "not_chest_strap", "no_segments"] = Field(
         description="`computed` for a 1 Hz chest-strap run with counted segments; otherwise why it has no values: "
         "`not_1hz` (smart, irregular or unknown recording), `not_chest_strap` (no chest-strap heart rate) or "

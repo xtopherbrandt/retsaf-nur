@@ -150,7 +150,7 @@ def test_recompute_returns_the_new_row() -> None:
     assert reply == _served_from(row)
     # What the reply is, so the equality above is about a computed run with values.
     assert reply["session_id"] == session_id
-    assert reply["status"] == "computed" and reply["rules_version"] == 1
+    assert reply["status"] == "computed" and reply["rules_version"] == 2
     assert isinstance(reply["steady_minutes"], int) and reply["steady_minutes"] > 0
     assert isinstance(reply["band_minutes"], int) and reply["band_minutes"] > 0
     assert reply["decoupling_pct"] is None and reply["decoupling_unavailable"] == "too_few_band_minutes"
@@ -166,7 +166,7 @@ def test_a_not_1hz_run_is_served_with_null_values() -> None:
     assert response.status_code == 200, response.text
     assert response.json() == {
         "session_id": session_id,
-        "rules_version": 1,
+        "rules_version": 2,
         "status": "not_1hz",
         "steady_minutes": None,
         "band_minutes": None,
@@ -179,7 +179,7 @@ def test_a_not_1hz_run_is_served_with_null_values() -> None:
 def test_decoupling_is_served_rounded_to_a_tenth_and_saved_unrounded(monkeypatch) -> None:
     session_id = _persist("s-recompute-decoupling")
     body = {
-        "rules_version": 1,
+        "rules_version": 2,
         "status": "computed",
         "steady_minutes": 30,
         "band_minutes": 21,
@@ -223,21 +223,28 @@ def test_recompute_replaces_an_older_rules_row() -> None:
     with TestClient(app) as client:
         session_id = _upload(client)
         saved = _row(session_id)
-        older = dict(saved["body"], rules_version=0)
+        # A row as the previous rules saved it: version 1, with no steady list and no fade keys.
+        older = {
+            k: v
+            for k, v in saved["body"].items()
+            if k not in ("steady", "fade", "fade_unavailable", "fade_minutes")
+        }
+        older["rules_version"] = 1
         conn = db.get_connection()
         try:
             with conn:
                 conn.execute(
-                    "UPDATE session_response SET rules_version = 0, body = ? WHERE session_id = ?",
+                    "UPDATE session_response SET rules_version = 1, body = ? WHERE session_id = ?",
                     (json.dumps(older), session_id),
                 )
         finally:
             conn.close()
-        assert _row(session_id)["rules_version"] == 0
+        assert _row(session_id)["rules_version"] == 1
         response = client.post(_url(session_id))
     assert response.status_code == 200, response.text
-    assert response.json()["rules_version"] == 1
+    assert response.json()["rules_version"] == 2
     assert _row(session_id) == saved
+    assert {"steady", "fade", "fade_unavailable", "fade_minutes"} <= set(saved["body"])
 
 
 def test_an_unknown_session_is_404_naming_it() -> None:

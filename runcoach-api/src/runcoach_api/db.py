@@ -3717,16 +3717,26 @@ class SessionNotRunning(ValueError):
 
 
 def read_session_response_inputs(conn: sqlite3.Connection, session_id: str) -> dict | None:
-    """The session columns the response summary decides on before reading any record:
-    ``session_id``, ``sport``, ``recording_interval``, ``hr_source`` and ``start_time``, as stored
-    (null as None); or None when ``session_id`` is not stored. One SELECT; nothing is written."""
+    """The session columns the response summary reads: ``session_id``, ``sport``,
+    ``recording_interval``, ``hr_source``, ``start_time`` and ``timer_time_s``, as stored (null as
+    None), and ``duration_s``, the stored summary's when the summary decodes to an object, else None
+    (a summary that is null, not JSON or not an object); or None when ``session_id`` is not stored.
+    The long-run fade judges the run long by the timer, falling back to ``duration_s``. One SELECT;
+    nothing is written."""
     row = conn.execute(
-        "SELECT session_id, sport, recording_interval, hr_source, start_time FROM sessions WHERE session_id = ?",
+        "SELECT session_id, sport, recording_interval, hr_source, start_time, timer_time_s, summary"
+        " FROM sessions WHERE session_id = ?",
         (session_id,),
     ).fetchone()
     if row is None:
         return None
-    return {key: row[key] for key in ("session_id", "sport", "recording_interval", "hr_source", "start_time")}
+    out = {
+        key: row[key]
+        for key in ("session_id", "sport", "recording_interval", "hr_source", "start_time", "timer_time_s")
+    }
+    summary = _decoded(row["summary"])
+    out["duration_s"] = summary.get("duration_s") if isinstance(summary, dict) else None
+    return out
 
 
 def _session_is_running(conn: sqlite3.Connection, session_id: str) -> bool:
@@ -3745,7 +3755,9 @@ def _session_response_body(conn: sqlite3.Connection, session_id: str) -> dict | 
 
     The segments are read from the **stored** records (``read_session_feature_inputs`` then
     ``session_features.segment_rows``), never from an upload's in-memory records, so an upload, an
-    import, a sync and a recompute all read the same rows. ``summarize`` calls the reader only for
+    import, a sync and a recompute all read the same rows; the session mapping it is handed
+    (``read_session_response_inputs``) carries the stored timer and the summary's ``duration_s``,
+    which the long-run fade reads. ``summarize`` calls the reader only for
     a 1 Hz chest-strap run, so a ``not_1hz`` or ``not_chest_strap`` session reads no record. The
     seam a test patches to force a fault. A session that is not stored raises ``ValueError``."""
     session = read_session_response_inputs(conn, session_id)
