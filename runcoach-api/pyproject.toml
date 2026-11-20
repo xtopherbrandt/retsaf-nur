@@ -14,7 +14,7 @@ dependencies = [
     # no bundled tzdb and reads the system one, which Windows does not ship --
     # without this, `zoneinfo.available_timezones()` is empty and every
     # `athlete_timezone` is unresolvable.
-    "tzdata>=2024.1",
+    "tzdata>=2026.3",
 ]
 
 [project.scripts]

@@ -260,7 +260,7 @@ def test_the_first_refusal_in_table_order_is_served(client: TestClient) -> None:
 
 
 def test_today_is_the_local_date_in_the_athlete_timezone(configure, monkeypatch: pytest.MonkeyPatch) -> None:
-    """At 2026-11-09 05:00 UTC it is still 2026-11-08 (21:00) in America/Vancouver: a first_day of
+    """At 2026-11-09 05:00 UTC it is still 2026-11-08 (22:00) in America/Vancouver: a first_day of
     2026-11-09 is after today there and refused, 2026-11-08 is today and stored. Read in UTC the
     same instant would accept 2026-11-09."""
     configure("America/Vancouver")

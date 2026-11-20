@@ -264,7 +264,7 @@ def test_ac6_from_on_a_wednesday_includes_the_monday_run(athlete) -> None:
 
 
 def test_ac7_the_local_week_over_the_route(athlete) -> None:
-    # 06:30 UTC on Monday 2026-11-09 is 22:30 on Sunday 2026-11-08 in Vancouver.
+    # 06:30 UTC on Monday 2026-11-09 is 23:30 on Sunday 2026-11-08 in Vancouver.
     run = ("s-response-vancouver", "2026-11-09T06:30:00+00:00")
     athlete("America/Vancouver")
     _computed(*run, MONDAY_HR + SUNDAY_HR, MONDAY_EF + SUNDAY_EF)
