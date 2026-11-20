@@ -120,6 +120,96 @@ def test_ac1_2399_segments_drop_the_partial_block():
     assert steady(stream) == 28
 
 
+# F038 AC1, the body half: every steady minute is saved ------------------------------------------
+
+
+def _off_band_stream() -> list[dict]:
+    """The 40-block AC1 stream with minutes 25-34 moved to 320 s/km, outside the fixed band.
+
+    It holds still: flat ground, heart rate 145, 1 s ``dt``, no break, one chain. 320 against 300 is
+    6.7 % (and 300 against 320 is 6.25 %), so the neighbour rule un-steadies 24, 25, 34 and 35;
+    26-33 stay steady at 320. The expected minutes below were written from that reading of the
+    rule, before the code.
+    """
+    return [seg(t, pace=320.0 if 1500 <= t < 2100 else 300.0) for t in range(2400)]
+
+
+EXPECTED_STEADY = list(range(10, 24)) + list(range(26, 34)) + list(range(36, 39))
+EXPECTED_BAND = list(range(10, 24)) + list(range(36, 39))
+
+
+def test_ac1_steady_lists_every_steady_minute_unrounded_in_time_order():
+    body = summary(_off_band_stream())
+    assert body["status"] == "computed"
+    steady_list = body["steady"]
+    print(f"[slice compared] steady minutes={[m['minute'] for m in steady_list]}")
+    assert [m["minute"] for m in steady_list] == [float(m) for m in EXPECTED_STEADY]
+    for m in steady_list:
+        assert set(m) == {"minute", "gap_pace_s_km", "hr", "ef"}
+        pace = 320.0 if 26 <= m["minute"] <= 33 else 300.0
+        assert m["gap_pace_s_km"] == pytest.approx(pace)
+        assert m["hr"] == 145.0
+        assert m["ef"] == pytest.approx((60000.0 / pace) / 145.0)
+
+    # Unrounded: a 145.4 bpm stream keeps 145.4 in every steady minute.
+    odd = summary(segs(2400, 0, hr=145.4))
+    assert len(odd["steady"]) == 29
+    assert all(m["hr"] == pytest.approx(145.4) and m["hr"] != 145.0 for m in odd["steady"])
+
+
+def test_the_band_is_the_in_band_subset_of_steady_in_the_same_order():
+    body = summary(_off_band_stream())
+    print(f"[slice compared] band minutes={[m['minute'] for m in body['band']]}")
+    assert [m["minute"] for m in body["band"]] == [float(m) for m in EXPECTED_BAND]
+    assert [m for m in body["steady"] if 285 <= m["gap_pace_s_km"] < 315] == body["band"]
+    assert body["band_minutes"] == 17
+    assert body["decoupling_pct"] is None
+    assert body["decoupling_unavailable"] == "too_few_band_minutes"
+
+    # Every steady minute in band: the two lists are equal.
+    whole = summary(segs(2400, 0))
+    assert whole["steady"] == whole["band"] and len(whole["band"]) == 29
+
+    # The band edges: 285.0 is in the band, 315.0 is not; both are steady minutes.
+    at_from = summary(segs(2400, 0, pace=285.0))
+    at_to = summary(segs(2400, 0, pace=315.0))
+    assert len(at_from["steady"]) == len(at_to["steady"]) == 29
+    assert at_from["band"] == at_from["steady"]
+    assert at_to["band"] == [] and at_to["band_minutes"] == 0
+
+
+def test_steady_minutes_counts_the_steady_list():
+    streams = {
+        "off band": _off_band_stream(),
+        "whole": segs(2400, 0),
+        "partial": segs(2399, 0),
+        "no steady minute": segs(2400, 0, graded=False),
+    }
+    counts = {}
+    for name, stream in streams.items():
+        body = summary(stream)
+        assert body["status"] == "computed"
+        assert body["steady_minutes"] == len(body["steady"])
+        assert body["band_minutes"] == len(body["band"])
+        counts[name] = body["steady_minutes"]
+    print(f"[slice compared] {counts}")
+    assert counts == {"off band": 25, "whole": 29, "partial": 28, "no steady minute": 0}
+    empty = summary(streams["no steady minute"])
+    assert (empty["steady"], empty["band"]) == ([], [])
+
+
+def test_a_body_that_is_not_computed_has_an_empty_steady_list():
+    for session, loader, status in (
+        (_session("smart", "chest_strap"), _raises, "not_1hz"),
+        (_session("1hz", "wrist_ppg"), _raises, "not_chest_strap"),
+        (_session("1hz", "chest_strap"), list, "no_segments"),
+    ):
+        body = SR.summarize(session, loader)
+        assert body["status"] == status
+        assert body["steady"] == [] and body["band"] == []
+        assert body["rules_version"] == 1
+
+
 # AC2 (changes strictly inside minute 20, at offset 30 s) -----------------------------------------
 
 
@@ -239,6 +329,7 @@ NULL_BODY = {
     "rules_version": 1,
     "steady_minutes": None,
     "band_minutes": None,
+    "steady": [],
     "band": [],
     "decoupling_pct": None,
     "decoupling_unavailable": None,
@@ -413,6 +504,7 @@ def test_the_body_round_trips_through_json():
     assert set(first) == {"minute", "gap_pace_s_km", "hr", "ef"}
     assert first["gap_pace_s_km"] == pytest.approx(300.0)
     assert first["ef"] == pytest.approx(1.40)
+    assert body["steady"] and set(body["steady"][0]) == {"minute", "gap_pace_s_km", "hr", "ef"}
     for status_session in (_session("smart", "chest_strap"), RUN_1HZ_STRAP):
         other = SR.summarize(status_session, list)
         assert json.loads(json.dumps(other, allow_nan=False)) == other

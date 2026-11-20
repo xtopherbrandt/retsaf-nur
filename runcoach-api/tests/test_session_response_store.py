@@ -171,6 +171,25 @@ def test_the_saved_row_equals_the_module_summary_of_the_stored_records() -> None
     assert _row(session_id)["body"] == json.loads(json.dumps(expected))
 
 
+def test_the_saved_row_lists_every_steady_minute() -> None:
+    """The saved body of the real 1 Hz chest-strap run lists each of its steady minutes in
+    increasing ``minute``, and the band is exactly the in-band subsequence of that list."""
+    with TestClient(app) as client:
+        session_id = _upload(client)
+    body = _row(session_id)["body"]
+    steady_list = body["steady"]
+    minutes = [m["minute"] for m in steady_list]
+    in_band = [m for m in steady_list if steady_response.in_band(m["gap_pace_s_km"])]
+    print(f"[slice compared] steady_minutes={body['steady_minutes']} len(steady)={len(steady_list)} "
+          f"band_minutes={body['band_minutes']} len(in-band subset)={len(in_band)}")
+    assert body["steady_minutes"] == len(steady_list) == 37
+    assert minutes == sorted(minutes) and len(set(minutes)) == len(minutes)
+    assert all(set(m) == {"minute", "gap_pace_s_km", "hr", "ef"} for m in steady_list)
+    assert in_band == body["band"]
+    assert body["band_minutes"] == len(body["band"]) == 14
+    assert body["rules_version"] == 1
+
+
 # --- AC8 and R6: a fault of the summary code never refuses the run --------------------------------
 
 

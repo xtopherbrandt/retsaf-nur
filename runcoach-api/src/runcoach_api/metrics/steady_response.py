@@ -8,8 +8,13 @@ through ``metrics.finite``.
 - ``minute_blocks`` cuts the stream into one-minute blocks (reference section 3).
 - ``steady_flags`` marks the steady minutes (section 4, ruling R2).
 - ``summarize`` decides the run's status (section 2) and builds the JSON-ready body the store saves
-  and the week reads: the steady and band minute counts, each band minute, and decoupling on band
-  minutes (section 5, rulings R3 and R4).
+  and the week reads: the steady and band minute counts, each steady minute, each band minute, and
+  decoupling on band minutes (section 5, rulings R3 and R4).
+
+The body's ``steady`` lists every steady minute of a computed run in time order, each as
+``minute``, ``gap_pace_s_km``, ``hr`` and ``ef``, unrounded (F038 reference section 1); ``band`` is
+its in-band subset, entry for entry and in the same order, so ``steady_minutes`` is ``len(steady)``
+and ``band_minutes`` is ``len(band)``. Both lists are empty for any other status.
 
 A segment is **degenerate**, and is handled like a segment with no HR (the open block is dropped,
 the segment joins no block, the chain ends), when any of ``t_start``, ``dt``, ``v_actual``, ``g``
@@ -186,11 +191,14 @@ def in_band(pace_s_km: float) -> bool:
 
 
 def _body(status: str) -> dict:
+    """The body with every key a saved row carries; ``steady`` and ``band`` stay empty unless
+    ``summarize`` computes the run (``steady`` every steady minute, ``band`` its in-band subset)."""
     return {
         "rules_version": RULES_VERSION,
         "status": status,
         "steady_minutes": None,
         "band_minutes": None,
+        "steady": [],
         "band": [],
         "decoupling_pct": None,
         "decoupling_unavailable": None,
@@ -221,11 +229,13 @@ def summarize(
     steady = [b for b, f in zip(blocks, flags) if f]
     band = [b for b in steady if in_band(b.gap_pace_s_km)]
     body = _body(STATUS_COMPUTED)
-    body["steady_minutes"] = len(steady)
-    body["band_minutes"] = len(band)
-    body["band"] = [
-        {"minute": b.minute, "gap_pace_s_km": b.gap_pace_s_km, "hr": b.hr, "ef": b.ef} for b in band
+    body["steady"] = [
+        {"minute": b.minute, "gap_pace_s_km": b.gap_pace_s_km, "hr": b.hr, "ef": b.ef} for b in steady
     ]
+    # The band entries are the steady entries whose pace is in band: one list, filtered.
+    body["band"] = [dict(m) for m in body["steady"] if in_band(m["gap_pace_s_km"])]
+    body["steady_minutes"] = len(body["steady"])
+    body["band_minutes"] = len(body["band"])
     if len(band) >= DECOUPLING_MIN_BAND_MINUTES:
         half = len(band) // 2
         first = math.fsum(b.ef for b in band[:half]) / half
