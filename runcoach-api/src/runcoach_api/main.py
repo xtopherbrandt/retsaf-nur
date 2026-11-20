@@ -3071,16 +3071,13 @@ def recompute_session_response(session_id: str) -> SessionResponseRow:
 # GET /metrics/response (F037 reference sections 6 and 8)
 #
 # Appended below the earlier routes with its own imports, as the routes
-# above are, so the lines cited by number stay in place. sqlite3, Query,
+# above are, so the lines cited by number stay in place. Query,
 # RequestValidationError, _query_since, _today_in and _midnight_utc are the
 # blocks' above.
 # ---------------------------------------------------------------------------
 from runcoach_api.metrics import response_weeks as _response_weeks
 from runcoach_api.metrics import steady_response as _steady_response
 from runcoach_api.schemas import ResponseMetrics
-
-# SQLite's words for a SELECT on a store last opened before the session_response table existed.
-_NO_SESSION_RESPONSE_TABLE = f"no such table: {db.SESSION_RESPONSE_TABLE}"
 
 
 def _response_window(first: datetime.date, last: datetime.date) -> tuple[str, str]:
@@ -3095,21 +3092,6 @@ def _response_window(first: datetime.date, last: datetime.date) -> tuple[str, st
     except OverflowError:
         high = datetime.date.max
     return _midnight_utc(low).isoformat(), _midnight_utc(high).isoformat()
-
-
-def _response_sessions_without_table(conn: sqlite3.Connection, first_utc: str, last_utc: str) -> list[dict]:
-    """``db.list_session_response_inputs`` on a store that has no ``session_response`` table: the
-    running sessions in the window, each with no saved body, so every one is counted ``not_saved``.
-    One SELECT; no table is made here."""
-    rows = conn.execute(
-        f"""
-        SELECT session_id, start_time FROM sessions
-        WHERE {db._SPORT_IS_RUNNING} AND start_time >= ? AND start_time <= ?
-        ORDER BY start_time, session_id
-        """,
-        (first_utc, last_utc),
-    ).fetchall()
-    return [{"session_id": row["session_id"], "start_time": row["start_time"], "body": None} for row in rows]
 
 
 @app.get(
@@ -3162,10 +3144,15 @@ def get_response_metrics(
     still served). ``not_saved`` and ``older_rules`` are repaired by ``runcoach response fill``. A
     store last opened before the table existed counts every run ``not_saved``.
 
+    The rows are read once per request, the running sessions and the threshold rows in one
+    snapshot (``db.read_response_inputs``); the threshold read costs about 0.8 s on a store of
+    the athlete's size, well inside the CLI's 30 s list timeout.
+
     Computed on read; nothing is written, and nothing reads these values."""
     from_day = _query_since(from_, "from")
     to_day = _query_since(to, "to")
-    zone = ZoneInfo(db._load_config_cached().athlete_timezone)
+    config = db._load_config_cached()
+    zone = ZoneInfo(config.athlete_timezone)
     try:
         first, last = _response_weeks.resolve_range(from_day, to_day, _today_in(zone))
     except _response_weeks.RangeError as exc:
@@ -3182,18 +3169,12 @@ def get_response_metrics(
     first_utc, last_utc = _response_window(first, last)
     conn = db.get_connection()
     try:
-        try:
-            sessions = db.list_session_response_inputs(conn, first_utc, last_utc)
-        except sqlite3.OperationalError as exc:
-            # A store last opened before this feature has no table: every run is not saved, and
-            # no table is made here.
-            if _NO_SESSION_RESPONSE_TABLE not in str(exc):
-                raise
-            sessions = _response_sessions_without_table(conn, first_utc, last_utc)
+        # A store last opened before this feature has no table: db reads every run not saved.
+        inputs = db.read_response_inputs(conn, first_utc, last_utc, config.threshold_workout_names)
     finally:
         conn.close()
     reply = _response_weeks.weekly(
-        sessions, zone, first, last, rules_version=_steady_response.RULES_VERSION
+        inputs.sessions, zone, first, last, rules_version=_steady_response.RULES_VERSION
     )
     return ResponseMetrics(
         band={"from_s_km": _steady_response.BAND_FROM_S_KM, "to_s_km": _steady_response.BAND_TO_S_KM},

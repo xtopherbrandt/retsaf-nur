@@ -55,8 +55,9 @@ Name``). Two rules mark a unit:
 None of these words is one of F036's scan words, and both scans run in the acceptance probe.
 
 ``ALLOWED`` is the list of units that may be marked, each with the rules that mark it today: the
-two response routes in ``main.py`` with the POST route's reply builder and the GET route's
-missing-table message; the F037 section of ``db.py``, its schema statement and ``persist``'s step;
+POST response route in ``main.py`` with its reply builder; the F037 section of ``db.py`` (the
+GET route's snapshot reader and missing-table message among it), its schema statement and
+``persist``'s step;
 ``metrics/steady_response.py`` and ``metrics/response_weeks.py`` whole (a ``*`` unit); and the two
 ``schemas.py`` models whose ``Literal`` holds ``too_few_band_minutes``. Any other marked unit fails
 ``test_no_source_unit_outside_the_allowed_reads_the_response_rows``.
@@ -465,12 +466,9 @@ LOAD_CHART = "runcoach_api/metrics/load_chart.py"
 #: ``statement`` is the label of a module statement and empty otherwise; ``WHOLE_FILE`` allows
 #: every unit of the file, and the rules beside it are the union over the file.
 ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
-    # main.py: the two response routes, the POST route's reply builder and the GET route's
-    # missing-table message.
+    # main.py: the POST response route and its reply builder.
     (MAIN, "recompute_session_response", ""): frozenset({NAME}),
     (MAIN, "_session_response_reply", ""): frozenset({STRING}),
-    (MAIN, "get_response_metrics", ""): frozenset({NAME}),
-    (MAIN, MODULE, "_NO_SESSION_RESPONSE_TABLE (computed)"): frozenset({NAME}),
     # db.py: the schema statement, persist's step and the F037 section.
     (DB, MODULE, "_SCHEMA_DDL"): frozenset({STRING}),
     (DB, "persist", ""): frozenset({NAME}),
@@ -481,6 +479,8 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (DB, "_save_session_response", ""): frozenset({STRING, NAME}),
     (DB, "recompute_session_response", ""): frozenset({NAME}),
     (DB, "list_session_response_inputs", ""): frozenset({NAME}),
+    (DB, MODULE, "_NO_SESSION_RESPONSE_TABLE (computed)"): frozenset({NAME}),
+    (DB, "read_response_inputs", ""): frozenset({NAME}),
     # The rules and the weekly view, whole.
     (STEADY, WHOLE_FILE, ""): frozenset({STRING}),
     (WEEKS, WHOLE_FILE, ""): frozenset({STRING}),

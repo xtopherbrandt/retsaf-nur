@@ -3888,3 +3888,73 @@ def list_session_response_inputs(conn: sqlite3.Connection, first_utc: str, last_
         {"session_id": row["session_id"], "start_time": row["start_time"], "body": _json_load(row["body"])}
         for row in rows
     ]
+
+
+# SQLite's words for a SELECT on a store last opened before the session_response table existed.
+_NO_SESSION_RESPONSE_TABLE = f"no such table: {SESSION_RESPONSE_TABLE}"
+
+
+def _response_sessions_without_table(conn: sqlite3.Connection, first_utc: str, last_utc: str) -> list[dict]:
+    """``list_session_response_inputs`` on a store that has no ``session_response`` table: the
+    running sessions in the window, each with no saved body, so every one is counted ``not_saved``.
+    One SELECT; no table is made here."""
+    rows = conn.execute(
+        f"""
+        SELECT session_id, start_time FROM sessions
+        WHERE {_SPORT_IS_RUNNING} AND start_time >= ? AND start_time <= ?
+        ORDER BY start_time, session_id
+        """,
+        (first_utc, last_utc),
+    ).fetchall()
+    return [{"session_id": row["session_id"], "start_time": row["start_time"], "body": None} for row in rows]
+
+
+@dataclasses.dataclass(frozen=True)
+class ResponseInputs:
+    """What ``read_response_inputs`` read: the running sessions as ``list_session_response_inputs``
+    returns them (every ``body`` None on a store without the table), the threshold rows as
+    ``read_threshold_effort_rows`` returns them (empty when they could not be read), and
+    ``threshold_error``, the message of the ordinary fault that stopped the threshold read, else
+    None."""
+
+    sessions: list[dict]
+    threshold_rows: list[dict]
+    threshold_error: str | None
+
+
+def read_response_inputs(
+    conn: sqlite3.Connection, first_utc: str, last_utc: str, workout_names: Sequence[str]
+) -> ResponseInputs:
+    """The running sessions in the UTC window and the threshold rows ``GET /metrics/response``
+    reads, as one snapshot (F038 reference section 2).
+
+    One deferred ``BEGIN``, always rolled back, so nothing is written and the caller holds no open
+    transaction after a return or a raise. The sessions half runs first:
+    ``list_session_response_inputs``; on a store last opened before the ``session_response`` table
+    existed (SQLite's "no such table: session_response") every running session in the window is
+    read with ``body`` None (``_response_sessions_without_table``), and no table is made. Any
+    other error in that half propagates. The threshold half runs second, inside the same
+    transaction: the rows ``read_threshold_effort_rows`` returns (its unreadable list is not
+    kept). A fault of the store itself (``_is_store_fault``) propagates; any other ``Exception``
+    is carried as ``threshold_error`` (its message, else its type's name) with no threshold rows.
+    A failing SELECT does not end a deferred transaction, so both halves read one snapshot."""
+    conn.execute("BEGIN")
+    try:
+        try:
+            sessions = list_session_response_inputs(conn, first_utc, last_utc)
+        except sqlite3.OperationalError as exc:
+            if _NO_SESSION_RESPONSE_TABLE not in str(exc):
+                raise
+            sessions = _response_sessions_without_table(conn, first_utc, last_utc)
+        threshold_rows: list[dict] = []
+        threshold_error: str | None = None
+        try:
+            threshold_rows, _unreadable, _named = _threshold_effort_rows_in(conn, workout_names, {})
+        except Exception as exc:
+            if _is_store_fault(exc):
+                raise
+            threshold_rows = []
+            threshold_error = str(exc) or type(exc).__name__
+    finally:
+        conn.rollback()
+    return ResponseInputs(sessions, threshold_rows, threshold_error)
