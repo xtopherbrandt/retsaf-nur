@@ -164,7 +164,12 @@ def test_ac6_a_week_without_a_computed_run_is_no_runs():
     sessions = [*_ac6_sessions(), _session("smart", "2026-01-13T07:00:00+00:00", _status("not_1hz"))]
     result = weekly(sessions, UTC, MON, date(2026, 1, 25), rules_version=RULES)
     assert [w["week_start"] for w in result["weeks"]] == ["2026-01-05", "2026-01-12", "2026-01-19"]
-    for start in (date(2026, 1, 12), date(2026, 1, 19)):
+    # The not_1hz week and the empty week say why they have no value.
+    reasons = {
+        date(2026, 1, 12): {"kind": "no_strap_1hz", "runs": 1},
+        date(2026, 1, 19): {"kind": "no_running", "runs": 0},
+    }
+    for start, reason in reasons.items():
         week = _week(result, start)
         assert week == {
             "week_start": start.isoformat(),
@@ -174,6 +179,7 @@ def test_ac6_a_week_without_a_computed_run_is_no_runs():
             "hr_at_reference_bpm": None,
             "ef": None,
             "unavailable": "no_runs",
+            "reason": reason,
             "tied": {
                 "minutes": 0,
                 "runs": 0,

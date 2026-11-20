@@ -3004,9 +3004,27 @@ class ResponseWeek(BaseModel):
         description="`no_runs` for a week with no computed run, `too_few_minutes` for one under 10 band minutes; "
         "otherwise null."
     )
+    reason: "ResponseWeekReason | None" = Field(
+        description="Why the week's fixed value is not served; null when it is (IDEA-232)."
+    )
     tied: "ResponseTiedWeek" = Field(
         description="The week at 80-88 % of threshold speed, each run on the threshold known just before it "
         "(F038 reference section 4)."
+    )
+
+
+class ResponseWeekReason(BaseModel):
+    """Why a week of `GET /metrics/response` has no fixed value: `kind` is the first that holds."""
+
+    kind: Literal["no_running", "not_saved", "no_strap_1hz", "too_few_minutes"] = Field(
+        description="`no_running`: the week holds no running session. `not_saved`: at least one of its running "
+        "sessions has no saved row (repaired by runcoach response fill). `no_strap_1hz`: no computed run, and "
+        "every saved row is not_1hz or not_chest_strap. `too_few_minutes`: otherwise (computed runs under 10 "
+        "band minutes, or a 1 Hz strap run with no steady minute)."
+    )
+    runs: int = Field(
+        description="The count the words name: 0 for `no_running`, the unsaved sessions for `not_saved`, the "
+        "week's running sessions for `no_strap_1hz`, the week's computed runs for `too_few_minutes`."
     )
 
 

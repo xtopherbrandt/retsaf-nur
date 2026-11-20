@@ -60,11 +60,11 @@ HEADER = (
     "  Tied band  Tied min  Tied HR  Tied EF         Threshold"
 )
 # No race or threshold workout is stored, so the week with runs has no threshold (F038 reference
-# section 4) and the weeks with none print nothing in the tied columns.
+# section 4) and the weeks with none print nothing in the tied columns; their note says no running.
 AC6_WEEK = "2026-11-02        11            145.0  1.350     2  no threshold"
 EMPTY_WEEKS = [
-    "2026-11-09         0                -      -     0",
-    "2026-11-16         0                -      -     0",
+    "2026-11-09         0                -      -     0  no running",
+    "2026-11-16         0                -      -     0  no running",
 ]
 COUNTS = "Computed 2, not 1 Hz 0, not chest strap 0, no segments 0, not saved 0, older rules 0"
 

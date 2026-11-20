@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Empty response weeks say why
+
+`runcoach response` now says why a week has no heart rate. A row whose values print as `-` ends
+with a short note, two spaces after its last column:
+
+- `no running`: the week holds no running session;
+- `N runs, none with a chest strap at 1 s`: every run of the week was recorded with wrist heart
+  rate or not at 1 Hz (one run reads `1 run, none with a chest strap at 1 s`);
+- `N runs not saved; run runcoach response fill`: N of the week's runs have no summary yet (one run
+  reads `1 run not saved; run runcoach response fill`);
+- `too few minutes`: the week's chest-strap runs hold fewer than 10 band minutes between them, or a
+  1 Hz chest-strap run had no steady minute.
+
+As before, a week whose runs were all wrist HR or not 1 Hz shows 0 runs; its row now names why,
+for example `4 runs, none with a chest strap at 1 s`. `Runs` still counts the computed runs with at
+least one band minute. A week with values prints no note, and the tied columns are unchanged: a week
+with too few minutes in both bands prints `too few minutes` in the tied columns and again as the
+note. Against an API older than this release the rows print as before.
+
+`GET /metrics/response` gives each week a `reason`: null when the week's values are served, else
+`{kind, runs}`, with `kind` the first that holds of `no_running`, `not_saved`, `no_strap_1hz` and
+`too_few_minutes`, and `runs` the count the note names. `unavailable` keeps its values and meaning.
+The field is additive: `contracts/openapi.yaml` `info.version` stays `0.7.0-draft`, and nothing
+needs to be run; restart `runcoach-api` after updating.
+
 ## 2026-11-18 through 2026-11-19 — Sprint 029: Steady-stretch response signals, and the newest not-final days first
 
 - `runcoach resting-hr`: the `Not final:` line now names the not-final days newest first, the 10 newest of them, then ` and K more`, so a day a sync can still settle is no longer crowded out by old days no file will close. The rows above it keep their order.

@@ -62,6 +62,7 @@ COMPONENTS = [
     "ResponseTiedBand",
     "ResponseTiedWeek",
     "ResponseWeek",
+    "ResponseWeekReason",
 ]
 #: A steady minute's GAP pace: in the fixed band only, in the tied band only, in neither.
 BAND_PACE, TIED_PACE, OTHER_PACE = 300.0, 320.0, 400.0
@@ -76,6 +77,7 @@ RACE_PACE = 270.0
 NO_RUNS_BY_THRESHOLD = {"tied": 0, "threshold_low": 0, "no_threshold": 0, "run_fill": 0}
 NEW_TOP_KEYS = {"tied_band", "tied_unavailable"}
 NEW_RUN_KEYS = {"threshold_s_km", "threshold_confidence", "tied_minutes"}
+NEW_WEEK_KEYS = {"tied", "reason"}
 
 MONDAY = "2026-11-02"
 WEDNESDAY = "2026-11-04"
@@ -292,9 +294,10 @@ def _expected_threshold(start_time: str) -> threshold_pace.ThresholdPace:
 
 
 def _f037(reply: dict) -> dict:
-    """The reply with every field F038 added dropped: what F037 served."""
+    """The reply with every field added after F037 dropped (F038's and the week's ``reason``):
+    what F037 served."""
     out = {k: v for k, v in reply.items() if k not in NEW_TOP_KEYS}
-    out["weeks"] = [{k: v for k, v in w.items() if k != "tied"} for w in reply["weeks"]]
+    out["weeks"] = [{k: v for k, v in w.items() if k not in NEW_WEEK_KEYS} for w in reply["weeks"]]
     out["runs"] = [{k: v for k, v in r.items() if k not in NEW_RUN_KEYS} for r in reply["runs"]]
     return out
 
@@ -321,6 +324,7 @@ def test_ac6_the_week_over_the_route(athlete) -> None:
             "hr_at_reference_bpm": 145.0,
             "ef": 1.35,
             "unavailable": None,
+            "reason": None,
             "tied": _untied("no_threshold", no_threshold=2),
         }
     ]
@@ -350,6 +354,7 @@ def test_ac6_the_monday_run_alone_is_too_few_minutes_over_the_route(athlete) -> 
             "hr_at_reference_bpm": None,
             "ef": None,
             "unavailable": "too_few_minutes",
+            "reason": {"kind": "too_few_minutes", "runs": 1},
             "tied": _untied("no_threshold", no_threshold=1),
         }
     ]
@@ -372,6 +377,8 @@ def test_ac6_a_week_without_a_run_is_listed_as_no_runs(athlete) -> None:
         "hr_at_reference_bpm": None,
         "ef": None,
         "unavailable": "no_runs",
+        # The ride in this week is not a running session.
+        "reason": {"kind": "no_running", "runs": 0},
         "tied": _untied("no_runs"),
     }
     assert reply["weeks"][1]["band_minutes"] == 11
@@ -551,7 +558,7 @@ def test_f038_ac9_every_f037_field_keeps_its_name_and_value(athlete) -> None:
     reply = _get(**{"from": MONDAY, "to": SUNDAY})
     # The new keys are added beside F037's, none renamed or dropped.
     assert set(reply) == set(TIED_STORE_F037) | NEW_TOP_KEYS
-    assert set(reply["weeks"][0]) == set(TIED_STORE_F037["weeks"][0]) | {"tied"}
+    assert set(reply["weeks"][0]) == set(TIED_STORE_F037["weeks"][0]) | NEW_WEEK_KEYS
     for run in reply["runs"]:
         assert set(run) == set(TIED_STORE_F037["runs"][0]) | NEW_RUN_KEYS
     # Every F037 value is the hand-computed one, as if no threshold were read.
@@ -651,6 +658,8 @@ def test_f038_ac7_old_rows_wait_for_the_fill_over_the_route(athlete) -> None:
         "hr_at_reference_bpm": None,
         "ef": None,
         "unavailable": "too_few_minutes",
+        # Two computed runs (one on older rules) beside the not_1hz one.
+        "reason": {"kind": "too_few_minutes", "runs": 2},
     }
     assert (two["band_minutes"], two["runs"], two["steady_minutes"], two["unavailable"]) == (
         5,
@@ -1012,9 +1021,10 @@ def test_the_route_is_implemented_in_the_contract() -> None:
     paths = list(contract["paths"])
     assert paths.index(PATH) == paths.index("/metrics/load") + 1
     components = list(contract["components"]["schemas"])
-    assert components[-9:] == [
+    assert components[-10:] == [
         "ResponseBand",
         "ResponseWeek",
+        "ResponseWeekReason",
         "ResponseRun",
         "ResponseTiedBand",
         "ResponseRunsByThreshold",

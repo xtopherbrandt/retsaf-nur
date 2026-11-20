@@ -31,7 +31,7 @@ import re
 from pathlib import Path
 
 from runcoach_api.metrics import response_weeks, steady_response
-from runcoach_cli.commands.response import WEEK_HEADER
+from runcoach_cli.commands.response import WEEK_HEADER, reason_note
 
 TESTS = Path(__file__).parent
 REPO = TESTS.resolve().parents[1]
@@ -41,6 +41,8 @@ SPEC04 = REPO / "specification" / "spec" / "04-physiological-state-model.md"
 CLI_RESPONSE = REPO / "runcoach-cli" / "src" / "runcoach_cli" / "commands" / "response.py"
 
 HEADING = "### Steady-stretch response signals"
+#: The later section that gives an empty week's row its note (the week's ``reason``).
+NOTES_HEADING = "### Empty response weeks say why"
 MIGRATION = "### Migration required"
 NOTE = re.compile(r"Dated note \d{4}-\d{2}-\d{2} \(F037\): ")
 
@@ -49,10 +51,11 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _section() -> str:
-    """The feature's CHANGELOG section, from its heading to the next ``## `` heading."""
+def _section(heading: str = HEADING) -> str:
+    """A feature's CHANGELOG section (this feature's by default), from its heading to the next
+    ``## `` heading."""
     text = CHANGELOG.read_text(encoding="utf-8")
-    start = text.index(HEADING)
+    start = text.index(heading)
     end = text.find("\n## ", start)
     return text[start : end if end != -1 else len(text)]
 
@@ -193,7 +196,31 @@ def test_the_changelog_quotes_the_listing_header_as_printed():
 def test_the_changelog_says_what_runs_counts():
     section = _flat(_section())
     assert "`Runs` counts the week's computed runs with at least one band minute" in section
-    assert "a week whose runs were all wrist HR or not 1 Hz shows 0 runs, like a week with no running" in section
+    # The empty week's sentence is read in the section that adds the note: the row shows 0 runs and
+    # names why, so it no longer looks like a week with no running.
+    notes = _flat(_section(NOTES_HEADING))
+    print(f"  {notes}")
+    assert "a week whose runs were all wrist HR or not 1 Hz shows 0 runs" in notes
+    assert "`4 runs, none with a chest strap at 1 s`" in notes
+    assert "like a week with no running" not in notes
+
+
+def test_the_changelog_names_the_empty_week_notes():
+    """Each note as the command prints it, the ``N`` forms included, held against the command's own
+    ``reason_note``."""
+    notes = _flat(_section(NOTES_HEADING))
+    expected = {
+        "no_running": "no running",
+        "no_strap_1hz": "N runs, none with a chest strap at 1 s",
+        "not_saved": "N runs not saved; run runcoach response fill",
+        "too_few_minutes": "too few minutes",
+    }
+    for kind, words in expected.items():
+        assert reason_note(kind, 7).replace("7", "N") == words, kind
+        assert f"`{words}`" in notes, words
+    # One run is singular, and the section says so.
+    assert reason_note("no_strap_1hz", 1) == "1 run, none with a chest strap at 1 s"
+    assert "`1 run, none with a chest strap at 1 s`" in notes
 
 
 def test_the_changelog_states_the_measured_fill_time():

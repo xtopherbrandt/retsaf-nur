@@ -27,6 +27,16 @@ band minute), ``steady_minutes`` (sum), and with ``band_minutes`` >= 10 ``hr_at_
 10 both are None with ``unavailable`` ``too_few_minutes``; a week with no computed run has zeros
 and ``no_runs``.
 
+**The reason** (IDEA-232, the athlete's ruling of 2026-11-20). Each week gains ``reason``: None when
+its fixed value is served, else ``{"kind", "runs"}`` with ``kind`` the first that holds of
+``no_running`` (the week holds no running session; ``runs`` 0), ``not_saved`` (at least one of its
+running sessions has no saved row; ``runs`` the unsaved sessions), ``no_strap_1hz`` (no computed
+run, and every saved row is ``not_1hz`` or ``not_chest_strap``; ``runs`` the week's running
+sessions) and ``too_few_minutes`` (otherwise: computed runs under 10 band minutes, or ``no_segments``
+rows, a 1 Hz strap run with no steady minute; ``runs`` the week's computed runs, an older-rules one
+included). ``unavailable`` keeps its two values and their meaning. The counts come from the
+sessions this function already walks, so nothing new is read.
+
 ``counts`` covers the same whole weeks: one per body status (``computed``, ``not_1hz``,
 ``not_chest_strap``, ``no_segments``), ``not_saved`` for a session with no body, and
 ``older_rules`` for a body whose ``rules_version`` is below the current one; such a body is still
@@ -99,6 +109,10 @@ MIN_WEEK_BAND_MINUTES = 10
 
 STATUSES = ("computed", "not_1hz", "not_chest_strap", "no_segments")
 COUNT_KEYS = (*STATUSES, "not_saved", "older_rules")
+#: The kinds of a week's ``reason``, in the order the first that holds is taken.
+REASON_KINDS = ("no_running", "not_saved", "no_strap_1hz", "too_few_minutes")
+#: The saved statuses of a run recorded without a chest strap or not at 1 Hz.
+NO_STRAP_1HZ_STATUSES = ("not_1hz", "not_chest_strap")
 
 TIED = "tied"
 THRESHOLD_LOW = "threshold_low"
@@ -217,6 +231,9 @@ def _empty_week(week_start: date) -> dict[str, Any]:
         "steady_minutes": 0,
         "band": [],
         "computed": 0,
+        "sessions": 0,
+        "not_saved": 0,
+        "no_strap_1hz": 0,
         "tied": [],
         "tied_runs": [],
         "by_threshold": dict.fromkeys(RUNS_BY_THRESHOLD_KEYS, 0),
@@ -291,6 +308,17 @@ def _tied_minutes(session_id: str, body: Mapping[str, Any], threshold_s_km: floa
     return tied
 
 
+def _reason(week: Mapping[str, Any]) -> dict[str, Any]:
+    """Why a week's fixed value is not served (module docstring, "The reason")."""
+    if week["sessions"] == 0:
+        return {"kind": "no_running", "runs": 0}
+    if week["not_saved"] > 0:
+        return {"kind": "not_saved", "runs": week["not_saved"]}
+    if week["computed"] == 0 and week["no_strap_1hz"] == week["sessions"]:
+        return {"kind": "no_strap_1hz", "runs": week["sessions"]}
+    return {"kind": "too_few_minutes", "runs": week["computed"]}
+
+
 def _week_reply(week: Mapping[str, Any], threshold_unreadable: bool) -> dict[str, Any]:
     band = week["band"]
     tied = _tied_reply(week, threshold_unreadable)
@@ -302,6 +330,7 @@ def _week_reply(week: Mapping[str, Any], threshold_unreadable: bool) -> dict[str
         "hr_at_reference_bpm": None,
         "ef": None,
         "unavailable": None,
+        "reason": None,
         "tied": tied,
     }
     if week["computed"] == 0:
@@ -311,6 +340,8 @@ def _week_reply(week: Mapping[str, Any], threshold_unreadable: bool) -> dict[str
     else:
         reply["hr_at_reference_bpm"] = round(statistics.median(m["hr"] for m in band), 1)
         reply["ef"] = round(statistics.median(m["ef"] for m in band), 3)
+    if reply["unavailable"] is not None:
+        reply["reason"] = _reason(week)
     return reply
 
 
@@ -348,9 +379,12 @@ def weekly(
         day = _local_date(session_id, start_time, zone)
         if day is None or not first_monday <= day <= last_sunday:
             continue
+        week = weeks[week_monday(day)]
+        week["sessions"] += 1
         body = session["body"]
         if body is None:
             counts["not_saved"] += 1
+            week["not_saved"] += 1
             continue
         status = body["status"]
         if status not in STATUSES:
@@ -360,6 +394,8 @@ def weekly(
         counts[status] += 1
         if body["rules_version"] < rules_version:
             counts["older_rules"] += 1
+        if status in NO_STRAP_1HZ_STATUSES:
+            week["no_strap_1hz"] += 1
         if status != "computed":
             continue
         band = list(body["band"])
@@ -367,7 +403,6 @@ def weekly(
             raise ValueError(
                 f"session {session_id!r} has {len(band)} band minutes listed but band_minutes {body['band_minutes']!r}"
             )
-        week = weeks[week_monday(day)]
         week["computed"] += 1
         week["steady_minutes"] += body["steady_minutes"]
         week["band"].extend(band)

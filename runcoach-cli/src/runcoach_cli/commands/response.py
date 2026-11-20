@@ -14,7 +14,12 @@ and ``to`` as typed (the API owns their validation) and prints:
    a served value whose week has ``runs_by_threshold.run_fill`` N above zero. A week whose tied
    value is unavailable prints one phrase there (``threshold unreadable``, ``no threshold``,
    ``threshold low``, ``run fill``, ``too few minutes``), or nothing for ``no_runs``. With
-   ``tied_unavailable`` set, its message prints once under the table. An API older than the tied
+   ``tied_unavailable`` set, its message prints once under the table. A week whose fixed value is
+   unavailable ends with its note, two spaces after the last column, from its ``reason``
+   (``reason_note``): ``no running``, ``N runs, none with a chest strap at 1 s``,
+   ``N runs not saved; run runcoach response fill`` or ``too few minutes``, one run singular. A
+   served week prints no note; a week with no ``reason`` key (an API older than the note) prints
+   the row as before, and a ``reason`` that is present but malformed is refused. An API older than the tied
    band (no ``tied_band``, or no ``tied`` on its weeks) gets the fixed columns and
    ``TIED_NOT_SERVED_LINE`` under the table; a ``tied`` that is present but malformed is refused
    like any other malformed field;
@@ -131,6 +136,25 @@ class _Week(NamedTuple):
     ef: float | None
     runs: int
     tied: _Tied | None = None
+    note: str | None = None
+
+
+# Each served ``reason.kind`` and its note (the athlete's ruling of 2026-11-20 on the words).
+REASON_KINDS = ("no_running", "not_saved", "no_strap_1hz", "too_few_minutes")
+
+
+def reason_note(kind: str, runs: int) -> str:
+    """The note a week's ``reason`` prints, ``runs`` named where the words count runs."""
+    counted = f"{runs} run" if runs == 1 else f"{runs} runs"
+    if kind == "no_running":
+        return "no running"
+    if kind == "not_saved":
+        return f"{counted} not saved; run runcoach response fill"
+    if kind == "no_strap_1hz":
+        return f"{counted}, none with a chest strap at 1 s"
+    if kind == "too_few_minutes":
+        return "too few minutes"
+    raise ValueError(f"reason kind {kind!r} has no note")
 
 
 class _Run(NamedTuple):
@@ -174,6 +198,20 @@ def _threshold(value: Any, what: str) -> float:
     if number is None or not math.isfinite(number) or number <= 0:
         raise TypeError(f"{what} is not a pace")
     return number
+
+
+def _read_note(week: dict[str, Any]) -> str | None:
+    """The note of a week's ``reason``: None when the key is absent (an older API) or null (a
+    served week), else ``TypeError``/``KeyError`` when it is malformed."""
+    if "reason" not in week or week["reason"] is None:
+        return None
+    reason = week["reason"]
+    if not isinstance(reason, dict):
+        raise TypeError("reason is not an object")
+    kind = reason["kind"]
+    if not isinstance(kind, str) or kind not in REASON_KINDS:
+        raise TypeError(f"reason.kind {_printable(str(kind))!r} is not a known reason")
+    return reason_note(kind, _count(reason["runs"], "reason.runs"))
 
 
 def _read_tied(tied: Any) -> _Tied:
@@ -252,6 +290,7 @@ def _read(body: Any) -> _Body:
             ef=_number(week["ef"], "ef"),
             runs=_whole(week["runs"], "runs"),
             tied=_read_tied(week["tied"]) if tied_served else None,
+            note=_read_note(week),
         )
         for week in weeks_in
     ]
@@ -306,7 +345,8 @@ def _week_line(week: _Week) -> str:
     hr = NULL if week.hr is None else f"{week.hr:.1f}"
     ef = NULL if week.ef is None else f"{week.ef:.3f}"
     fixed = f"{week.week_start:<10}  {week.band_minutes:>8}  {hr:>15}  {ef:>5}  {week.runs:>4}"
-    return fixed if week.tied is None else fixed + _tied_columns(week.tied)
+    line = fixed if week.tied is None else fixed + _tied_columns(week.tied)
+    return line if week.note is None else f"{line}  {week.note}"
 
 
 def _run_line(run: _Run) -> str:
