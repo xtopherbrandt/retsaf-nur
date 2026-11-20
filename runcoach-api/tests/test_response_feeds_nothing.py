@@ -1,5 +1,5 @@
-"""The saved steady-stretch response rows feed nothing (F037 AC12, reference section 11; rule
-project-domain-and-spec-fidelity, the last guardrail).
+"""The saved steady-stretch response rows feed nothing (F037 AC12, reference section 11; F038 AC12,
+F039 AC10-AC11, F040 AC10-AC11; rule project-domain-and-spec-fidelity, the last guardrail).
 
 ``session_response`` holds a per-run summary that only its own route and its own command serve. It
 may be stored without a ``research_00`` rule only while no metric reads it for a decision, and this
@@ -19,11 +19,15 @@ Every upload already saves a response row (``persist``'s step), so the walk firs
 for every stored session and ``GET /goal`` are read (read A); every running session's row is
 recomputed through ``POST /sessions/{id}/response/recompute`` (the fill); the reads are taken again
 (read B); every row's body is rewritten with other values (band minutes and steady minutes doubled,
-the band list doubled to match, a decoupling set) and the reads are taken a third time (read C). A,
-B and C must serve the same status and the same body **bytes**, except that ``GET /state`` is
-compared with the entries computed from the rows themselves (``STATE_ENTRIES_FROM_ROWS``, today the
-``running_economy`` and ``durability`` entries) taken out and the rest re-encoded as the app encodes it; each listed entry
-must be served.
+the band list doubled to match, a decoupling set, each ``steady`` and ``band`` minute's ``hr`` and
+``ef`` changed, and a made-up ``fade`` on every ``computed`` row) and the reads are taken a third
+time (read C). A, B and C must serve the same status and the same body **bytes**, except that
+``GET /state`` is compared with the entries computed from the rows themselves
+(``STATE_ENTRIES_FROM_ROWS``, today the ``running_economy`` and ``durability`` entries) taken out
+and the rest re-encoded as the app encodes it; each listed entry must be served, and the rewrite
+must move each of them between B and C (by value, not by making a row unreadable), so the byte
+equality of the rest is not vacuous. ``GET /goal`` is byte-equal over A, B and C and its projection
+still lists ``no_economy_adjustment`` and ``no_durability_adjustment``.
 
 **Each stage's reads are tied to its rows.** ``_read_stage`` counts the table's rows (and its
 ``computed`` rows with band minutes) in the store the app serves, reads every route, counts again,
@@ -42,27 +46,50 @@ of a file outside any function is that file's module unit, judged one top-level 
 (an assignment by its name, ``(computed)`` when its value is not a literal; a class as ``class
 Name``). Two rules mark a unit:
 
-- **the string rule**: a string (or bytes) constant, or a piece of an f-string, holding the table
-  name ``session_response`` or one of the body keys ``band_minutes``, ``steady_minutes``,
-  ``decoupling_pct`` and ``hr_at_reference_bpm``, compared in lower case. Docstrings are prose and
-  are not counted.
+- **the string rule**: a string (or bytes) constant, or a piece of an f-string, compared in lower
+  case, that holds anywhere the table name ``session_response`` or one of the F037 body keys
+  ``band_minutes``, ``steady_minutes``, ``decoupling_pct`` and ``hr_at_reference_bpm``; or is
+  exactly one of the keys ``steady``, ``tied``, ``fade``, ``running_economy`` and ``durability``;
+  or holds one of the saved fade's keys (``FADE_KEYS``: ``fade_pct``, ``ef_first``, ``ef_final``,
+  ``minutes_first``, ``minutes_final``, ``minutes_total``, ``median_steady_gap_s_km``,
+  ``fade_unavailable``, ``fade_minutes``) as a whole token, with no word character either side.
+  So ``riegel_b.py``'s ``fade_days`` and a ``Field`` description that says "steady" in prose are
+  not findings, and ``pace_target.py``'s local variable ``tied`` is a name the string rule does not
+  read. Docstrings are prose and are not counted.
 - **the name rule**: a reference (a bare name, an attribute, or an imported name) to one of the
   store's names for the table: the five store functions ``read_session_response_inputs``,
   ``_session_response_body``, ``_save_session_response``, ``recompute_session_response`` and
   ``list_session_response_inputs``; the store's own writer ``_write_session_response`` and its
-  ``_computed_body``; and ``SESSION_RESPONSE_TABLE``, the constant the store's SQL is built from,
-  which a reader could name with no counted string of its own. A ``def`` of such a name is not a
-  reference (``main.py``'s recompute route is itself named ``recompute_session_response``), and
-  neither is the name an assignment binds (``db.py``'s ``SESSION_RESPONSE_TABLE = ...``).
+  ``_computed_body``; the ``GET /state`` response rows reader ``_state_response_rows_in``; and
+  ``SESSION_RESPONSE_TABLE``, the constant the store's SQL is built from, which a reader could name
+  with no counted string of its own. A ``def`` of such a name is not a reference (``main.py``'s
+  recompute route is itself named ``recompute_session_response``), and neither is the name an
+  assignment binds (``db.py``'s ``SESSION_RESPONSE_TABLE = ...``).
 
 None of these words is one of F036's scan words, and both scans run in the acceptance probe.
 
+**Statement-level allowances.** An allowance may name one statement inside a function, as its
+third part. Such a function is judged statement by statement (``_function_statements``): each
+simple statement alone, a compound statement's header (an ``if``'s test, a ``with``'s items) as
+one statement labelled by its kind (``<With>``), the signature as ``<signature>``. A statement is
+labelled by its callee and targets, never its arguments or layout (``call _save_session_response``,
+``response_rows = call _state_response_rows_in``), and a label two statements share is
+``<label> (again)`` on both, so a copy of the allowed statement, placed before or after it, is
+never the allowed one. ``persist`` may be marked only at its ``_save_session_response`` call and
+``read_state_inputs`` only at the statement that calls the ``/state`` response rows reader; every
+other statement a rule marks in them is a finding.
+
 ``ALLOWED`` is the list of units that may be marked, each with the rules that mark it today: the
-POST response route in ``main.py`` with its reply builder; the F037 section of ``db.py`` (the
-GET route's snapshot reader and missing-table message among it), its schema statement and
-``persist``'s step;
-``metrics/steady_response.py`` and ``metrics/response_weeks.py`` whole (a ``*`` unit); and the two
-``schemas.py`` models whose ``Literal`` holds ``too_few_band_minutes``. Any other marked unit fails
+POST response route in ``main.py`` with its reply builder, and the ``GET /state`` economy and
+durability builders (``_economy_determinant``, ``_durability_determinant``), which name their
+entry; the F037 section of ``db.py`` (the GET route's snapshot reader and missing-table message
+among it, and the ``/state`` response rows reader), its schema statement, and the two statements
+above; ``metrics/steady_response.py``, ``metrics/response_weeks.py``, ``metrics/long_run_fade.py``
+(the fade's writer) and ``metrics/durability.py`` whole (a ``*`` unit); and the ``schemas.py``
+models whose ``Literal`` holds ``too_few_band_minutes``, names one of the two ``/state`` entries,
+or whose description names ``fade_pct``. ``metrics/running_economy.py`` is pure over weekly EF
+values and names no counted word, so no rule marks it and it needs no allowance (one would read
+stale). Any other marked unit fails
 ``test_no_source_unit_outside_the_allowed_reads_the_response_rows``.
 ``test_the_allowed_list_names_no_unit_that_does_not_exist`` fails on an allowance that no longer
 marks exactly the rules written beside it, and ``test_every_source_file_is_scanned`` lists the
@@ -71,9 +98,14 @@ files from its own walk.
 The planted tests copy ``runcoach-api/src`` into ``tmp_path`` and edit the copy only
 (``_write_planted`` refuses a path under the real source): a store call in a metric module, a read
 of the table in a ``main.py`` function outside the two routes, a raw SQL string naming the table in
-``db.py``, and a few neighbours of each. They are the mutation proof that the scan can fail.
+``db.py``, and a few neighbours of each; a store read inside ``persist`` (the sprint-029 review's
+mutant MF1) and a second response read inside ``read_state_inputs``; a reader of ``steady``,
+``tied``, ``fade`` and each saved fade key, and of the ``running_economy`` and ``durability``
+entries, in metric modules. They are the mutation proof that the scan can fail.
 
-**What the scan does not see.** The CLI package (``runcoach-cli`` reaches the rows only through the
+**What the scan does not see.** A reader planted in a module the scan allows whole
+(``metrics/response_weeks.py``, say) is not a finding, by design: those modules are the response
+rules themselves. The CLI package (``runcoach-cli`` reaches the rows only through the
 API's routes). SQL assembled at run time from parts none of which holds a counted word, sent without
 a counted name. A caller one step out: the scan names the unit that references a counted name, not
 that unit's callers. A metric that calls ``steady_response.summarize`` afresh and reads its result
@@ -128,6 +160,19 @@ GOAL_DISTANCE_M = 10000.0
 GOAL_DAYS_AHEAD = 60
 #: The made-up decoupling every rewritten body carries.
 REWRITTEN_DECOUPLING_PCT = 7.25
+#: How every rewritten steady and band minute's ``hr`` and ``ef`` move.
+REWRITTEN_HR_STEP = 7
+REWRITTEN_EF_FACTOR = 1.5
+#: The made-up fade every rewritten ``computed`` body carries (F040 reference section 2's keys).
+REWRITTEN_FADE = {
+    "fade_pct": 4.5,
+    "ef_first": 1.2,
+    "ef_final": 1.146,
+    "minutes_first": 20,
+    "minutes_final": 20,
+    "minutes_total": 95,
+    "median_steady_gap_s_km": 330.0,
+}
 #: The ``GET /state`` entries computed from the saved rows themselves (F039 and F040 reference section 8):
 #: the reads compare ``/state`` with these entries taken out, every other byte still equal.
 STATE_ENTRIES_FROM_ROWS = ("running_economy", "durability")
@@ -167,6 +212,8 @@ class Witness(NamedTuple):
     recomputed: list[int]
     rewritten: int
     threshold_pace: object
+    #: stage -> the ``GET /state`` entries computed from the rows (name -> the entry's JSON).
+    entries: dict[str, dict[str, str]]
 
     def show(self, *stages: str) -> None:
         for stage in stages:
@@ -197,26 +244,37 @@ def _routes(session_ids: list[str]) -> list[str]:
     return ["/state", "/metrics/load", *(f"/sessions/{sid}/load" for sid in session_ids), "/goal"]
 
 
-def _without_row_entries(content: bytes) -> bytes:
+def _without_row_entries(content: bytes) -> tuple[bytes, dict[str, str]]:
     """A ``GET /state`` body with the entries read from the saved rows (``STATE_ENTRIES_FROM_ROWS``)
     taken out of ``determinants``, re-encoded as the app encodes JSON (compact, UTF-8), so every
-    other byte is still compared. Each listed entry must be served: a name missing from the reply
-    is a failure, not a silent pass."""
+    other byte is still compared, and the entries taken out (name -> the entry re-encoded the same
+    way). Each listed entry must be served: a name missing from the reply is a failure, not a
+    silent pass."""
     body = json.loads(content)
     names = [entry.get("name") for entry in body["determinants"]]
     missing = [name for name in STATE_ENTRIES_FROM_ROWS if name not in names]
     assert missing == [], f"GET /state serves no {missing} entry"
+
+    def encode(value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+    taken = {e["name"]: encode(e) for e in body["determinants"] if e.get("name") in STATE_ENTRIES_FROM_ROWS}
     body["determinants"] = [e for e in body["determinants"] if e.get("name") not in STATE_ENTRIES_FROM_ROWS]
-    return json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    return encode(body).encode("utf-8"), taken
 
 
-def _read_all(client: TestClient, routes: list[str]) -> dict[str, _Read]:
+def _read_all(
+    client: TestClient, routes: list[str], entries: dict[str, str] | None = None
+) -> dict[str, _Read]:
+    """Every route's reply; the ``GET /state`` entries taken out are put in ``entries`` when given."""
     reads = {}
     for route in routes:
         reply = client.get(route)
         content = reply.content
         if route == "/state" and reply.status_code == 200:
-            content = _without_row_entries(content)
+            content, taken = _without_row_entries(content)
+            if entries is not None:
+                entries.update(taken)
         reads[route] = _Read(reply.status_code, content)
     return reads
 
@@ -235,13 +293,15 @@ def _rows() -> Rows:
     return Rows(saved, computed)
 
 
-def _read_stage(client: TestClient, routes: list[str]) -> tuple[dict[str, _Read], Rows]:
-    """One stage: every read, with the rows they were served beside, counted before and after."""
+def _read_stage(client: TestClient, routes: list[str]) -> tuple[dict[str, _Read], Rows, dict[str, str]]:
+    """One stage: every read, with the rows they were served beside, counted before and after, and
+    the ``GET /state`` entries computed from those rows."""
     rows = _rows()
-    reads = _read_all(client, routes)
+    entries: dict[str, str] = {}
+    reads = _read_all(client, routes, entries)
     rows_again = _rows()
     assert rows_again == rows, f"the {TABLE} rows were {rows} before the reads and {rows_again} after"
-    return reads, rows
+    return reads, rows, entries
 
 
 def differing_halves(first: dict[str, _Read], second: dict[str, _Read]) -> list[tuple[str, str]]:
@@ -293,9 +353,19 @@ def _tag_a_race(client: TestClient, session_ids: list[str]) -> str:
     return session_id
 
 
+def _rewritten_minute(minute: dict) -> dict:
+    """A saved minute (of ``steady`` or ``band``) with other ``hr`` and ``ef`` values."""
+    return {**minute, "hr": minute["hr"] + REWRITTEN_HR_STEP, "ef": minute["ef"] * REWRITTEN_EF_FACTOR}
+
+
 def _rewrite_every_row() -> int:
     """Rewrite every saved body with other values: band and steady minutes doubled, the band list
-    doubled to match, and a decoupling set. Returns how many bodies changed."""
+    doubled to match (a ``computed`` row's ``band_minutes`` always equals its list's length, so
+    the rows stay readable and the entries computed from them move by value), a decoupling set;
+    each ``steady`` and ``band`` minute's ``hr`` and ``ef``
+    changed (the ``steady`` list kept the same length); and on every ``computed`` row a made-up
+    ``fade`` (``REWRITTEN_FADE``) with ``fade_unavailable`` null. Returns how many bodies
+    changed."""
     conn = db.get_connection()
     try:
         rows = conn.execute(f"SELECT session_id, body FROM {TABLE}").fetchall()
@@ -305,12 +375,17 @@ def _rewrite_every_row() -> int:
                 body = json.loads(row["body"])
                 body["band_minutes"] = 2 * (body.get("band_minutes") or 0) + 1
                 body["steady_minutes"] = 2 * (body.get("steady_minutes") or 0) + 1
-                band = body.get("band") or []
+                body["steady"] = [_rewritten_minute(m) for m in body.get("steady") or []]
+                band = [_rewritten_minute(m) for m in body.get("band") or []]
                 body["band"] = band + band + band[:1] if band else band
-                if band:
+                if band or body.get("status") == "computed":
                     body["band_minutes"] = len(body["band"])
                 body["decoupling_pct"] = REWRITTEN_DECOUPLING_PCT
                 body["decoupling_unavailable"] = None
+                if body.get("status") == "computed":
+                    body["fade"] = dict(REWRITTEN_FADE)
+                    body["fade_unavailable"] = None
+                    body["fade_minutes"] = None
                 text = json.dumps(body)
                 if text != row["body"]:
                     changed += 1
@@ -369,13 +444,13 @@ def _walk_the_scenario(root: Path, monkeypatch: pytest.MonkeyPatch) -> Witness:
                 conn.execute(f"DELETE FROM {TABLE}")
         finally:
             conn.close()
-        a, rows_a = _read_stage(client, routes)
+        a, rows_a, entries_a = _read_stage(client, routes)
 
         recomputed = [client.post(f"/sessions/{sid}/response/recompute").status_code for sid in session_ids]
-        b, rows_b = _read_stage(client, routes)
+        b, rows_b, entries_b = _read_stage(client, routes)
 
         rewritten = _rewrite_every_row()
-        c, rows_c = _read_stage(client, routes)
+        c, rows_c, entries_c = _read_stage(client, routes)
     return Witness(
         empty=empty,
         a=a,
@@ -386,6 +461,7 @@ def _walk_the_scenario(root: Path, monkeypatch: pytest.MonkeyPatch) -> Witness:
         recomputed=recomputed,
         rewritten=rewritten,
         threshold_pace=threshold,
+        entries={"a": entries_a, "b": entries_b, "c": entries_c},
     )
 
 
@@ -427,6 +503,64 @@ def test_rewritten_rows_leave_the_reads_byte_equal(witness: Witness) -> None:
     assert differing_halves(witness.b, witness.c) == []
 
 
+def test_the_rewrite_moves_the_economy_and_durability_entries(witness: Witness) -> None:
+    """So that the byte equality of everything else is not vacuous: the rewritten rows moved each
+    ``GET /state`` entry computed from them (``STATE_ENTRIES_FROM_ROWS``) between read B and read
+    C, while the rest of ``/state`` stayed byte-equal."""
+    witness.show("b", "c")
+    lengths = {
+        stage: {name: len(entry) for name, entry in witness.entries[stage].items()} for stage in ("b", "c")
+    }
+    print(f"  entry lengths: {lengths}")
+    assert sorted(witness.entries["b"]) == sorted(witness.entries["c"]) == sorted(STATE_ENTRIES_FROM_ROWS)
+    unmoved = [
+        name for name in STATE_ENTRIES_FROM_ROWS if witness.entries["b"][name] == witness.entries["c"][name]
+    ]
+    assert unmoved == [], "the rewrite did not move these entries"
+    unavailable = {name: json.loads(entry)["unavailable"] for name, entry in witness.entries["c"].items()}
+    print(f"  unavailable at read C: {unavailable}")
+    assert "rows_unreadable" not in unavailable.values(), (
+        "the rewritten rows moved an entry only by being unreadable"
+    )
+    assert differing_halves({"/state": witness.b["/state"]}, {"/state": witness.c["/state"]}) == []
+
+
+def _assumptions(content: bytes) -> list[list[str]]:
+    """Every ``assumptions`` list in a JSON body, wherever it sits."""
+    found: list[list[str]] = []
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                if key == "assumptions":
+                    found.append(inner)
+                walk(inner)
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner)
+
+    walk(json.loads(content))
+    return found
+
+
+def _goal_is_byte_equal_and_assumes(witness: Witness, assumption: str) -> None:
+    witness.show("a", "b", "c")
+    goal = {stage: getattr(witness, stage)["/goal"] for stage in ("a", "b", "c")}
+    assert {stage: read.status for stage, read in goal.items()} == dict.fromkeys(goal, 200)
+    assert goal["a"].body == goal["b"].body == goal["c"].body, "GET /goal's bytes moved with the rows"
+    lists = _assumptions(goal["a"].body)
+    print(f"  /goal assumptions lists: {lists}")
+    assert len(lists) == 1 and assumption in lists[0]
+
+
+def test_f039_ac10_goal_is_byte_equal_and_lists_no_economy_adjustment(witness: Witness) -> None:
+    _goal_is_byte_equal_and_assumes(witness, "no_economy_adjustment")
+
+
+def test_f040_ac10_goal_is_byte_equal_and_lists_no_durability_adjustment(witness: Witness) -> None:
+    _goal_is_byte_equal_and_assumes(witness, "no_durability_adjustment")
+
+
 def test_the_reads_are_not_an_empty_stores(witness: Witness) -> None:
     """So that "the same" cannot mean "both empty": every read is a 200 that differs from the same
     route's reply on an empty store under the same clock, and ``GET /state`` serves a threshold
@@ -457,10 +591,31 @@ def test_a_changed_body_is_reported() -> None:
 # Half two: the scan
 # ---------------------------------------------------------------------------
 
-#: The words the string rule looks for, in lower case: the table and the body keys.
+#: The words the string rule looks for anywhere inside a string, in lower case: the table and the
+#: F037 body keys.
 WORDS = (TABLE, "band_minutes", "steady_minutes", "decoupling_pct", "hr_at_reference_bpm")
-#: The names the name rule looks for: the store functions, the store's writer and body helper, and
-#: the table-name constant the store's SQL is built from.
+#: The words the string rule looks for as exact keys (a string constant equal to the word, in lower
+#: case): the F038 steady list and tied fields, the F040 saved fade, and the two ``GET /state``
+#: entries computed from the rows (F039, F040).
+KEYS = ("steady", "tied", "fade", "running_economy", "durability")
+#: The keys of the saved fade (F040 reference section 2), with ``fade_unavailable`` and
+#: ``fade_minutes`` saved beside it; the string rule looks for each as a whole token (no word
+#: character either side), so ``riegel_b``'s ``fade_days`` is not one.
+FADE_KEYS = (
+    "fade_pct",
+    "ef_first",
+    "ef_final",
+    "minutes_first",
+    "minutes_final",
+    "minutes_total",
+    "median_steady_gap_s_km",
+    "fade_unavailable",
+    "fade_minutes",
+)
+_FADE_TOKEN = re.compile(r"(?<!\w)(?:" + "|".join(FADE_KEYS) + r")(?!\w)")
+#: The names the name rule looks for: the store functions, the store's writer and body helper,
+#: the ``GET /state`` response rows reader, and the table-name constant the store's SQL is built
+#: from.
 STORE_NAMES = (
     "read_session_response_inputs",
     "_session_response_body",
@@ -469,6 +624,7 @@ STORE_NAMES = (
     "list_session_response_inputs",
     "_write_session_response",
     "_computed_body",
+    "_state_response_rows_in",
     "SESSION_RESPONSE_TABLE",
 )
 STRING, NAME = "string", "name"
@@ -483,6 +639,11 @@ STEADY = "runcoach_api/metrics/steady_response.py"
 WEEKS = "runcoach_api/metrics/response_weeks.py"
 SESSION_LOAD = "runcoach_api/metrics/session_load.py"
 LOAD_CHART = "runcoach_api/metrics/load_chart.py"
+FADE = "runcoach_api/metrics/long_run_fade.py"
+DURABILITY = "runcoach_api/metrics/durability.py"
+ECONOMY = "runcoach_api/metrics/running_economy.py"
+PACE_TARGET = "runcoach_api/metrics/pace_target.py"
+RIEGEL = "runcoach_api/metrics/riegel_b.py"
 
 #: Every unit that may be marked, as (file, unit, statement) -> the rules that mark it today.
 #: ``statement`` is the label of a module statement and empty otherwise; ``WHOLE_FILE`` allows
@@ -493,7 +654,8 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (MAIN, "_session_response_reply", ""): frozenset({STRING}),
     # db.py: the schema statement, persist's step and the F037 section.
     (DB, MODULE, "_SCHEMA_DDL"): frozenset({STRING}),
-    (DB, "persist", ""): frozenset({NAME}),
+    (DB, "persist", "call _save_session_response"): frozenset({NAME}),
+    (DB, "read_state_inputs", "response_rows = call _state_response_rows_in"): frozenset({NAME}),
     (DB, MODULE, "SESSION_RESPONSE_TABLE"): frozenset({STRING}),
     (DB, "_session_response_body", ""): frozenset({NAME}),
     (DB, "_write_session_response", ""): frozenset({NAME}),
@@ -504,12 +666,21 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (DB, MODULE, "_NO_SESSION_RESPONSE_TABLE (computed)"): frozenset({NAME}),
     (DB, "read_response_inputs", ""): frozenset({NAME}),
     (DB, "_state_response_rows_in", ""): frozenset({NAME}),
-    # The rules and the weekly view, whole.
+    # main.py: the GET /state economy and durability builders (F039, F040), which name their entry.
+    (MAIN, "_economy_determinant", ""): frozenset({STRING}),
+    (MAIN, "_durability_determinant", ""): frozenset({STRING}),
+    # The rules, the fade, the weekly view and the durability level, whole.
     (STEADY, WHOLE_FILE, ""): frozenset({STRING}),
     (WEEKS, WHOLE_FILE, ""): frozenset({STRING}),
-    # The served models whose Literal holds ``too_few_band_minutes``.
+    (FADE, WHOLE_FILE, ""): frozenset({STRING}),
+    (DURABILITY, WHOLE_FILE, ""): frozenset({STRING}),
+    # The served models whose Literal holds ``too_few_band_minutes``, and those that name the two
+    # GET /state entries or the saved fade's ``fade_pct``.
     (SCHEMAS, MODULE, "class SessionResponseRow"): frozenset({STRING}),
     (SCHEMAS, MODULE, "class ResponseRun"): frozenset({STRING}),
+    (SCHEMAS, MODULE, "class RunningEconomyDeterminant"): frozenset({STRING}),
+    (SCHEMAS, MODULE, "class DurabilityValue"): frozenset({STRING}),
+    (SCHEMAS, MODULE, "class DurabilityDeterminant"): frozenset({STRING}),
 }
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -622,6 +793,116 @@ def _split(tree: ast.Module) -> tuple[list[tuple[str, ast.AST]], list[tuple[str,
     return functions, module
 
 
+#: The statements that hold other statements; their own header (an ``if``'s test, a ``with``'s
+#: items, a ``for``'s target and iterable, an ``except``'s type) is one statement of its own.
+_COMPOUND = (
+    ast.If,
+    ast.While,
+    ast.For,
+    ast.AsyncFor,
+    ast.With,
+    ast.AsyncWith,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+    ast.ExceptHandler,
+    ast.match_case,
+)
+
+
+def _value_label(value: ast.AST | None) -> str:
+    """A value by its callee (``call name``) when it is a call, awaited or not, else by its kind."""
+    if isinstance(value, ast.Await):
+        value = value.value
+    if isinstance(value, ast.Call):
+        func = value.func
+        if isinstance(func, ast.Name):
+            return f"call {func.id}"
+        if isinstance(func, ast.Attribute):
+            return f"call {func.attr}"
+        return f"call <{type(func).__name__}>"
+    return f"<{type(value).__name__}>"
+
+
+def _function_statement_label(statement: ast.stmt) -> str:
+    """How a simple statement inside a function is named, stable under formatting: a call by its
+    callee (``call _save_session_response``), an assignment by its targets and its value's label
+    (``rows = call reader``), a ``return`` by its value's label, a nested ``def`` or class by its
+    name, anything else by its kind in angle brackets."""
+    if isinstance(statement, ast.Expr):
+        return _value_label(statement.value)
+    if isinstance(statement, ast.Assign):
+        targets = " = ".join(ast.unparse(target) for target in statement.targets)
+        return f"{targets} = {_value_label(statement.value)}"
+    if isinstance(statement, (ast.AnnAssign, ast.AugAssign)) and statement.value is not None:
+        operator = "=" if isinstance(statement, ast.AnnAssign) else f"<{type(statement.op).__name__}>="
+        return f"{ast.unparse(statement.target)} {operator} {_value_label(statement.value)}"
+    if isinstance(statement, ast.Return):
+        return "return" if statement.value is None else f"return {_value_label(statement.value)}"
+    if isinstance(statement, (*_DEFS, ast.ClassDef)):
+        return f"{'class' if isinstance(statement, ast.ClassDef) else 'def'} {statement.name}"
+    return f"<{type(statement).__name__}>"
+
+
+def _function_statements(function: ast.AST) -> list[tuple[str, list[ast.AST]]]:
+    """A function split into its simple statements as (label, nodes), for a function an allowance
+    names one statement of. A compound statement's header counts as one statement labelled by its
+    kind (``<With>``), and its body's statements are split in turn; a nested ``def`` or lambda stays
+    inside the statement that holds it; the signature (decorators, defaults, annotations) is
+    ``<signature>``. A label borne by more than one statement is ``<label> (again)`` on all of them,
+    so an allowed label covers one statement only and a copy of it, placed before or after, is
+    never allowed."""
+    entries: list[tuple[str, list[ast.AST]]] = []
+
+    def visit(statement: ast.AST) -> None:
+        if isinstance(statement, _COMPOUND):
+            header: list[ast.AST] = []
+            inner: list[ast.AST] = []
+            for child in ast.iter_child_nodes(statement):
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+                    inner.append(child)
+                else:
+                    header.extend(_all_code(child))
+            if header:
+                entries.append((f"<{type(statement).__name__}>", header))
+            for child in inner:
+                visit(child)
+            return
+        entries.append((_function_statement_label(statement), list(_all_code(statement))))
+
+    signature = [
+        node
+        for part in (*function.decorator_list, function.args, function.returns)
+        if part is not None
+        for node in _all_code(part)
+    ]
+    if signature:
+        entries.append(("<signature>", signature))
+    docstring = _docstring_of(function)
+    for statement in function.body:
+        if statement is not docstring:
+            visit(statement)
+    count = Counter(label for label, _ in entries)
+    grouped: dict[str, list[ast.AST]] = {}
+    for label, nodes in entries:
+        grouped.setdefault(f"{label} (again)" if count[label] > 1 else label, []).extend(nodes)
+    return list(grouped.items())
+
+
+def _split_functions() -> set[tuple[str, str]]:
+    """The (file, function) pairs an allowance names one statement of: judged statement by
+    statement."""
+    return {
+        (file, unit) for file, unit, statement in ALLOWED if statement and unit not in (MODULE, WHOLE_FILE)
+    }
+
+
+def _counted(text: str) -> bool:
+    """Whether a lower-cased string holds a counted word: a ``WORDS`` word anywhere, a ``KEYS``
+    word as the whole string, or a ``FADE_KEYS`` key as a whole token."""
+    return any(word in text for word in WORDS) or text in KEYS or _FADE_TOKEN.search(text) is not None
+
+
 def _marks(nodes: Iterator[ast.AST] | list[ast.AST]) -> dict[str, int]:
     """The rules that mark these nodes: rule -> the first line it fired on."""
     marks: dict[str, int] = {}
@@ -633,7 +914,7 @@ def _marks(nodes: Iterator[ast.AST] | list[ast.AST]) -> dict[str, int]:
     for node in nodes:
         if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
             text = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
-            if any(word in text.lower() for word in WORDS):
+            if _counted(text.lower()):
                 mark(STRING, node)
         elif (
             (isinstance(node, ast.Name) and node.id in STORE_NAMES and not isinstance(node.ctx, ast.Store))
@@ -648,6 +929,7 @@ def scan(src: Path) -> tuple[dict[str, int], list[Finding]]:
     """Every ``.py`` file under ``src`` as file -> unit count, and every finding in them."""
     report: dict[str, int] = {}
     findings: list[Finding] = []
+    split = _split_functions()
     for path in sorted(src.rglob("*.py")):
         file = path.relative_to(src).as_posix()
         tree = ast.parse(path.read_bytes(), filename=file)
@@ -657,6 +939,11 @@ def scan(src: Path) -> tuple[dict[str, int], list[Finding]]:
             for how, line in sorted(_marks(nodes).items()):
                 findings.append(Finding(file, MODULE, statement, how, line))
         for name, node in functions:
+            if (file, name) in split:
+                for statement, nodes in _function_statements(node):
+                    for how, line in sorted(_marks(nodes).items()):
+                        findings.append(Finding(file, name, statement, how, line))
+                continue
             for how, line in sorted(_marks(_all_code(node)).items()):
                 findings.append(Finding(file, name, "", how, line))
     return report, findings
@@ -864,4 +1151,139 @@ def test_a_docstring_naming_the_table_is_not_a_finding(copy: Path) -> None:
         LOAD_CHART,
         f'def _note():\n    """Nothing here reads {TABLE}, band_minutes or decoupling_pct."""\n    return None',
     )
+    assert _caught(copy) == []
+
+
+# --- statement-level allowances (persist, read_state_inputs) ----------------
+
+#: The one statement of ``persist`` and of ``read_state_inputs`` that may be marked.
+PERSIST_SAVE = "call _save_session_response"
+STATE_ROWS_READ = "response_rows = call _state_response_rows_in"
+
+
+def test_a_planted_reader_inside_persist_fails_the_scan(copy: Path) -> None:
+    """The sprint-029 review's mutant MF1 replayed: a store read placed as ``persist``'s first
+    statement gets its own label, never the allowed one."""
+    _plant_in_function(copy, DB, "persist", 'saved = list_session_response_inputs(conn, "", "")')
+    assert _caught(copy) == [(DB, "persist", "saved = call list_session_response_inputs", NAME)]
+
+
+def test_persist_is_allowed_only_the_save_call_statement(copy: Path) -> None:
+    """In the real tree ``persist`` is marked at exactly one statement, the save call; a second
+    save call makes both ``(again)``, so neither is allowed and the allowance reads stale."""
+    _report, findings = scan(SRC)
+    marked = [finding.place for finding in findings if finding.file == DB and finding.unit == "persist"]
+    print(f"  persist marked at: {marked}")
+    assert marked == [(DB, "persist", PERSIST_SAVE, NAME)]
+
+    _plant_in_function(copy, DB, "persist", "_save_session_response(conn, session.session_id)")
+    assert _caught(copy) == [(DB, "persist", f"{PERSIST_SAVE} (again)", NAME)]
+    assert stale(scan(copy)[1]) == {(DB, "persist", PERSIST_SAVE): (["name"], [])}
+
+
+@pytest.mark.parametrize(
+    ("statement", "label"),
+    [
+        ('response_rows = _state_response_rows_in(conn, "", "")', f"{STATE_ROWS_READ} (again)"),
+        ("rows = _state_response_rows_in(conn, *response_window)", "rows = call _state_response_rows_in"),
+        ("_state_response_rows_in(conn, *response_window)", "call _state_response_rows_in"),
+        ('saved = list_session_response_inputs(conn, "", "")', "saved = call list_session_response_inputs"),
+    ],
+    ids=["same-label", "other-target", "bare-call", "list-inputs"],
+)
+def test_a_second_response_read_inside_read_state_inputs_fails_the_scan(
+    copy: Path, statement: str, label: str
+) -> None:
+    """``read_state_inputs`` may call the ``/state`` response rows reader once, at the statement
+    that binds ``response_rows``; any other response read in it is a finding."""
+    _report, findings = scan(SRC)
+    marked = [f.place for f in findings if f.file == DB and f.unit == "read_state_inputs"]
+    assert marked == [(DB, "read_state_inputs", STATE_ROWS_READ, NAME)]
+
+    _plant_in_function(copy, DB, "read_state_inputs", statement)
+    assert _caught(copy) == [(DB, "read_state_inputs", label, NAME)]
+
+
+def test_a_statement_label_is_stable_under_formatting() -> None:
+    """The label names the callee and the targets, not the arguments or the layout."""
+    one = ast.parse("def f():\n    rows = db.reader(a, b)\n    x.save(c)\n").body[0]
+    two = ast.parse(
+        "def f():\n    rows = db.reader(\n        a,\n        b,\n    )  # moved\n    x.save(  c )\n"
+    ).body[0]
+    labels = [label for label, _ in _function_statements(one)]
+    assert labels == ["<signature>", "rows = call reader", "call save"]
+    assert [label for label, _ in _function_statements(two)] == labels
+
+
+# --- the F038, F039 and F040 words ------------------------------------------
+
+
+def test_a_planted_reader_of_steady_fails_the_scan(copy: Path) -> None:
+    _plant_in_function(copy, LOAD_CHART, "build_chart", 'steady = body["steady"]')
+    assert _caught(copy) == [(LOAD_CHART, "build_chart", "", STRING)]
+
+
+def test_a_planted_reader_of_tied_fails_the_scan(copy: Path) -> None:
+    _plant_in_function(copy, SESSION_LOAD, "compute_session_load", 'tied = body["tied"]')
+    assert _caught(copy) == [(SESSION_LOAD, "compute_session_load", "", STRING)]
+
+
+@pytest.mark.parametrize("key", ["fade", *FADE_KEYS])
+def test_a_planted_reader_of_each_saved_fade_key_fails_the_scan(copy: Path, key: str) -> None:
+    _plant_in_function(copy, PACE_TARGET, "project", f'value = body["{key}"]')
+    assert _caught(copy) == [(PACE_TARGET, "project", "", STRING)]
+
+
+def test_a_planted_reader_of_the_running_economy_entry_fails_the_scan(copy: Path) -> None:
+    _plant_in_function(
+        copy,
+        PACE_TARGET,
+        "project",
+        'economy = next(d for d in determinants if d["name"] == "running_economy")',
+    )
+    assert _caught(copy) == [(PACE_TARGET, "project", "", STRING)]
+
+
+def test_a_planted_reader_of_the_durability_entry_fails_the_scan(copy: Path) -> None:
+    _plant_in_function(
+        copy,
+        PACE_TARGET,
+        "project",
+        'durability = next(d for d in determinants if d["name"] == "durability")',
+    )
+    assert _caught(copy) == [(PACE_TARGET, "project", "", STRING)]
+
+
+def test_fade_days_and_prose_naming_steady_are_not_findings(copy: Path) -> None:
+    """The new words are exact keys or whole tokens, so a neighbour that only contains one is not
+    a finding: ``riegel_b``'s ``fade_days``, a ``Field`` description saying "steady" in prose, and
+    ``pace_target``'s local variable ``tied`` (a name, which the string rule does not read)."""
+    assert [_counted(word) for word in ("steady", "tied", "fade", "running_economy", "durability")] == [
+        True
+    ] * 5
+    assert [_counted(text) for text in ("x fade_pct.", "`ef_first`", "fade_minutes")] == [True] * 3
+    near = ("fade_days", "a steady stretch", "steady ", "tied band", "fade_pct2", "xfade_pct", "durability_x")
+    assert [_counted(text) for text in near] == [False] * len(near)
+
+    _report, findings = scan(SRC)
+    assert [f.place for f in findings if f.file in (RIEGEL, PACE_TARGET)] == []
+    riegel = ast.parse((SRC / RIEGEL).read_bytes())
+    assert "fade_days" in {n.value for n in ast.walk(riegel) if isinstance(n, ast.Constant)}
+    pace = ast.parse((SRC / PACE_TARGET).read_bytes())
+    assert "tied" in {n.id for n in ast.walk(pace) if isinstance(n, ast.Name)}
+
+    schemas = ast.parse((SRC / SCHEMAS).read_bytes())
+    prose = [
+        n.value
+        for n in ast.walk(schemas)
+        if isinstance(n, ast.Constant)
+        and isinstance(n.value, str)
+        and re.search(r"\bsteady\b", n.value.lower())
+    ]
+    print(f"  schemas strings saying steady: {len(prose)}")
+    only_prose = [text for text in prose if not any(word in text.lower() for word in WORDS)]
+    assert only_prose, "no schemas string says steady in prose alone; the check is vacuous"
+    assert [text for text in only_prose if _counted(text.lower())] == []
+
+    _plant_at_module_level(copy, LOAD_CHART, 'NOTE = "a steady run; fade_days 3; the tied band"')
     assert _caught(copy) == []
