@@ -2,6 +2,81 @@
 
 ## Unreleased
 
+### Threshold-tied response band, running economy and durability
+
+F038, F039 and F040: `runcoach response` gains a second band tied to threshold pace, and
+`GET /state` and `runcoach state` gain two determinants read from the saved run summaries,
+running economy and durability. They are stored and shown only: nothing reads the two entries
+yet, so the pace target's economy and durability adjustments stay off and the goal projection still
+lists `no_economy_adjustment` and `no_durability_adjustment`. As with the F037 values, a single week
+or run is not a verdict.
+
+**The tied band.** Beside the fixed 4:45-5:15/km band, each week now has a band tied to threshold
+pace: 80-88 % of threshold speed, so at a threshold of 4:24/km the band is 5:00-5:30/km (a minute at
+5:00/km counts, a minute at 5:30/km does not). Each run is judged on the threshold known just before
+it started, so a race never moves its own band, and a week whose runs had different thresholds
+judges each run on its own. The band is used only when that threshold is `medium` or `high`. A week
+with at least 10 tied minutes gets the median heart rate and efficiency of those minutes; decoupling
+stays on the fixed band. The listing's header is now
+
+    Week of     Band min  HR at 4:45-5:15     EF  Runs  Tied band  Tied min  Tied HR  Tied EF         Threshold
+
+`Threshold` prints the threshold the week's runs used (`4:21-4:24` when they used more than one)
+with the week's lowest confidence beside it (`medium` below `high`). A week with no tied value
+prints one phrase in the tied columns: `run fill` (a run of the week is saved under the older rules;
+see the migration below), `no threshold` (no confident threshold was known before its runs),
+`threshold low` (the threshold was `low`), `too few minutes`, or `threshold unreadable` (the
+threshold could not be read: the fixed band is still printed, and the reason prints once under the
+table). A week with a tied value and runs not yet filled prints `(N not filled)` after it. Against
+an API older than this release the tied columns are left out and the table is followed by
+`Tied band: not served by this API; update it and restart`.
+
+`GET /metrics/response` serves the tied band beside the fixed one: `tied_band`, each week's `tied`,
+`tied_unavailable`, and on each run its threshold, the threshold's confidence and its tied minutes.
+It reads the threshold rows once per request, so `GET /metrics/response` takes about 0.8 s longer per
+read (0.82-0.84 s measured for those rows on a copy of the athlete's store).
+
+**Running economy.** `runcoach state` prints an Economy line after critical speed, for example
+
+    Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.02, -0.01, +0.04)
+
+The level is the median weekly EF at 4:45-5:15/km (the fixed band of `runcoach response`) over the
+last 6 weeks, served when at least 3 of them have a value. The trend compares the level with the 6
+weeks before; it reads `improving` or `declining` only when the change is 0.02 or more at three
+weekly checks in a row (this week, last week and the week before), and the three changes print in
+the brackets, this week first. Confidence is `medium` with 5 or 6 valued weeks and `low` with 3 or
+4, never `high`. With fewer than 3 valued weeks the line reads
+`Economy: not enough easy-pace running lately (2 of 6 weeks)`. Economy reads the weekly values
+already saved, so it needs no fill.
+
+**Durability.** After the Economy line, `runcoach state` prints a Durability line, for example
+
+    Durability 2.0 % late-run fade (low, emerging, 3 long runs in 12 weeks), trend improving (-1.0, -1.4, -2.0)
+
+The fade is saved with each run of 90 minutes or more of timer time recorded at 1 Hz with a chest
+strap: the efficiency of the run's first third against its final third, as a percentage of the
+first, so a positive fade means the run ended less efficient than it began. It reads only
+equal-pace minutes, the steady minutes within 5 % of the run's median steady hill-adjusted pace, and
+each third needs at least 5 of them. The thirds are cut on the run's elapsed time, pauses included.
+So a workout inside a long run (a fartlek, a progression run) counts through its equal-pace minutes;
+its minutes far from the run's usual pace are left out. The level is the median fade of the last 12
+weeks' long runs, served with 3 runs or more; the trend reads `improving` (the fade shrinking) or
+`declining` only on a move of 1 point held at three weekly checks. Durability is always `low` and
+flagged emerging. Races are left out: the race tag is read live, so untagging a race in Garmin
+Connect and running `runcoach sync tags` moves it in at the next read, with no refill. Heat reads as
+fade: a hot long run fades more, and nothing here adjusts for it. With fewer than 3 long runs the
+line reads `Durability: not enough long runs lately (2 in 12 weeks)`.
+
+`GET /state` appends `running_economy` and `durability` to `determinants`, after critical speed;
+the other entries keep their positions. Against an API older than this release `runcoach state`
+prints `Economy: not served by this API; update it and restart` and
+`Durability: not served by this API; update it and restart`.
+
+**Time zones.** The API and the CLI now read only the time-zone data packaged with them (the
+`tzdata` package, 2026.3 or later), on every platform. Before, Linux read the system's database
+first, and one older than British Columbia's move to permanent UTC-7 gave America/Vancouver UTC-8
+after 2026-11-01. Now America/Vancouver after 2026-11-01 reads UTC-7 on Windows and Linux alike.
+
 ### Empty response weeks say why
 
 `runcoach response` now says why a week has no heart rate. A row whose values print as `-` ends
@@ -26,6 +101,21 @@ note. Against an API older than this release the rows print as before.
 `too_few_minutes`, and `runs` the count the note names. `unavailable` keeps its values and meaning.
 The field is additive: `contracts/openapi.yaml` `info.version` stays `0.7.0-draft`, and nothing
 needs to be run; restart `runcoach-api` after updating.
+
+### Migration required
+
+First restart `runcoach-api serve`: a server that is already running keeps the old code until it
+restarts (the athlete's server runs the editable install), and serves neither the tied band nor the
+two entries. Then run `runcoach response fill` once, against the restarted API: it rewrites every
+saved summary to the new rules (rules version 2), adding the steady minutes and, on long runs, the
+fade. It takes about 3 minutes on a store of about 1,750 runs (measured at planning: 154 s for the
+fill before this release, plus about 0.27 s for each of the 87 long strap runs); the release demo
+confirms the figure. Running it again saves the same rows. Until the fill, the tied columns say
+`run fill` and the Durability line says how many long runs are not filled, either inside its
+brackets (`1 not filled`) or, when too few filled runs remain, as
+`Durability: 3 long runs not filled; run runcoach response fill`. Economy needs no fill.
+
+The new fields are additive: `contracts/openapi.yaml` `info.version` stays `0.7.0-draft`.
 
 ## 2026-11-18 through 2026-11-19 — Sprint 029: Steady-stretch response signals, and the newest not-final days first
 

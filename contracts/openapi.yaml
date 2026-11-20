@@ -1086,27 +1086,27 @@ paths:
       operationId: getResponseMetrics
       summary: Weekly heart rate and efficiency at 4:45-5:15/km, and per-run decoupling
       description: >
-        F037 reference sections 6 and 8. The band is 4:45-5:15/km hill-adjusted (GAP). A
-        steady minute is a one-minute block from minute 10 on whose hill-adjusted pace is
-        within 5 % of the minutes either side and whose steepest grade is 3 % or less; no
-        more than a fifth of it (20 %) is ungraded, and the minutes either side are in its
-        chain: no block or segment was dropped between them (a GPS gap or a stretch without
-        heart rate drops one; a pause that falls exactly between two minutes drops nothing).
-        Values need 1 Hz runs recorded with a chest strap. from and to are local dates in
-        athlete_timezone, each snapped to its Monday-to-Sunday week; with neither, the 26
-        weeks ending with this week; with only from, through this week; with only to, the 26
-        weeks ending with its week. weeks (oldest first) holds the band minutes, the runs and
-        the steady minutes, and with 10 or more band minutes the median heart rate and
-        efficiency of those minutes; runs holds each computed run with band minutes and its
-        decoupling; counts holds each saved status, not_saved (a run with no saved row) and
-        older_rules (a row saved under older rules, still served). not_saved and older_rules
-        are repaired by runcoach response fill. A store last opened before the table existed
-        counts every run not_saved. Computed on read from the saved rows; nothing is written,
-        and nothing reads these values. 422 on ["query", "from"] or ["query", "to"] for a
-        value that is not a YYYY-MM-DD calendar date, on ["query", "from"] for a to before
-        from, and for more than 260 weeks on ["query", "to"] when to is given, else on
-        ["query", "from"]. With only from, a from after this week is a 422 on from; a range
-        that runs off the calendar is a 422 on the parameter an over-long range names.
+        F037 reference sections 6 and 8. The band is 4:45-5:15/km hill-adjusted (GAP). A steady
+        minute is a one-minute block from minute 10 on whose hill-adjusted pace is within 5 % of
+        the minutes either side and whose steepest grade is 3 % or less; no more than a fifth of
+        it (20 %) is ungraded, and the minutes either side are in its chain: no block or segment
+        was dropped between them (a GPS gap or a stretch without heart rate drops one; a pause
+        that falls exactly between two minutes drops nothing). Values need 1 Hz runs recorded
+        with a chest strap. from and to are local dates in athlete_timezone, each snapped to its
+        Monday-to-Sunday week; with neither, the 26 weeks ending with this week; with only from,
+        through this week; with only to, the 26 weeks ending with its week. weeks (oldest first)
+        holds the band minutes, the runs and the steady minutes, and with 10 or more band
+        minutes the median heart rate and efficiency of those minutes; runs holds each computed
+        run with band minutes and its decoupling; counts holds each saved status, not_saved (a
+        run with no saved row) and older_rules (a row saved under older rules, still served).
+        not_saved and older_rules are repaired by runcoach response fill. A store last opened
+        before the table existed counts every run not_saved. Computed on read from the saved
+        rows; nothing is written. GET /state's running_economy entry reads the weekly EF of the
+        fixed band; nothing reads that entry for a decision. 422 on ["query", "from"] or
+        ["query", "to"] for a value that is not a YYYY-MM-DD calendar date, on ["query", "from"]
+        for a to before from, and for more than 260 weeks on ["query", "to"] when to is given,
+        else on ["query", "from"]. With only from, a from after this week is a 422 on from; a
+        range that runs off the calendar is a 422 on the parameter an over-long range names.
       x-readiness: implemented
       x-owner-spec: "spec/03 section 3.6; runcoach-api F037"
       x-story: [view-state]
@@ -4834,7 +4834,7 @@ components:
         getResponseMetrics' 200 (F037 reference sections 6 and 8, F038 reference sections 4 and
         5): the band, the current rules version, the weeks oldest first, the computed runs with
         band or tied minutes, the counts, the tied band and why the threshold could not be read.
-        Computed on read from the saved rows; nothing is written and nothing reads these values.
+        Computed on read; nothing written. The weekly EF is read by GET /state's running_economy only.
       required: [band, rules_version, weeks, runs, counts, tied_band, tied_unavailable]
       properties:
         band: { $ref: "#/components/schemas/ResponseBand" }

@@ -1047,7 +1047,7 @@ def test_the_route_is_implemented_in_the_contract() -> None:
     assert path_block.isascii() and component_block.isascii() and tag.isascii()
 
     # The description says what the band is, what a steady minute is, what values need, what
-    # repairs the two counts, and that nothing reads the values; in the contract and as served.
+    # repairs the two counts, and who reads the values; in the contract and as served.
     for label, description in (("contract", op["description"]), ("served", served["description"])):
         flat = " ".join(description.split())
         print(f"  {label}: {flat}")
@@ -1063,7 +1063,9 @@ def test_the_route_is_implemented_in_the_contract() -> None:
             "a pause that falls exactly between two minutes drops nothing",
             "Values need 1 Hz runs recorded with a chest strap",
             "repaired by runcoach response fill",
-            "nothing reads these values",
+            # GET /state's economy entry reads the weekly EF; nothing reads that entry for a decision.
+            "GET /state's running_economy entry reads the weekly EF of the fixed band",
+            "nothing reads that entry for a decision",
             # The two reachable refusals beyond the reference's three (section 6).
             "a from after this week is a 422 on from",
             "a range that runs off the calendar is a 422",

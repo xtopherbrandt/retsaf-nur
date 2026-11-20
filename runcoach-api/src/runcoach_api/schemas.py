@@ -3209,8 +3209,8 @@ class ResponseCounts(BaseModel):
 class ResponseMetrics(BaseModel):
     """`GET /metrics/response` 200 (F037 reference sections 6 and 8, F038 reference sections 4 and
     5): the band, the current rules version, the weeks oldest first, the computed runs with band or
-    tied minutes, the counts, the tied band and why the threshold could not be read. Computed on read
-    from the saved rows; nothing is written and nothing reads these values."""
+    tied minutes, the counts, the tied band and why the threshold could not be read. Computed on read;
+    nothing is written; the weekly EF is read by `GET /state`'s `running_economy` entry only."""
 
     band: ResponseBand
     rules_version: int = Field(description="The current rules version; a row saved under an older one is counted.")

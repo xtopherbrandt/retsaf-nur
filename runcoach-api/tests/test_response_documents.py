@@ -2,7 +2,8 @@
 feature's CHANGELOG section with its migration part, and the dated as-built notes in spec/03
 section 3.6 and spec/04 section 4.2.4.
 
-The values are stored and shown and feed nothing, so what the athlete knows of them comes from
+The values are stored and shown, and nothing reads them for a decision (the economy determinant
+reads the weekly EF and serves it only), so what the athlete knows of them comes from
 these documents: which band, which minutes count, which runs are computed, where the values start
 and what to run once for the runs already stored. Each test below reads one of those claims.
 
@@ -234,7 +235,12 @@ def test_spec03_section_3_6_carries_the_dated_note():
     assert len(notes) == 1, notes
     before, note = notes[0]
     assert before.strip(), "the note must close a line that was there before it"
-    assert "4:45-5:15/km" in note and "`GET /metrics/response`" in note and "nothing reads them" in note
+    assert "4:45-5:15/km" in note and "`GET /metrics/response`" in note
+    # The values are read now, by the economy determinant, and still by nothing that decides.
+    flat = " ".join(note.split())
+    assert "nothing reads them, so neither the corroboration rule" not in flat
+    assert "the weekly EF is read by the economy determinant of spec/04 section 4.2.4" in flat
+    assert "nothing reads any of them for a decision" in flat
     # A GPS gap or missing HR between two minutes breaks both neighbour conditions; only a pause
     # there does not (steady_response.minute_blocks).
     assert "no GPS gap or missing HR between it and either neighbour (a pause there breaks nothing)" in note
@@ -245,4 +251,7 @@ def test_spec04_section_4_2_4_carries_the_dated_note():
     assert len(notes) == 1, notes
     before, note = notes[0]
     assert before.strip(), "the note must close a line that was there before it"
-    assert "the economy determinant is not built" in note and "nothing reads the weekly values" in note
+    flat = " ".join(note.split())
+    assert "the economy determinant is not built" not in flat and "nothing reads the weekly values" not in flat
+    # The F037 note now points at the determinant built on the weekly EF (its own F039 note).
+    assert "the economy determinant built on it is the next dated note" in flat

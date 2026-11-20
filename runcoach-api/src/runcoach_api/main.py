@@ -3181,9 +3181,9 @@ def get_response_metrics(
 
     The rows are read once per request, the running sessions and the threshold rows in one
     snapshot (``db.read_response_inputs``); the threshold read costs about 0.8 s on a store of
-    the athlete's size, well inside the CLI's 30 s list timeout.
-
-    Computed on read; nothing is written, and nothing reads these values."""
+    the athlete's size, well inside the CLI's 30 s list timeout. Computed on read; nothing is
+    written. ``GET /state``'s ``running_economy`` entry reads the weekly EF of the fixed band;
+    nothing reads that entry for a decision."""
     from_day = _query_since(from_, "from")
     to_day = _query_since(to, "to")
     config = db._load_config_cached()
