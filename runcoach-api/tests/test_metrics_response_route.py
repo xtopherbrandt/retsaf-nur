@@ -1017,11 +1017,16 @@ def test_the_route_is_implemented_in_the_contract() -> None:
     assert "getResponseMetrics (GET /metrics/response" in tag and "recomputeSessionResponse" in tag
     assert contract["info"]["version"] == "0.7.0-draft"
 
-    # Placement: the path right after /metrics/load; the components before ThresholdPaceParameters.
+    # Placement: the path right after /metrics/load; the components one contiguous run, in this
+    # order, right after SessionResponseRow (the recompute route's) and right before
+    # ThresholdPaceParameters. Whatever is appended after ThresholdPaceParameters is not pinned.
     paths = list(contract["paths"])
     assert paths.index(PATH) == paths.index("/metrics/load") + 1
     components = list(contract["components"]["schemas"])
-    assert components[-10:] == [
+    start = components.index("SessionResponseRow")
+    print(f"  [slice compared] {components[start : start + 11]}")
+    assert components[start : start + 11] == [
+        "SessionResponseRow",
         "ResponseBand",
         "ResponseWeek",
         "ResponseWeekReason",
