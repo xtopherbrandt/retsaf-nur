@@ -5,8 +5,9 @@ The API is an ``httpx.MockTransport``. ``GET /metrics/response`` serves a ``Resp
 ``band``, ``rules_version``, ``weeks`` (``week_start``, ``band_minutes``, ``runs``,
 ``steady_minutes``, ``hr_at_reference_bpm``, ``ef``, ``unavailable``), ``runs`` (``session_id``,
 ``local_date``, ``steady_minutes``, ``band_minutes``, ``decoupling_pct``,
-``decoupling_unavailable``) and ``counts``. Every other request is a 599 the command cannot
-mistake for an answer.
+``decoupling_unavailable``) and ``counts``, with F038's ``tied`` on each week, ``tied_band`` and
+``tied_unavailable`` (``test_response_tied_command.py`` covers the tied columns). Every other
+request is a 599 the command cannot mistake for an answer.
 
 The expected lines are typed out here, so a change to the layout is a change to these tests.
 """
@@ -27,7 +28,10 @@ runner = CliRunner()
 pytestmark = pytest.mark.usefixtures("prewritten_config")
 
 PATH = "/metrics/response"
-HEADER = "Week of     Band min  HR at 4:45-5:15     EF  Runs"
+HEADER = (
+    "Week of     Band min  HR at 4:45-5:15     EF  Runs"
+    "  Tied band  Tied min  Tied HR  Tied EF         Threshold"
+)
 FILL_HINT = "Some runs have no current summary: run `runcoach response fill` to save them."
 NO_ROUTE_LINE = (
     "the API at http://example.test has no response route (GET /metrics/response answered 404): "
@@ -52,6 +56,7 @@ def _week(
     ef: float | None,
     unavailable: str | None = None,
 ) -> dict[str, Any]:
+    """A week whose tied value is unavailable: ``no_runs`` with no run, else ``no_threshold``."""
     return {
         "week_start": week_start,
         "band_minutes": band,
@@ -60,6 +65,17 @@ def _week(
         "hr_at_reference_bpm": hr,
         "ef": ef,
         "unavailable": unavailable,
+        "tied": {
+            "minutes": 0,
+            "runs": 0,
+            "threshold_from_s_km": None,
+            "threshold_to_s_km": None,
+            "threshold_confidence": None,
+            "hr_bpm": None,
+            "ef": None,
+            "runs_by_threshold": {"tied": 0, "threshold_low": 0, "no_threshold": runs, "run_fill": 0},
+            "unavailable": "no_runs" if runs == 0 else "no_threshold",
+        },
     }
 
 
@@ -81,6 +97,8 @@ def _body(weeks: list[dict], runs: list[dict], **counts: int) -> dict[str, Any]:
         "weeks": weeks,
         "runs": runs,
         "counts": {**ZERO_COUNTS, **counts},
+        "tied_band": {"from_fraction": 0.80, "to_fraction": 0.88},
+        "tied_unavailable": None,
     }
 
 
@@ -151,7 +169,7 @@ def test_ac11_the_week_line_the_runs_and_the_counts(serve) -> None:
     assert dict(request.url.params) == {"from": "2026-11-02"}
     assert result.output.splitlines() == [
         HEADER,
-        "2026-11-02        11            145.0  1.350     2",
+        "2026-11-02        11            145.0  1.350     2  no threshold",
         "2026-11-09         0                -      -     0",
         "",
         "Runs with decoupling:",
@@ -179,7 +197,7 @@ def test_the_runs_with_a_decoupling_value_are_listed(serve) -> None:
     (request,) = api.listing_requests
     assert dict(request.url.params) == {"from": "2026-11-02", "to": "2026-11-08"}
     lines = result.output.splitlines()
-    assert lines[1] == "2026-11-02        66            146.2  1.348     3"
+    assert lines[1] == "2026-11-02        66            146.2  1.348     3  no threshold"
     at = lines.index("Runs with decoupling:")
     # The run with no decoupling value (12 band minutes) is not listed.
     assert lines[at + 1 : at + 4] == [

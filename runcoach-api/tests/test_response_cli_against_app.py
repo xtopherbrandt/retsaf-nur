@@ -1,5 +1,5 @@
 """``runcoach response`` against the served app (F037 AC11, the against-the-app half; reference
-section 8).
+section 8; F038 AC10's tied columns, reference section 5).
 
 The command runs through Typer's ``CliRunner`` on the harness in ``tests/support/against_app.py``:
 ``runcoach_cli.api_client.client`` is a ``TestClient(app)``, so ``GET /metrics/response`` answers on
@@ -55,8 +55,13 @@ SUNDAY_HR = [150.0, 151.0, 152.0, 153.0, 154.0]
 SUNDAY_EF = [1.40, 1.41, 1.42, 1.43, 1.44]
 NOW = datetime.datetime(2026, 11, 18, 12, 0, tzinfo=datetime.UTC)
 
-HEADER = "Week of     Band min  HR at 4:45-5:15     EF  Runs"
-AC6_WEEK = "2026-11-02        11            145.0  1.350     2"
+HEADER = (
+    "Week of     Band min  HR at 4:45-5:15     EF  Runs"
+    "  Tied band  Tied min  Tied HR  Tied EF         Threshold"
+)
+# No race or threshold workout is stored, so the week with runs has no threshold (F038 reference
+# section 4) and the weeks with none print nothing in the tied columns.
+AC6_WEEK = "2026-11-02        11            145.0  1.350     2  no threshold"
 EMPTY_WEEKS = [
     "2026-11-09         0                -      -     0",
     "2026-11-16         0                -      -     0",
@@ -134,6 +139,21 @@ def test_ac11_against_the_app(store, cli_against_app) -> None:
         "",
         COUNTS,
     ]
+
+
+def test_ac10_the_tied_columns_against_the_app(store, cli_against_app) -> None:
+    """The phrase comes from the real route: the store holds no tagged race and no threshold
+    workout, so the week's two computed runs have no threshold and the week is ``no_threshold``."""
+    _ac6_store()
+
+    result = _run("response", "--since", MONDAY, "--until", SUNDAY)
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[:3] == [HEADER, AC6_WEEK, ""]
+    assert lines[3] == "Runs with decoupling:"
+    assert "Tied band: not served by this API" not in result.output
+    assert "Threshold could not be read" not in result.output
 
 
 def test_ac11_a_one_week_range_against_the_app(store, cli_against_app) -> None:
