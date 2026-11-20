@@ -137,7 +137,7 @@ def _assert_valid(contract: dict, body: dict) -> dict:
         errors = contract_validate.validate(contract, state["properties"][name], value, f"$.{name}")
         print(f"  StateModel.{name} = {value!r}: {errors or 'valid'}")
         assert errors == [], errors
-    assert [d["name"] for d in body["determinants"]] == ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy"]
+    assert [d["name"] for d in body["determinants"]] == ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy", "durability"]
     for index, determinant in enumerate(body["determinants"]):
         errors = contract_validate.validate(
             contract, _schema(contract, "Determinant"), determinant, f"$.determinants[{index}]"
@@ -564,7 +564,7 @@ THRESHOLD_NAMES = ["functional_threshold_pace"]
 
 def test_contract_determinant_is_a_discriminated_one_of(contract: dict) -> None:
     """F029 AC6 and F033 AC6, the contract half. ``Determinant`` is a ``oneOf`` of ``ThresholdDeterminant``,
-    ``RiegelDeterminant``, ``CriticalSpeedDeterminant`` and ``RunningEconomyDeterminant`` discriminated on ``name``, as FastAPI serves the union; the threshold
+    ``RiegelDeterminant``, ``CriticalSpeedDeterminant``, ``RunningEconomyDeterminant`` and ``DurabilityDeterminant`` discriminated on ``name``, as FastAPI serves the union; the threshold
     schema's ``name`` enum is ``functional_threshold_pace`` alone, as served; ``info.version`` is
     unmoved. The strict half walks the three components only ``RiegelDeterminant`` uses with ``contract_walk.walk`` (``normalised`` cannot read
     a ``oneOf`` node, so the branches are walked, not the union); ``RiegelDeterminant`` itself and
@@ -580,6 +580,7 @@ def test_contract_determinant_is_a_discriminated_one_of(contract: dict) -> None:
         {"$ref": "#/components/schemas/RiegelDeterminant"},
         {"$ref": "#/components/schemas/CriticalSpeedDeterminant"},
         {"$ref": "#/components/schemas/RunningEconomyDeterminant"},
+        {"$ref": "#/components/schemas/DurabilityDeterminant"},
     ]
     assert union["discriminator"] == {
         "propertyName": "name",
@@ -588,6 +589,7 @@ def test_contract_determinant_is_a_discriminated_one_of(contract: dict) -> None:
             "riegel_exponent": "#/components/schemas/RiegelDeterminant",
             "critical_speed": "#/components/schemas/CriticalSpeedDeterminant",
             "running_economy": "#/components/schemas/RunningEconomyDeterminant",
+            "durability": "#/components/schemas/DurabilityDeterminant",
         },
     }
     assert union == {**union, **schemas["StateModel"]["properties"]["determinants"]["items"]}

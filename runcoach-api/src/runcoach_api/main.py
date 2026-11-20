@@ -2061,6 +2061,10 @@ def get_state(as_of: str | None = Query(None)) -> StateModel:
     the local weeks W-25 .. W0 up to the instant with their saved per-run response rows
     (``_state_response_window``), and ``_economy_determinant`` reads W-13 .. W0 of them at the
     fixed band; a saved row it cannot read makes that entry alone ``rows_unreadable``.
+
+    Durability (F040) comes fifth, from the same rows: ``_durability_determinant`` hands all of
+    W-25 .. W0, with each run's live race tag, timer and summary duration, to the pure
+    ``metrics.durability`` module.
     """
     config = db._load_config_cached()
     zone = ZoneInfo(config.athlete_timezone)
@@ -2090,6 +2094,7 @@ def get_state(as_of: str | None = Query(None)) -> StateModel:
             _riegel_determinant(at.estimate),
             _cs_determinant(critical_speed.estimate(at.cs_rows, instant, zone)),
             _economy_determinant(at.response_rows, instant, zone),
+            _durability_determinant(at.response_rows, instant, zone),
         ],
         readiness=None,
         gap_to_goal=None,
@@ -3341,4 +3346,75 @@ def _economy_determinant(
         weeks_valued=result["weeks_valued"],
         weeks=[{"week_start": start, "ef": _finite_or_none(ef)} for start, ef in weeks],
         band=band,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Durability for GET /state (F040 reference sections 3 to 5)
+#
+# Appended below the earlier routes, as the routes above are, so the lines
+# cited by number stay in place. The window, the level, not_filled, the
+# trend and the unavailable order are metrics.durability's, pure; the rows
+# are the ones _riegel_at's snapshot returns for W-25 .. W0, each with its
+# live race tag, timer and summary duration. Nothing reads the entry.
+# ---------------------------------------------------------------------------
+from runcoach_api.metrics import durability as _durability
+from runcoach_api.metrics.finite import finite as _finite
+from runcoach_api.schemas import DurabilityDeterminant
+
+
+def _durability_entry(rows: list[dict], instant: datetime.datetime, zone: ZoneInfo) -> dict:
+    """``metrics.durability.durability`` over ``rows`` at ``instant``, or the entry of an empty
+    store when ``instant``'s local date falls before the calendar (a UTC instant on 0001-01-01 read
+    west of UTC): every run starting at or before such an instant has a local date before the
+    calendar too, so none of them is in any week and the entry is the empty one, never a 500. A
+    ``ValueError`` (a stored ``start_time`` with no offset, which the writer never produces) makes
+    the entry ``rows_unreadable`` with nothing listed, and touches no other entry."""
+    try:
+        return _durability.durability(rows, zone, instant, rules_version=_steady_response.RULES_VERSION)
+    except OverflowError:
+        empty = {"unavailable": _durability.TOO_FEW_RUNS}
+    except ValueError:
+        empty = {"unavailable": ROWS_UNREADABLE}
+    return {
+        "estimate": None,
+        "emerging": True,
+        "not_filled": 0,
+        "trend": {"direction": _durability.UNKNOWN, "change": None, "checks": [None] * _durability.TREND_CHECKS},
+        "runs_counted": 0,
+        "runs": [],
+        **empty,
+    }
+
+
+def _durability_determinant(
+    rows: list[dict], instant: datetime.datetime, zone: ZoneInfo
+) -> DurabilityDeterminant:
+    """The ``durability`` entry (F040 reference sections 3 to 5) at ``instant``.
+
+    The rows are the running sessions starting in W-25 .. W0 up to ``instant`` with their saved
+    body, live ``activity_tag``, ``timer_time_s`` and summary ``duration_s``
+    (``db.read_state_inputs``' ``response_window``); ``metrics.durability`` reads them as they
+    are, so a race tag changed since the last read moves a run in or out with no refill. Its
+    unavailable order is ``rows_unreadable`` (a current-rules computed body of W-23 .. W0 whose
+    ``fade`` is not an object or lacks a numeric ``fade_pct``), ``estimate_not_finite``,
+    ``run_fill``, ``too_few_runs``. A run's ``fade_pct`` that is not finite (a stored NaN, an
+    infinity, an int beyond float range) is served null in ``runs`` (JSON cannot carry it) while
+    the entry says ``estimate_not_finite``; any other value, -0.0 included, is served as saved."""
+    entry = _durability_entry(rows, instant, zone)
+    estimate = entry["estimate"]
+    if estimate is not None:
+        estimate = {**estimate, "value": float(estimate["value"])}
+    return DurabilityDeterminant(
+        name="durability",
+        estimate=estimate,
+        emerging=entry["emerging"],
+        unavailable=entry["unavailable"],
+        not_filled=entry["not_filled"],
+        trend=entry["trend"],
+        runs_counted=entry["runs_counted"],
+        runs=[
+            {"session_id": run["session_id"], "start_time": run["start_time"], "fade_pct": _finite(run["fade_pct"])}
+            for run in entry["runs"]
+        ],
     )

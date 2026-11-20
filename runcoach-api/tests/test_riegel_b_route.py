@@ -204,14 +204,14 @@ def _riegel(body: dict) -> dict:
 
 
 def test_state_serves_the_determinants_in_order() -> None:
-    """Threshold pace, b, critical speed, then running economy; b is the fit of the three races, its interval around it,
+    """Threshold pace, b, critical speed, running economy, then durability; b is the fit of the three races, its interval around it,
     its trend unknown, each race at weight 1 with its GAP-equivalent distance the distance run."""
     with TestClient(app) as client:
         ids = _races(client, FIVE_K, TEN_K, HALF)
         body = _body(client)
     names = [d["name"] for d in body["determinants"]]
     print(f"  names {names}")
-    assert names == ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy"]
+    assert names == ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy", "durability"]
     riegel = body["determinants"][1]
     estimate = riegel["estimate"]
     print(f"  riegel estimate {estimate}; error {riegel['error']}; t {riegel['t_multiplier']}")

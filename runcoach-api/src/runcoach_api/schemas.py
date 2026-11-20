@@ -2519,8 +2519,82 @@ class RunningEconomyDeterminant(BaseModel):
     band: "ResponseBand" = Field(description="The fixed GAP band the weekly EF is read at: 285 to 315 s/km.")
 
 
+# GET /state (F040): durability, the 12-week median late-run efficiency fade of the long runs.
+
+
+class DurabilityValue(BaseModel):
+    """The durability level: the median fade of the qualifying long runs of the last 12 local weeks."""
+
+    value: float = Field(
+        description="The median `fade_pct` of the qualifying runs of W-11 .. W0, in percent, unrounded; negative "
+        "when the final thirds were the more efficient."
+    )
+    unit: Literal["percent"]
+    confidence: Literal["low"] = Field(description="Always `low` (F040 ruling R5).")
+
+
+class DurabilityTrend(BaseModel):
+    """The durability level against the 12 weeks before it, checked at W0, W-1 and W-2; no rate."""
+
+    direction: Literal["improving", "stable", "declining", "unknown"] = Field(
+        description="`unknown` when any of the three levels or their priors is none (or the entry is unavailable "
+        "for rows or finiteness); `improving` when every check is at most -1.0 (the fade shrinks), `declining` "
+        "when every check is at least +1.0, else `stable`."
+    )
+    change: float | None = Field(
+        description="The W0 check: level(W0) less the level of W-23 .. W-12, rounded to 9 decimals; null when "
+        "either is none."
+    )
+    checks: list[float | None] = Field(
+        description="The three checks, W0 first: each level(Wk) less the level of Wk-23 .. Wk-12, rounded to 9 "
+        "decimals; null when either level is none."
+    )
+
+
+class DurabilityRun(BaseModel):
+    """One qualifying long run of W-25 .. W0 and its saved fade."""
+
+    session_id: str
+    start_time: str = Field(description="The run's start as stored (UTC).")
+    fade_pct: float | None = Field(
+        description="The saved fade in percent, unrounded; null when it is not finite (the entry is then "
+        "`estimate_not_finite`)."
+    )
+
+
+class DurabilityDeterminant(BaseModel):
+    """The `durability` entry (F040): the median late-run efficiency fade of the qualifying long runs (90
+    minutes or more, not tagged race, the tag read live) of the last 12 local weeks, read from the saved
+    per-run response rows of the runs starting at or before `as_of`, with its trend; always `low` and
+    flagged emerging. Recomputed on every read; nothing reads it."""
+
+    name: Literal["durability"]
+    estimate: DurabilityValue | None = Field(description="The level; null when `unavailable` is set.")
+    emerging: Literal[True] = Field(description="Always true: durability is an emerging determinant.")
+    unavailable: Literal["rows_unreadable", "estimate_not_finite", "run_fill", "too_few_runs"] | None = Field(
+        description="The first that holds: `rows_unreadable` (a current-rules computed row of W-23 .. W0 whose "
+        "`fade` is not an object or lacks a numeric `fade_pct`, or a saved body that is not an object; the other "
+        "determinants served), `estimate_not_finite` (a saved `fade_pct` of W-25 .. W0, a level or a check not "
+        "finite; `runs` served), `run_fill` (fewer than 3 qualifying runs in W-11 .. W0 while `not_filled` is "
+        "above 0), `too_few_runs` (fewer than 3). Null with an estimate."
+    )
+    not_filled: int = Field(
+        description="The non-race long runs of W-11 .. W0 whose saved row is on an older rules version (refilled "
+        "by `runcoach response fill`); a run with no saved row is not counted."
+    )
+    trend: DurabilityTrend
+    runs_counted: int = Field(description="The qualifying runs of W-11 .. W0.")
+    runs: list[DurabilityRun] = Field(
+        description="Each qualifying run of W-25 .. W0 (W0 holds `as_of`), oldest first."
+    )
+
+
 Determinant = Annotated[
-    ThresholdDeterminant | RiegelDeterminant | CriticalSpeedDeterminant | RunningEconomyDeterminant,
+    ThresholdDeterminant
+    | RiegelDeterminant
+    | CriticalSpeedDeterminant
+    | RunningEconomyDeterminant
+    | DurabilityDeterminant,
     Field(discriminator="name"),
 ]
 """One determinant of the state model, told apart by ``name``."""

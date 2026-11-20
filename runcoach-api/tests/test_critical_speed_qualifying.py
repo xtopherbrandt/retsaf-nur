@@ -52,7 +52,7 @@ from runcoach_api.models import Context, Record, Session, SessionLap, SessionWor
 FIXTURES = Path(__file__).parent / "fixtures"
 SUPPORT = Path(__file__).parent / "support"
 NOW = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
-NAMES = ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy"]
+NAMES = ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy", "durability"]
 LISTED = "Progression Run"
 
 # F033 reference section 1, typed in from the reference.

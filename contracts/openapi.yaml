@@ -2670,12 +2670,13 @@ components:
 
     Determinant:
       description: >
-        One determinant with its estimate and trend, told apart by `name`; each branch's `name` enum holds its one name so a client can narrow on it. Served: `functional_threshold_pace` (`ThresholdDeterminant`), `riegel_exponent` (`RiegelDeterminant`), `critical_speed` (`CriticalSpeedDeterminant`), with D' inside that entry (one fit, one provenance), and `running_economy` (`RunningEconomyDeterminant`). The other names (`vvo2max`, `durability`) are planned; each gets its own branch and mapping entry when it ships.
+        One determinant with its estimate and trend, told apart by `name`; each branch's `name` enum holds its one name so a client can narrow on it. Served: `functional_threshold_pace` (`ThresholdDeterminant`), `riegel_exponent` (`RiegelDeterminant`), `critical_speed` (`CriticalSpeedDeterminant`), with D' inside that entry (one fit, one provenance), `running_economy` (`RunningEconomyDeterminant`) and `durability` (`DurabilityDeterminant`). The other name (`vvo2max`) is planned; it gets its own branch and mapping entry when it ships.
       oneOf:
         - $ref: "#/components/schemas/ThresholdDeterminant"
         - $ref: "#/components/schemas/RiegelDeterminant"
         - $ref: "#/components/schemas/CriticalSpeedDeterminant"
         - $ref: "#/components/schemas/RunningEconomyDeterminant"
+        - $ref: "#/components/schemas/DurabilityDeterminant"
       discriminator:
         propertyName: name
         mapping:
@@ -2683,6 +2684,7 @@ components:
           riegel_exponent: "#/components/schemas/RiegelDeterminant"
           critical_speed: "#/components/schemas/CriticalSpeedDeterminant"
           running_economy: "#/components/schemas/RunningEconomyDeterminant"
+          durability: "#/components/schemas/DurabilityDeterminant"
 
     ThresholdDeterminant:
       type: object
@@ -2709,10 +2711,8 @@ components:
           enum: [no_qualifying_effort, estimate_not_finite]
           nullable: true
           description: >
-            Null with an estimate. `no_qualifying_effort` before the first qualifying race or
-            workout; `estimate_not_finite` when an effort's GAP pace is so far out of range that
-            the estimate overflows: `estimate` and `error` are null and `short_races_only` false,
-            while `efforts` (each with its GAP pace and gain) and `parameters` are still served,
+            Null with an estimate. `no_qualifying_effort` before the first qualifying race or workout; `estimate_not_finite` when an effort's GAP pace is so far out of range that
+            the estimate overflows: `estimate` and `error` are null and `short_races_only` false, while `efforts` (each with its GAP pace and gain) and `parameters` are still served,
             so the effort can be found.
         trend: { $ref: "#/components/schemas/Trend" }
         error:
@@ -4963,3 +4963,68 @@ components:
       properties:
         week_start: { type: string, format: date, description: "The week's Monday, a local date in athlete_timezone." }
         ef: { type: number, nullable: true, description: "The week's EF at the fixed band, as getResponseMetrics serves it (rounded to 0.001); null when the week has no value, or when its value is not finite (the entry is then `estimate_not_finite`)." }
+    DurabilityDeterminant:
+      type: object
+      description: >
+        getState: the `durability` entry (F040), the median late-run efficiency fade of the
+        qualifying long runs (timer 90 minutes or more, a saved fade on the current rules, not
+        tagged race, the tag read live) of the last 12 local Monday-to-Sunday weeks (W-11 .. W0, W0
+        holding `as_of`), read from the saved per-run response rows of the runs starting at or
+        before `as_of`, with its trend; always `low` and flagged emerging. Recomputed on every read;
+        nothing reads it.
+      required: [name, estimate, emerging, unavailable, not_filled, trend, runs_counted, runs]
+      properties:
+        name: { type: string, enum: [durability] }
+        estimate:
+          allOf: [{ $ref: "#/components/schemas/DurabilityValue" }]
+          nullable: true
+          description: "The level; null when `unavailable` is set."
+        emerging: { type: boolean, enum: [true], description: "Always true: durability is an emerging determinant." }
+        unavailable:
+          type: string
+          enum: [rows_unreadable, estimate_not_finite, run_fill, too_few_runs]
+          nullable: true
+          description: >
+            Null with an estimate; else the first that holds. `rows_unreadable` (a current-rules
+            computed row of W-23 .. W0 whose `fade` is not an object or lacks a numeric
+            `fade_pct`, or a saved body that is not an object; the other determinants served);
+            `estimate_not_finite` (a saved `fade_pct` of W-25 .. W0, a level or a check not
+            finite; `runs` served); `run_fill` (fewer than 3 qualifying runs in W-11 .. W0 while
+            `not_filled` is above 0); `too_few_runs` (fewer than 3).
+        not_filled: { type: integer, description: "The non-race long runs of W-11 .. W0 whose saved row is on an older rules version (refilled by `runcoach response fill`); a run with no saved row is not counted." }
+        trend: { $ref: "#/components/schemas/DurabilityTrend" }
+        runs_counted: { type: integer, description: "The qualifying runs of W-11 .. W0." }
+        runs:
+          type: array
+          description: "Each qualifying run of W-25 .. W0 (W0 holds `as_of`), oldest first."
+          items: { $ref: "#/components/schemas/DurabilityRun" }
+    DurabilityValue:
+      type: object
+      description: "getState: the durability level, the median fade of the qualifying long runs of the last 12 local weeks."
+      required: [value, unit, confidence]
+      properties:
+        value: { type: number, description: "The median `fade_pct` of the qualifying runs of W-11 .. W0, in percent, unrounded; negative when the final thirds were the more efficient." }
+        unit: { type: string, enum: [percent] }
+        confidence: { type: string, enum: [low], description: "Always `low` (F040 ruling R5)." }
+    DurabilityTrend:
+      type: object
+      description: "getState: the durability level against the 12 weeks before it, checked at W0, W-1 and W-2; it has no rate."
+      required: [direction, change, checks]
+      properties:
+        direction:
+          type: string
+          enum: [improving, stable, declining, unknown]
+          description: "`unknown` when any of the three levels or their priors is none (or the entry is unavailable for rows or finiteness); `improving` when every check is at most -1.0 (the fade shrinks), `declining` when every check is at least +1.0, else `stable`."
+        change: { type: number, nullable: true, description: "The W0 check: level(W0) less the level of W-23 .. W-12, rounded to 9 decimals; null when either is none." }
+        checks:
+          type: array
+          description: "The three checks, W0 first: each level(Wk) less the level of Wk-23 .. Wk-12, rounded to 9 decimals; null when either level is none."
+          items: { type: number, nullable: true }
+    DurabilityRun:
+      type: object
+      description: "getState: one qualifying long run of W-25 .. W0 and its saved fade."
+      required: [session_id, start_time, fade_pct]
+      properties:
+        session_id: { type: string }
+        start_time: { type: string, description: "The run's start as stored (UTC)." }
+        fade_pct: { type: number, nullable: true, description: "The saved fade in percent, unrounded; null when it is not finite (the entry is then `estimate_not_finite`)." }

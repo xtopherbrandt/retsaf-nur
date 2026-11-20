@@ -22,7 +22,7 @@ recomputed through ``POST /sessions/{id}/response/recompute`` (the fill); the re
 the band list doubled to match, a decoupling set) and the reads are taken a third time (read C). A,
 B and C must serve the same status and the same body **bytes**, except that ``GET /state`` is
 compared with the entries computed from the rows themselves (``STATE_ENTRIES_FROM_ROWS``, today the
-``running_economy`` entry) taken out and the rest re-encoded as the app encodes it; each listed entry
+``running_economy`` and ``durability`` entries) taken out and the rest re-encoded as the app encodes it; each listed entry
 must be served.
 
 **Each stage's reads are tied to its rows.** ``_read_stage`` counts the table's rows (and its
@@ -128,9 +128,9 @@ GOAL_DISTANCE_M = 10000.0
 GOAL_DAYS_AHEAD = 60
 #: The made-up decoupling every rewritten body carries.
 REWRITTEN_DECOUPLING_PCT = 7.25
-#: The ``GET /state`` entries computed from the saved rows themselves (F039 reference section 8):
+#: The ``GET /state`` entries computed from the saved rows themselves (F039 and F040 reference section 8):
 #: the reads compare ``/state`` with these entries taken out, every other byte still equal.
-STATE_ENTRIES_FROM_ROWS = ("running_economy",)
+STATE_ENTRIES_FROM_ROWS = ("running_economy", "durability")
 
 
 class _Read:

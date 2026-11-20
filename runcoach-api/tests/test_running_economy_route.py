@@ -48,7 +48,7 @@ REF = "#/components/schemas/"
 ZONE = "America/Vancouver"
 NOW = datetime.datetime(2026, 11, 18, 12, 0, tzinfo=datetime.UTC)
 W0 = datetime.date(2026, 11, 16)
-NAMES = ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy"]
+NAMES = ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy", "durability"]
 BAND = {"from_s_km": 285.0, "to_s_km": 315.0}
 #: AC1: weekly EF in W-5 .. W0 (k = 5 .. 0); None is a week with no run.
 AC1_WEEKS = {5: 1.30, 4: None, 3: 1.34, 2: 1.36, 1: None, 0: 1.38}
@@ -543,7 +543,7 @@ def test_ac8_the_contract_branch_mapping_and_trend_schema(contract: dict) -> Non
     schemas = contract["components"]["schemas"]
     served = app.openapi()["components"]["schemas"]
     union = schemas["Determinant"]
-    assert union["oneOf"][-1] == {"$ref": f"{REF}RunningEconomyDeterminant"}
+    assert union["oneOf"][3] == {"$ref": f"{REF}RunningEconomyDeterminant"}
     assert union["discriminator"]["mapping"]["running_economy"] == f"{REF}RunningEconomyDeterminant"
     description = " ".join(union["description"].split())
     assert "`running_economy` (`RunningEconomyDeterminant`)" in description
