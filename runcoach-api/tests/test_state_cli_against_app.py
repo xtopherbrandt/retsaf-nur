@@ -39,6 +39,10 @@ stored it is unavailable for too few stretches and lists them; ``test_state_prin
 stores six flat synthetic runs, one per stretch length, so the served entry has an estimate;
 ``test_a_held_fit_prints_against_the_app`` tags the 720 s and 1200 s ones Race, so the fit is held
 at ``medium`` and the held line of F034 reference section 4 prints.
+
+Then comes the Economy line (F039 reference section 5): these stores value none of the last 6
+weeks, so every output ends with ``TAIL``; ``test_the_economy_line_against_the_app`` writes saved
+response rows for six weeks so the served entry has a level and a check.
 """
 
 from __future__ import annotations
@@ -48,7 +52,7 @@ import json
 import socket
 import sqlite3
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
@@ -59,6 +63,7 @@ from fastapi.testclient import TestClient
 from runcoach_api import db
 from runcoach_api import main as main_module
 from runcoach_api.ingestion.mapping import derive_session_id
+from runcoach_api.metrics import steady_response
 from runcoach_api.models import Context, Record, Session
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -73,6 +78,11 @@ RIEGEL_NO_RACES = [
     "3 are needed",
     "Mark a race as Race in Garmin Connect and run runcoach sync tags --since <its date>",
 ]
+
+# What every output here but the economy test's ends with: the Economy line the real app serves on
+# these stores, which value none of the last 6 weeks, so the entry is too_few_weeks with 0 of 6
+# weeks (F039 reference section 5). Every assertion on the end of the output compares against it.
+TAIL = ["Economy: not enough easy-pace running lately (0 of 6 weeks)"]
 
 
 def _load_support(name: str):
@@ -242,7 +252,7 @@ def test_state_against_the_app_prints_a_workout(cli_against_app: TestClient, _no
         *RIEGEL_NO_RACES,
         "Critical speed unavailable: 1 stretch kept; 3 are needed",
         f"Stretch 20:00 at {_mss(stretch['pace_s_per_km'])}/km, {day} Easy Run: kept",
-    ], result.stdout
+    ] + TAIL, result.stdout
     assert _no_network == []
 
 
@@ -302,7 +312,7 @@ def test_runcoach_state_against_the_app_shows_tag_and_name_workouts(
         "Critical speed unavailable: 2 stretches kept; 3 are needed",
         f"Stretch 12:00 at {_mss(short['pace_s_per_km'])}/km, {named_day} Easy Run: kept",
         f"Stretch 20:00 at {_mss(long['pace_s_per_km'])}/km, {day} Easy Run: kept",
-    ], result.stdout
+    ] + TAIL, result.stdout
     assert _no_network == []
 
 
@@ -397,7 +407,7 @@ def test_cli_prints_b_from_the_real_app(cli_against_app: TestClient, _no_network
         "Stretch 8:00 at 4:25/km, 2026-09-20 unnamed: dropped, a longer stretch was faster (12:00)",
         "Stretch 12:00 at 4:12/km, 2026-09-13 unnamed: dropped, a longer stretch was faster (20:00)",
         "Stretch 20:00 at 4:00/km, 2026-09-06 unnamed: kept",
-    ], result.stdout
+    ] + TAIL, result.stdout
     assert _no_network == []
 
 
@@ -483,7 +493,7 @@ def test_state_prints_cs_against_the_app(cli_against_app: TestClient, _no_networ
         f"D' {_away(d_prime['value_m'])} m (80 %: {_away(d_prime['low_m'])} to {_away(d_prime['high_m'])} m)",
         *stretch_lines,
         "1 other session in the window is not a run",
-    ], result.stdout
+    ] + TAIL, result.stdout
     assert _no_network == []
 
 
@@ -561,5 +571,70 @@ def test_a_held_fit_prints_against_the_app(cli_against_app: TestClient, _no_netw
         *note,
         f"D' {_away(d_prime['value_m'])} m (80 %: {_away(d_prime['low_m'])} to {_away(d_prime['high_m'])} m)",
         *stretch_lines,
-    ], result.stdout
+    ] + TAIL, result.stdout
+    assert _no_network == []
+
+
+# W0 holds NOW (Wednesday 2026-10-14, UTC): the week of Monday 2026-10-12.
+ECONOMY_W0 = datetime(2026, 10, 12, tzinfo=UTC)
+
+
+def _store_economy_week(k: int, ef: float) -> str:
+    """Week W-k valued at ``ef``: one running session on its Tuesday at 15:00 UTC, persisted with no
+    records and its saved response row then written over with ten band minutes at ``ef`` (as
+    ``test_running_economy_route.py`` stores one), so the week's EF is ``ef`` exactly."""
+    start = (ECONOMY_W0 + timedelta(weeks=-k, days=1)).replace(hour=15)
+    session_id = f"s-economy-w{k}"
+    session = Session(
+        session_id=session_id, sport="running", source_vendor="garmin", start_time=start.isoformat(), source_device="fr945"
+    )
+    band = [{"minute": 10.0 + i, "gap_pace_s_km": 300.0, "hr": 150.0, "ef": ef} for i in range(10)]
+    body = {
+        "rules_version": steady_response.RULES_VERSION,
+        "status": "computed",
+        "steady_minutes": len(band),
+        "band_minutes": len(band),
+        "band": band,
+        "decoupling_pct": None,
+        "decoupling_unavailable": "too_few_band_minutes",
+    }
+    conn = db.get_connection()
+    try:
+        db.init_schema(conn)
+        db.persist(conn, session, [], [], {})
+        db._write_session_response(conn, session_id, body)
+        conn.commit()
+    finally:
+        conn.close()
+    return session_id
+
+
+def test_the_economy_line_against_the_app(cli_against_app: TestClient, _no_network: list[Any]) -> None:
+    """Weeks W-8, W-7 and W-6 valued at 1.32 and W-2, W-1 and W0 at 1.30, 1.36 and 1.40. Worked by
+    hand (F039 reference section 2): the level is the median of W-5 .. W0's three values, 1.36,
+    ``low``; its prior window W-11 .. W-6 holds three 1.32s, so the W0 check is +0.04; W-1's prior
+    (W-12 .. W-7) and W-2's (W-13 .. W-8) hold two and one valued weeks, so those checks are null and
+    the direction ``unknown``. The command prints the Economy line last, from the real app's
+    entry."""
+    for k, ef in ((8, 1.32), (7, 1.32), (6, 1.32), (2, 1.30), (1, 1.36), (0, 1.40)):
+        _store_economy_week(k, ef)
+
+    body = cli_against_app.get("/state").json()
+    [economy] = [d for d in body["determinants"] if d["name"] == "running_economy"]
+    print(f"  served running_economy {economy}")
+    assert economy["unavailable"] is None
+    assert (economy["estimate"]["value"], economy["estimate"]["confidence"], economy["weeks_valued"]) == (
+        pytest.approx(1.36, abs=1e-9),
+        "low",
+        3,
+    )
+    assert economy["trend"]["direction"] == "unknown"
+    assert economy["trend"]["checks"][1:] == [None, None]
+    assert economy["trend"]["checks"][0] == pytest.approx(0.04, abs=1e-9)
+
+    result = _run("state")
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert lines[-1] == "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend unknown (+0.04, n/a, n/a)", result.stdout
+    assert sum(line.startswith("Economy") for line in lines) == 1, result.stdout
     assert _no_network == []

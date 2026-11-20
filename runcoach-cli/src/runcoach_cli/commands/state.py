@@ -1,5 +1,5 @@
-"""``runcoach state`` -- threshold pace, the endurance exponent and critical speed from ``GET /state``,
-with the races, workouts and stretches used and excluded.
+"""``runcoach state`` -- threshold pace, the endurance exponent, critical speed and running economy from
+``GET /state``, with the races, workouts and stretches used and excluded.
 
 The first line is the estimate: ``Threshold pace 4:22/km (80 %: 4:15-4:30), high, from 2 races and 1
 workout, the last on 2026-09-30``, the interval fast end first and a zero count left out. Then one
@@ -47,7 +47,7 @@ printed twice under one label with different figures.
 An entry with ``estimate_not_finite`` says so and still lists the races. A body with no
 ``riegel_exponent`` entry (an API from before it) prints a line saying so in its place, and exits 0.
 
-Last comes the critical speed block, from the ``critical_speed`` entry (F033 reference section 6):
+Then comes the critical speed block, from the ``critical_speed`` entry (F033 reference section 6):
 ``Critical speed 4:29/km (80 %: 4:21 to 4:38), low``, the interval fast end first and the label
 counting the short races among the stretches kept (F034 reference section 1: two or more read
 ``high`` only when one of them is kept at a stretch of 5 minutes or less, else ``medium``). A
@@ -60,8 +60,18 @@ served, kept or dropped (length and pace as ``m:ss``, the run's date and name, `
 has none, and ``kept`` or why it was dropped), one ``Left out of critical speed`` line per session
 excluded with its reason in words (and whether the stored quality flags or the pace features
 flagged it), and the sessions that are not runs counted on one line. A body with no
-``critical_speed`` entry (an API from before it) ends with a line saying so, and exits 0. D' and
-the far-off excess are signed figures, rounded half away from zero.
+``critical_speed`` entry (an API from before it) prints a line saying so in its place, and exits 0.
+D' and the far-off excess are signed figures, rounded half away from zero.
+
+Last comes one Economy line, from the ``running_economy`` entry (F039 reference section 5), read by
+name wherever the entry sits in ``determinants``: ``Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6
+weeks), trend stable (+0.02, -0.01, +0.04)``, the level and the three trend checks (W0 first) at two
+decimals as Python's float formatting gives them, the checks signed, a check that prints as zero
+printed ``0.00`` and a null check ``n/a``; the band is the entry's, its edges as ``m:ss`` rounded
+half up. Unavailable, the line says why: ``Economy: not enough easy-pace running lately (2 of 6
+weeks)``, ``Economy: not computable (a value is not finite)`` or ``Economy: saved rows
+unreadable``, and an unknown reason prints as served. A body with no ``running_economy`` entry (an
+API from before it) ends with ``Economy: not served by this API; update it and restart``, and exits 0.
 
 Dates print in the response's ``timezone`` (the API's ``athlete_timezone``), not the computer's.
 Paces and durations are rounded half up, as ``runcoach sessions`` rounds them. ``--as-of`` is sent
@@ -248,6 +258,23 @@ CS_HELD_KEY = "label_held_at_medium"
 CS_SLOWER_THAN_THRESHOLD_LINE = (
     "Critical speed normally reads a little faster than threshold pace; here it reads {n} s/km slower."
 )
+
+ECONOMY_DETERMINANT = "running_economy"
+
+# The level is read over the last 6 local weeks, W-5 .. W0 (F039 reference section 2).
+ECONOMY_WEEKS = 6
+ECONOMY_LABELS = ("low", "medium")
+ECONOMY_TRENDS = ("improving", "stable", "declining", "unknown")
+ECONOMY_CHECKS = 3
+
+# Each unavailable reason's line (F039 reference section 5). ``{valued}`` is the served
+# ``weeks_valued``. A reason not listed prints as served after ``Economy unavailable: ``.
+ECONOMY_UNAVAILABLE_LINES = {
+    "too_few_weeks": "Economy: not enough easy-pace running lately ({valued} of " + str(ECONOMY_WEEKS) + " weeks)",
+    "estimate_not_finite": "Economy: not computable (a value is not finite)",
+    "rows_unreadable": "Economy: saved rows unreadable",
+}
+ECONOMY_NOT_SERVED_LINE = "Economy: not served by this API; update it and restart"
 
 
 def _number(value: Any, what: str) -> float:
@@ -729,6 +756,63 @@ def _cs_lines(det: dict, as_of: Any, zone: ZoneInfo, threshold: float | None = N
     return lines
 
 
+def _two_places(value: float, signed: bool = False) -> str:
+    """``value`` at 2 decimals as Python's float formatting gives it, signed when asked; one that
+    prints as zero prints ``0.00``, never ``-0.00`` or ``+0.00``."""
+    printed = f"{value:+.2f}" if signed else f"{value:.2f}"
+    return "0.00" if printed in ("-0.00", "+0.00") else printed
+
+
+def _weeks_valued(det: dict) -> int:
+    valued = det["weeks_valued"]
+    if isinstance(valued, bool) or not isinstance(valued, int) or not 0 <= valued <= ECONOMY_WEEKS:
+        raise ValueError(f"weeks_valued is not a whole number from 0 to {ECONOMY_WEEKS}")
+    return valued
+
+
+def _economy_line(det: dict) -> str:
+    """The Economy line for a ``running_economy`` entry (F039 reference section 5)."""
+    trend = det["trend"]
+    if not isinstance(trend, dict):
+        raise ValueError("trend is not an object")
+    estimate = det["estimate"]
+    reason = det["unavailable"]
+    if estimate is None:
+        if not isinstance(reason, str):
+            raise ValueError("no economy estimate and no unavailable reason")
+        if reason == "too_few_weeks":
+            return ECONOMY_UNAVAILABLE_LINES[reason].format(valued=_weeks_valued(det))
+        if reason in ECONOMY_UNAVAILABLE_LINES:
+            return ECONOMY_UNAVAILABLE_LINES[reason]
+        return f"Economy unavailable: {_printable(reason)}."
+    if reason is not None:
+        raise ValueError("an economy estimate with an unavailable reason")
+    if not isinstance(estimate, dict):
+        raise ValueError("estimate is not an object")
+    value = _number(estimate["value"], "value")
+    label = estimate["confidence"]
+    if label not in ECONOMY_LABELS:
+        raise ValueError("confidence is not low or medium")
+    band = det["band"]
+    if not isinstance(band, dict):
+        raise ValueError("band is not an object")
+    fast = _number(band["from_s_km"], "band.from_s_km")
+    slow = _number(band["to_s_km"], "band.to_s_km")
+    if fast > slow:
+        raise ValueError("band.from_s_km is after band.to_s_km")
+    direction = trend["direction"]
+    if direction not in ECONOMY_TRENDS:
+        raise ValueError("direction is not improving, stable, declining or unknown")
+    checks = trend["checks"]
+    if not isinstance(checks, list) or len(checks) != ECONOMY_CHECKS:
+        raise ValueError(f"checks is not a list of {ECONOMY_CHECKS}")
+    words = ["n/a" if c is None else _two_places(_number(c, "check"), signed=True) for c in checks]
+    return (
+        f"Economy {_two_places(value)} EF at {_mss(fast)}-{_mss(slow)}/km ({label}, {_weeks_valued(det)} of "
+        f"{ECONOMY_WEEKS} weeks), trend {direction} ({', '.join(words)})"
+    )
+
+
 def render(body: Any) -> list[str]:
     """The lines for a ``GET /state`` body, or raise ``KeyError``/``TypeError``/``ValueError`` (or
     ``ZoneInfoNotFoundError``/``OverflowError``/``OSError``) on a body that cannot be read."""
@@ -746,6 +830,8 @@ def render(body: Any) -> list[str]:
         lines += _cs_lines(cs[0], body["as_of"], zone, _threshold_value(body))
     else:
         lines.append(CS_NOT_SERVED_LINE)
+    economy = [d for d in body["determinants"] if isinstance(d, dict) and d.get("name") == ECONOMY_DETERMINANT]
+    lines.append(_economy_line(economy[0]) if economy else ECONOMY_NOT_SERVED_LINE)
     return lines
 
 
@@ -798,8 +884,8 @@ def state(
         "default now.",
     ),
 ) -> None:
-    """Show threshold pace, the endurance exponent and critical speed, with what each used and left
-    out.
+    """Show threshold pace, the endurance exponent, critical speed and running economy, with what
+    each used and left out.
 
     Threshold pace is estimated from your tagged races and threshold workouts.
 
@@ -821,7 +907,7 @@ def state(
     days on at the clock time it started, an hour off across a daylight-saving change: with no
     --as-of, a race on its last day can be in this morning and out this evening.
 
-    Last, critical speed (CS) and D', fitted to the best grade-adjusted stretches of 2 to 20 minutes
+    Then critical speed (CS) and D', fitted to the best grade-adjusted stretches of 2 to 20 minutes
     in your runs of the last 90 days, one run per length, tagged or not (a declared resting capture
     is left out): no stretch spans a pause over 10 s. A stretch beaten by a longer, faster one is
     dropped. CS is labelled by the short races (30 minutes or less) among the stretches kept: none
@@ -832,6 +918,11 @@ def state(
     critical speed reads 1 s/km or more slower than threshold pace, a note says by how much: it
     normally reads a little faster. Each stretch is listed, kept or dropped, with the sessions left
     out.
+
+    Last, one Economy line: the median weekly efficiency (EF) of your running at 4:45-5:15/km
+    grade-adjusted over the last 6 weeks, from 3 valued weeks on (low with 3 or 4, medium with 5 or
+    6), and its trend with the three weekly checks against the 6 weeks before, n/a where one is
+    missing. With fewer than 3 valued weeks it says not enough easy-pace running lately.
 
     This is the training state; for whether the API is running, see runcoach status.
     """

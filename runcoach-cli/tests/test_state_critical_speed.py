@@ -49,6 +49,10 @@ THRESHOLD_UNAVAILABLE = {
 
 RIEGEL_OLDER_API_LINE = "Endurance exponent: not served by this API; update it and restart"
 CS_OLDER_API_LINE = "Critical speed: not served by this API; update it and restart"
+ECONOMY_OLDER_API_LINE = "Economy: not served by this API; update it and restart"
+# What every output here ends with: the bodies serve no running_economy entry. Every assertion on
+# the end of the output compares against it.
+TAIL = [ECONOMY_OLDER_API_LINE]
 CS_LOW_LINE = (
     "No short race among the stretches kept: critical speed likely reads slow, as training stretches are "
     "rarely all-out; one short race (30 minutes or less, tagged Race, with its stretch kept) would raise "
@@ -255,8 +259,8 @@ def test_cs_line_prints_pace_interval_and_label(install_mock_client) -> None:
     242.85 s/km, 241.25 to 244.46, is ``medium``."""
     lines = _cs_lines(install_mock_client, _body(_cs()))
     assert lines[0] == "Critical speed 4:29/km (80 %: 4:21 to 4:38), low", "\n".join(lines)
-    # The CS line, the low fit's direction line, D' and six stretches.
-    assert len(lines) == 3 + 6, "\n".join(lines)
+    # The CS line, the low fit's direction line, D', six stretches and the tail.
+    assert len(lines) == 3 + 6 + len(TAIL), "\n".join(lines)
 
     jan = _cs(JAN_2025, 242.8470975270634, 241.25141196259918, 244.46403200937243, "medium")
     assert _cs_lines(install_mock_client, _body(jan))[0] == "Critical speed 4:03/km (80 %: 4:01 to 4:04), medium"
@@ -301,7 +305,7 @@ def test_one_line_per_stretch_kept_or_dropped_in_words(install_mock_client) -> N
         "Stretch 8:00 at 4:03/km, 2026-10-22 Progression Run: kept",
         "Stretch 12:00 at 4:08/km, 2026-08-20 Run: kept",
         "Stretch 20:00 at 4:25/km, 2026-09-30 unnamed: kept",
-    ], "\n".join(lines)
+    ] + TAIL, "\n".join(lines)
 
     jan = _cs(JAN_2025, 242.8470975270634, 241.25141196259918, 244.46403200937243, "medium")
     lines = _cs_lines(install_mock_client, _body(jan))
@@ -312,7 +316,7 @@ def test_one_line_per_stretch_kept_or_dropped_in_words(install_mock_client) -> N
         "Stretch 8:00 at 3:53/km, 2024-12-03 Run: kept",
         "Stretch 12:00 at 4:14/km, 2024-11-03 Run: dropped, a longer stretch was faster (20:00)",
         "Stretch 20:00 at 4:00/km, 2024-11-09 5K: kept",
-    ], "\n".join(lines)
+    ] + TAIL, "\n".join(lines)
 
     # A null pace prints -, an empty name reads unnamed, a served name or a drop reason the CLI does
     # not know passes through _printable, so a control character cannot start a line.
@@ -324,7 +328,7 @@ def test_one_line_per_stretch_kept_or_dropped_in_words(install_mock_client) -> N
     assert lines[1:] == [
         "Stretch 2:00 at -, 2026-10-07 unnamed: kept",
         "Stretch 3:00 at 3:49/km, 2026-10-16 Run?Critical speed 1:00/km: dropped, new?reason",
-    ], "\n".join(lines)
+    ] + TAIL, "\n".join(lines)
 
 
 def test_each_unavailable_reason_prints_in_words(install_mock_client) -> None:
@@ -368,7 +372,7 @@ def test_each_unavailable_reason_prints_in_words(install_mock_client) -> None:
     for entry, words in cases:
         lines = _cs_lines(install_mock_client, _body(entry))
         assert lines[0] == f"Critical speed unavailable: {words}", "\n".join(lines)
-        assert len(lines) == 1 + len(entry["stretches"]), "\n".join(lines)
+        assert len(lines) == 1 + len(entry["stretches"]) + len(TAIL), "\n".join(lines)
         assert not any(line.startswith("D' ") for line in lines), "\n".join(lines)
 
     # A dropped stretch is not counted as kept.
@@ -385,11 +389,11 @@ def test_each_unavailable_reason_prints_in_words(install_mock_client) -> None:
 def test_an_older_api_prints_the_not_served_line(install_mock_client) -> None:
     """A body with no ``critical_speed`` entry (an API from before it) ends with the not-served line
     and exits 0; an entry that is not an object is not a ``critical_speed`` entry."""
-    assert _cs_lines(install_mock_client, _body(None)) == [CS_OLDER_API_LINE]
+    assert _cs_lines(install_mock_client, _body(None)) == [CS_OLDER_API_LINE] + TAIL
 
     body = _body(None)
     body["determinants"].append("critical_speed")
-    assert _cs_lines(install_mock_client, body) == [CS_OLDER_API_LINE]
+    assert _cs_lines(install_mock_client, body) == [CS_OLDER_API_LINE] + TAIL
 
 
 def test_stretch_dates_are_in_the_response_timezone(install_mock_client) -> None:
@@ -402,18 +406,18 @@ def test_stretch_dates_are_in_the_response_timezone(install_mock_client) -> None
     assert _cs_lines(install_mock_client, body)[1:] == [
         "Stretch 2:00 at 3:49/km, 2026-09-21 Run: kept",
         "Left out of critical speed 2026-09-01: recorded in smart or irregular recording mode, by its stored quality flags",
-    ]
+    ] + TAIL
 
     body["timezone"] = "America/New_York"
     assert _cs_lines(install_mock_client, body)[1:] == [
         "Stretch 2:00 at 3:49/km, 2026-09-20 Run: kept",
         "Left out of critical speed 2026-08-31: recorded in smart or irregular recording mode, by its stored quality flags",
-    ]
+    ] + TAIL
 
     none = _body(_unavailable("no_candidate_runs", []), "Pacific/Auckland", as_of="2026-10-31T20:00:00Z")
     assert _cs_lines(install_mock_client, none) == [
         "Critical speed unavailable: no run in the 90 days to 2026-11-01 could be read"
-    ]
+    ] + TAIL
 
 
 def test_as_of_passes_through_for_cs(install_mock_client) -> None:
@@ -455,12 +459,12 @@ def test_not_running_sessions_print_as_one_count_line(install_mock_client) -> No
         "Left out of critical speed 2026-08-12: a grade was outside the adjustment's range, by its pace features",
         "Left out of critical speed 2026-08-13: new?reason",
         "3 other sessions in the window are not runs",
-    ], "\n".join(lines)
+    ] + TAIL, "\n".join(lines)
 
     one = _cs_lines(install_mock_client, _body(_cs(excluded=excluded[:1])))
-    assert one[9:] == ["1 other session in the window is not a run"]
+    assert one[9:] == ["1 other session in the window is not a run"] + TAIL
 
-    assert len(_cs_lines(install_mock_client, _body(_cs(excluded=excluded[1:2])))) == 10
+    assert len(_cs_lines(install_mock_client, _body(_cs(excluded=excluded[1:2])))) == 10 + len(TAIL)
 
 
 def _from_cs(install_mock_client, body: Any) -> list[str]:
@@ -553,7 +557,7 @@ def test_help_names_the_two_direction_lines() -> None:
     text = " ".join(result.stdout.split())
     assert "likely reads slow" in text, text
     assert "one short race (30 minutes or less, tagged Race, with its stretch kept) would raise the label" in text, text
-    assert "correct it" not in text.split("Last, critical speed")[1], text
+    assert "correct it" not in text.split("Then critical speed")[1], text
     assert "slower than threshold pace" in text, text
     # F034: the label rule keeps "two or more high" and names the hold at medium.
     assert "two or more high." not in text, text
