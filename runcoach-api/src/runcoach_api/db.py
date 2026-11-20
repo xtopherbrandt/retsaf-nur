@@ -2799,13 +2799,15 @@ def persist_night(
 class StateInputs:
     """What ``read_state_inputs`` read: the saved load rows (``read_session_load_rows``), the
     threshold rows and unreadable list exactly as ``read_threshold_effort_rows`` returns them,
-    the Riegel rows, and the critical-speed rows (``_read_cs_rows``; empty unless asked for)."""
+    the Riegel rows, the critical-speed rows (``_read_cs_rows``; empty unless asked for) and the
+    response rows (``_state_response_rows_in``; empty unless asked for)."""
 
     load_rows: list[sqlite3.Row]
     threshold_rows: list[dict]
     threshold_unreadable: list[dict]
     riegel_rows: list[dict]
     cs_rows: list[dict] = dataclasses.field(default_factory=list)
+    response_rows: list[dict] = dataclasses.field(default_factory=list)
 
 
 def _riegel_features(features: dict) -> dict:
@@ -2890,6 +2892,7 @@ def read_state_inputs(
     make_needs_features: Callable[[list[sqlite3.Row]], Callable[[dict], bool]],
     *,
     cs_needs_records: Callable[[dict], bool] | None = None,
+    response_window: tuple[str, str] | None = None,
 ) -> StateInputs:
     """The saved loads, threshold rows and Riegel rows ``GET /state`` reads, as one snapshot.
 
@@ -2912,6 +2915,15 @@ def read_state_inputs(
     threshold and Riegel reads also keep each session's ``(flags, stream)`` from the records they
     already read, and ``_read_cs_rows`` runs last, reading each accepted session's records at most
     once in the whole snapshot.
+
+    ``response_window`` (F039, F040) asks for the response rows: ``None``, the default, reads none
+    (``response_rows`` is empty) and every read above runs exactly as without it. Given as
+    ``(first_utc, as_of_utc)``, ``_state_response_rows_in`` runs last in the same transaction and
+    returns the running sessions starting in that window, both bounds inclusive, with their saved
+    response body, live ``activity_tag``, timer and summary duration; a store without the
+    ``session_response`` table reads none. The bounds are compared as stored text, so they are
+    ``isoformat()`` of aware UTC datetimes (``+00:00``, never ``Z``), as for
+    ``list_session_response_inputs``; the reader converts nothing.
     """
     conn.execute("BEGIN")
     try:
@@ -2926,9 +2938,12 @@ def read_state_inputs(
         cs_rows: list[dict] = []
         if cs_needs_records is not None:
             cs_rows = _read_cs_rows(conn, named, cs_needs_records, features_by_session, blocks)
+        response_rows: list[dict] = []
+        if response_window is not None:
+            response_rows = _state_response_rows_in(conn, *response_window)
     finally:
         conn.rollback()
-    return StateInputs(load_rows, threshold_rows, threshold_unreadable, riegel_rows, cs_rows)
+    return StateInputs(load_rows, threshold_rows, threshold_unreadable, riegel_rows, cs_rows, response_rows)
 
 
 # ---------------------------------------------------------------------------
@@ -3958,3 +3973,57 @@ def read_response_inputs(
     finally:
         conn.rollback()
     return ResponseInputs(sessions, threshold_rows, threshold_error)
+
+
+def _response_body_or_text(text: str | None):
+    """A saved response body JSON-decoded, None when no row is saved, or the stored text itself
+    (a ``str``) when it does not decode, so one corrupt body never fails the ``GET /state``
+    snapshot; a reader treats a body that is not a mapping as unreadable."""
+    try:
+        return _json_load(text)
+    except (ValueError, RecursionError):
+        return text
+
+
+def _state_response_rows_in(conn: sqlite3.Connection, first_utc: str, as_of_utc: str) -> list[dict]:
+    """The response rows of the ``GET /state`` snapshot (F039 reference section 2, F040 reference
+    section 3): the stored running sessions (``_SPORT_IS_RUNNING``) with
+    ``first_utc <= start_time <= as_of_utc``, each as ``session_id``, ``start_time``, ``body``
+    (the saved response body, JSON-decoded; None when no row is saved; the stored text as a
+    ``str`` when it does not decode; a stored ``NaN`` decodes as ``nan``), ``activity_tag`` (as
+    stored now), ``timer_time_s`` and ``duration_s`` (the summary's, when the summary decodes to an
+    object, else None). Ordered by ``start_time`` then ``session_id``. One SELECT; nothing is
+    written; opens no transaction (``read_state_inputs`` calls it inside its own).
+
+    The bounds are compared as stored text, so they are ``isoformat()`` of aware UTC datetimes
+    (``+00:00``, never ``Z``): a ``Z`` or ``-07:00`` bound naming the same instant compares wrongly,
+    and nothing here converts it. A store last opened before the ``session_response`` table
+    existed reads no rows; any other error propagates."""
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT s.session_id, s.start_time, s.activity_tag, s.timer_time_s, s.summary, r.body
+            FROM sessions s LEFT JOIN {SESSION_RESPONSE_TABLE} r ON r.session_id = s.session_id
+            WHERE s.{_SPORT_IS_RUNNING} AND s.start_time >= ? AND s.start_time <= ?
+            ORDER BY s.start_time, s.session_id
+            """,
+            (first_utc, as_of_utc),
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if _NO_SESSION_RESPONSE_TABLE not in str(exc):
+            raise
+        return []
+    response_rows: list[dict] = []
+    for row in rows:
+        summary = _decoded(row["summary"])
+        response_rows.append(
+            {
+                "session_id": row["session_id"],
+                "start_time": row["start_time"],
+                "body": _response_body_or_text(row["body"]),
+                "activity_tag": row["activity_tag"],
+                "timer_time_s": row["timer_time_s"],
+                "duration_s": summary.get("duration_s") if isinstance(summary, dict) else None,
+            }
+        )
+    return response_rows

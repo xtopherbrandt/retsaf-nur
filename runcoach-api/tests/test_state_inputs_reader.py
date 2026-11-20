@@ -200,6 +200,15 @@ def test_threshold_rows_are_unchanged_by_the_new_reader() -> None:
             unreadable, sort_keys=True
         )
     assert len(rows) == 4 and [u["session_id"] for u in unreadable] == [bad]
+    # The response rows are read last: asking for them changes no threshold or Riegel row.
+    without = _read(_accept_all)
+    with_window = _read_window(WHOLE_WINDOW)
+    assert with_window.response_rows  # the window did read rows
+    for field in ("threshold_rows", "threshold_unreadable", "riegel_rows", "load_rows"):
+        before, after = getattr(without, field), getattr(with_window, field)
+        if field == "load_rows":
+            before, after = [dict(r) for r in before], [dict(r) for r in after]
+        assert json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True), field
 
 
 # ---------------------------------------------------------------------------
@@ -779,3 +788,222 @@ def test_a_cs_row_whose_records_fail_is_features_unavailable(
         (failed_race, "features_unavailable")
     ]
     assert _cs(inputs, fine)["unreadable"] is None and _cs(inputs, fine)["segments"]
+
+
+# ---------------------------------------------------------------------------
+# The response rows of the snapshot (F039 reference section 2, F040 reference section 3)
+#
+# Adversarial rows (each is a test below):
+#
+# | input | what happens |
+# |---|---|
+# | no ``session_response`` table | ``response_rows`` empty; threshold and Riegel rows unchanged |
+# | a body that is not JSON | not raised: ``body`` is the stored text as a ``str`` |
+# | a body holding ``NaN`` | decoded as ``nan`` and passed on |
+# | ``summary`` null or a JSON list, timer null | ``duration_s`` None |
+# | ``first_utc`` after ``as_of_utc`` | no row |
+# | a non-running session in the window | not returned |
+# | ``database is locked`` during the read | propagates; the transaction is rolled back |
+# ---------------------------------------------------------------------------
+
+WHOLE_WINDOW = ("2026-01-01T00:00:00+00:00", "2026-12-31T23:59:59+00:00")
+
+
+def _read_window(window, conn: sqlite3.Connection | None = None) -> db_module.StateInputs:
+    own = conn is None
+    conn = db_module.get_connection() if own else conn
+    try:
+        db_module.init_schema(conn)
+        return db_module.read_state_inputs(conn, NAMES, _accept_all, response_window=window)
+    finally:
+        if own:
+            conn.close()
+
+
+def _set_body(session_id: str, body: str | None) -> None:
+    """Replace the saved response row of ``session_id`` with ``body`` (stored text), or delete it."""
+    _sql("DELETE FROM session_response WHERE session_id = ?", session_id)
+    if body is not None:
+        _sql(
+            "INSERT INTO session_response (session_id, rules_version, status, body) VALUES (?, 1, 'ok', ?)",
+            session_id,
+            body,
+        )
+
+
+def _ids(inputs: db_module.StateInputs) -> list[str]:
+    return [r["session_id"] for r in inputs.response_rows]
+
+
+def test_the_response_rows_are_read_inside_the_state_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))
+    order: list[str] = []
+    seen: dict[str, object] = {}
+    real_riegel = db_module._read_riegel_races
+    real_rows = db_module._state_response_rows_in
+
+    def spy_riegel(*args, **kwargs):
+        order.append("riegel")
+        return real_riegel(*args, **kwargs)
+
+    def spy_rows(conn, first_utc, as_of_utc):
+        order.append("response")
+        seen["in_transaction"] = conn.in_transaction
+        rows = real_rows(conn, first_utc, as_of_utc)
+        other = db_module.get_connection(timeout=0.1)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                other.execute("UPDATE sessions SET name = 'written elsewhere' WHERE session_id = ?", (run,))
+                other.commit()
+            other.rollback()
+        finally:
+            other.close()
+        return rows
+
+    monkeypatch.setattr(db_module, "_read_riegel_races", spy_riegel)
+    monkeypatch.setattr(db_module, "_state_response_rows_in", spy_rows)
+    conn = db_module.get_connection()
+    try:
+        inputs = _read_window(WHOLE_WINDOW, conn)
+        assert not conn.in_transaction
+    finally:
+        conn.close()
+    assert seen["in_transaction"] is True
+    assert order == ["riegel", "response"]  # read last, after the threshold and Riegel reads
+    assert _ids(inputs) == [run]
+
+
+def test_the_response_rows_carry_body_tag_timer_and_duration() -> None:
+    race = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), tag="race")
+    no_timer = _store(datetime(2026, 8, 3, 7, 0, tzinfo=UTC), tag=None, timer_time_s=None)
+    no_row = _store(datetime(2026, 8, 4, 7, 0, tzinfo=UTC), tag=None)
+    not_json = _store(datetime(2026, 8, 5, 7, 0, tzinfo=UTC), tag=None)
+    nan_body = _store(datetime(2026, 8, 6, 7, 0, tzinfo=UTC), tag=None)
+    null_summary = _store(datetime(2026, 8, 7, 7, 0, tzinfo=UTC), tag=None, timer_time_s=None)
+    list_summary = _store(datetime(2026, 8, 8, 7, 0, tzinfo=UTC), tag=None, timer_time_s=None)
+    ride = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), tag=None, sport="cycling")
+    _set_body(race, json.dumps({"status": "ok", "fade": 0.01}))
+    _set_body(no_timer, json.dumps({"status": "ok"}))
+    _set_body(no_row, None)
+    _set_body(not_json, "not json {")
+    _set_body(nan_body, '{"fade": NaN}')
+    _sql("UPDATE sessions SET summary = NULL WHERE session_id = ?", null_summary)
+    _sql("UPDATE sessions SET summary = '[1, 2]' WHERE session_id = ?", list_summary)
+    rows = {r["session_id"]: r for r in _read_window(WHOLE_WINDOW).response_rows}
+    assert ride not in rows  # a non-running session is not returned
+    assert set(rows) == {race, no_timer, no_row, not_json, nan_body, null_summary, list_summary}
+    for row in rows.values():
+        assert set(row) == {"session_id", "start_time", "body", "activity_tag", "timer_time_s", "duration_s"}
+    assert rows[race]["activity_tag"] == "race" and rows[race]["body"] == {"status": "ok", "fade": 0.01}
+    assert rows[race]["timer_time_s"] == IN_BAND and rows[race]["duration_s"] == IN_BAND
+    assert rows[race]["start_time"] == "2026-08-02T07:00:00+00:00"
+    assert rows[no_timer]["timer_time_s"] is None and rows[no_timer]["duration_s"] == IN_BAND
+    assert rows[no_row]["body"] is None
+    assert rows[not_json]["body"] == "not json {"
+    assert rows[nan_body]["body"]["fade"] != rows[nan_body]["body"]["fade"]  # nan
+    assert rows[null_summary]["duration_s"] is None and rows[list_summary]["duration_s"] is None
+    assert [r["start_time"] for r in rows.values()] == sorted(r["start_time"] for r in rows.values())
+    # The tag is live: retagging the run changes the row on the next read.
+    _sql("UPDATE sessions SET activity_tag = NULL WHERE session_id = ?", race)
+    (again,) = [r for r in _read_window(WHOLE_WINDOW).response_rows if r["session_id"] == race]
+    assert again["activity_tag"] is None
+
+
+AS_OF = datetime(2026, 8, 2, 7, 0, tzinfo=UTC)
+FIRST = datetime(2026, 7, 1, 0, 0, tzinfo=UTC)
+
+
+def test_a_run_one_second_after_as_of_is_not_read() -> None:
+    _store(datetime(2026, 8, 2, 7, 0, 1, tzinfo=UTC))
+    assert _read_window((FIRST.isoformat(), AS_OF.isoformat())).response_rows == []
+
+
+def test_a_run_at_as_of_is_read() -> None:
+    run = _store(AS_OF)
+    later = _store(datetime(2026, 8, 2, 7, 0, 1, tzinfo=UTC))
+    inputs = _read_window((FIRST.isoformat(), AS_OF.isoformat()))
+    assert _ids(inputs) == [run]
+    assert later in _ids(_read_window(WHOLE_WINDOW))
+
+
+def test_the_lower_bound_is_inclusive() -> None:
+    before = _store(datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC))
+    first = _store(FIRST)
+    assert _ids(_read_window((FIRST.isoformat(), AS_OF.isoformat()))) == [first]
+    assert _read_window((AS_OF.isoformat(), FIRST.isoformat())).response_rows == []  # first after as_of
+    assert before in _ids(_read_window(WHOLE_WINDOW))
+
+
+def test_the_bounds_must_be_utc_text() -> None:
+    """The reader compares stored UTC ``isoformat()`` text and converts nothing, so a ``Z`` bound or
+    a ``-07:00`` bound naming the same instant compares wrongly; the caller converts first."""
+    run = _store(AS_OF)
+    six = _store(datetime(2026, 8, 2, 6, 0, tzinfo=UTC))
+    assert _ids(_read_window((AS_OF.isoformat(), AS_OF.isoformat()))) == [run]
+    z_lower = _ids(_read_window(("2026-08-02T07:00:00Z", AS_OF.isoformat())))
+    assert z_lower == []  # '+' sorts before 'Z': the run at the bound is lost
+    local_upper = "2026-08-02T00:00:00-07:00"  # the instant of AS_OF, in a -07:00 zone
+    assert _ids(_read_window((FIRST.isoformat(), local_upper))) == []  # both runs lost
+    assert _ids(_read_window((FIRST.isoformat(), AS_OF.isoformat()))) == [six, run]
+
+
+def test_a_store_without_the_table_reads_no_response_rows() -> None:
+    _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))
+    with_table = _read_window(WHOLE_WINDOW)
+    assert with_table.response_rows
+    conn = db_module.get_connection()
+    try:
+        conn.execute("DROP TABLE session_response")
+        conn.commit()
+        inputs = db_module.read_state_inputs(conn, NAMES, _accept_all, response_window=WHOLE_WINDOW)
+        assert not conn.in_transaction
+        tables = "SELECT count(*) FROM sqlite_master WHERE name = 'session_response'"
+        assert conn.execute(tables).fetchone()[0] == 0  # no table is made
+    finally:
+        conn.close()
+    assert inputs.response_rows == []
+    for field in ("threshold_rows", "threshold_unreadable", "riegel_rows"):
+        assert json.dumps(getattr(inputs, field), sort_keys=True) == json.dumps(
+            getattr(with_table, field), sort_keys=True
+        ), field
+
+
+def test_without_the_keyword_no_response_row_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))
+    calls: list[tuple] = []
+    monkeypatch.setattr(db_module, "_state_response_rows_in", lambda *args: calls.append(args) or [])
+    for inputs in (_read(), _read_window(None)):
+        assert inputs.response_rows == []
+    assert calls == []
+
+
+class _LockedOnResponse(sqlite3.Connection):
+    """A connection whose statements naming ``session_response`` fail as a busy store does."""
+
+    def execute(self, sql, *args):
+        if "session_response" in sql:
+            raise sqlite3.OperationalError("database is locked")
+        return super().execute(sql, *args)
+
+
+def test_a_store_fault_in_the_response_read_propagates() -> None:
+    _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))
+    path = db_module._load_config_cached().data_dir / db_module.DB_FILENAME
+    conn = sqlite3.connect(path, factory=_LockedOnResponse)
+    conn.row_factory = sqlite3.Row
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            db_module.read_state_inputs(conn, NAMES, _accept_all, response_window=WHOLE_WINDOW)
+        assert not conn.in_transaction
+    finally:
+        conn.close()
+    # Another error of the reader's own SQL (a table of the wrong shape) propagates too.
+    _sql("DROP TABLE session_response")
+    _sql("CREATE TABLE session_response (session_id TEXT PRIMARY KEY)")
+    conn = db_module.get_connection()  # no init_schema: the table keeps its wrong shape
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no such column"):
+            db_module.read_state_inputs(conn, NAMES, _accept_all, response_window=WHOLE_WINDOW)
+        assert not conn.in_transaction
+    finally:
+        conn.close()

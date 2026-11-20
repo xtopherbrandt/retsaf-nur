@@ -481,6 +481,7 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (DB, "list_session_response_inputs", ""): frozenset({NAME}),
     (DB, MODULE, "_NO_SESSION_RESPONSE_TABLE (computed)"): frozenset({NAME}),
     (DB, "read_response_inputs", ""): frozenset({NAME}),
+    (DB, "_state_response_rows_in", ""): frozenset({NAME}),
     # The rules and the weekly view, whole.
     (STEADY, WHOLE_FILE, ""): frozenset({STRING}),
     (WEEKS, WHOLE_FILE, ""): frozenset({STRING}),
