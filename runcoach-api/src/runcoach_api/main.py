@@ -3139,10 +3139,19 @@ def get_response_metrics(
 
     ``weeks`` (oldest first) holds the band minutes, the runs and the steady minutes, and with 10 or
     more band minutes the median heart rate and efficiency of those minutes; ``runs`` holds each
-    computed run with band minutes and its decoupling; ``counts`` holds each saved status,
+    computed run with band or tied minutes and its decoupling; ``counts`` holds each saved status,
     ``not_saved`` (a run with no saved row) and ``older_rules`` (a row saved under older rules,
     still served). ``not_saved`` and ``older_rules`` are repaired by ``runcoach response fill``. A
     store last opened before the table existed counts every run ``not_saved``.
+
+    Each week's ``tied`` is the same reading on a band tied to threshold pace (F038 reference
+    sections 2 to 5), served beside the fixed band in ``tied_band``. The tied band is 80-88 % of the
+    threshold speed known just before each run (its start less 1 microsecond). It needs a ``medium``
+    or ``high`` threshold; a week without one says ``no_threshold`` or ``threshold_low``. An
+    unreadable threshold leaves the fixed band served, every week ``threshold_unreadable`` and the
+    error's message once in ``tied_unavailable``. A store fault (a locked or corrupt file, a full
+    disk) fails the request. The two halves of the read differ on purpose: an ordinary SQLite error
+    in the threshold half gives ``threshold_unreadable``, in the sessions half a 500 (ruling R6).
 
     The rows are read once per request, the running sessions and the threshold rows in one
     snapshot (``db.read_response_inputs``); the threshold read costs about 0.8 s on a store of
@@ -3173,11 +3182,34 @@ def get_response_metrics(
         inputs = db.read_response_inputs(conn, first_utc, last_utc, config.threshold_workout_names)
     finally:
         conn.close()
+    tied_unavailable = inputs.threshold_error
+    thresholds: dict[str, _response_weeks.RunThreshold] = {}
+    if tied_unavailable is None:
+        try:
+            thresholds = _response_weeks.run_thresholds(
+                inputs.sessions, inputs.threshold_rows, rules_version=_steady_response.RULES_VERSION
+            )
+        except Exception as exc:
+            # Ruling R6: an ordinary fault leaves the fixed band served; a store fault fails.
+            if db._is_store_fault(exc):
+                raise
+            tied_unavailable = str(exc) or type(exc).__name__
     reply = _response_weeks.weekly(
-        inputs.sessions, zone, first, last, rules_version=_steady_response.RULES_VERSION
+        inputs.sessions,
+        zone,
+        first,
+        last,
+        rules_version=_steady_response.RULES_VERSION,
+        thresholds=thresholds,
+        threshold_unreadable=tied_unavailable is not None,
     )
     return ResponseMetrics(
         band={"from_s_km": _steady_response.BAND_FROM_S_KM, "to_s_km": _steady_response.BAND_TO_S_KM},
         rules_version=_steady_response.RULES_VERSION,
+        tied_band={
+            "from_fraction": _steady_response.TIED_FROM_FRACTION,
+            "to_fraction": _steady_response.TIED_TO_FRACTION,
+        },
+        tied_unavailable=tied_unavailable,
         **reply,
     )

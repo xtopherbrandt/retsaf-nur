@@ -2940,11 +2940,15 @@ class ResponseWeek(BaseModel):
         description="`no_runs` for a week with no computed run, `too_few_minutes` for one under 10 band minutes; "
         "otherwise null."
     )
+    tied: "ResponseTiedWeek" = Field(
+        description="The week at 80-88 % of threshold speed, each run on the threshold known just before it "
+        "(F038 reference section 4)."
+    )
 
 
 class ResponseRun(BaseModel):
-    """One computed run with at least one band minute in `GET /metrics/response`'s range (F037
-    reference section 8), oldest first."""
+    """One computed run with at least one band or tied minute in `GET /metrics/response`'s range
+    (F037 reference section 8, F038 reference section 4), oldest first."""
 
     session_id: str
     local_date: datetime.date = Field(description="The local date of the run's start, in `athlete_timezone`.")
@@ -2957,6 +2961,77 @@ class ResponseRun(BaseModel):
     decoupling_unavailable: Literal["too_few_band_minutes"] | None = Field(
         description="`too_few_band_minutes` for a run with under 20 band minutes; otherwise null."
     )
+    threshold_s_km: float | None = Field(
+        description="The threshold pace known just before the run (its start less 1 microsecond), unrounded, "
+        "in s/km; kept for a `low` threshold, for display only. Null for a run saved under older rules, a run "
+        "with no usable threshold, and every run when the threshold cannot be read."
+    )
+    threshold_confidence: Literal["low", "medium", "high"] | None = Field(
+        description="That threshold's confidence; null exactly when `threshold_s_km` is."
+    )
+    tied_minutes: int | None = Field(
+        description="The run's steady minutes in its own tied band, from threshold / 0.88 (inclusive) to "
+        "threshold / 0.80 (exclusive); null unless its threshold is `medium` or `high`."
+    )
+
+
+class ResponseTiedBand(BaseModel):
+    """`GET /metrics/response`'s tied band: the fractions of threshold speed a tied minute is counted
+    at, from inclusive to exclusive (F038 reference section 3)."""
+
+    from_fraction: float = Field(description="The slow edge as a fraction of threshold speed, exclusive: 0.80.")
+    to_fraction: float = Field(description="The fast edge as a fraction of threshold speed, inclusive: 0.88.")
+
+
+class ResponseRunsByThreshold(BaseModel):
+    """A week's computed runs counted by their threshold (F038 reference section 4); a run whose row
+    is not computed is counted only in `counts`."""
+
+    tied: int = Field(description="Runs whose threshold just before them is `medium` or `high`.")
+    threshold_low: int = Field(description="Runs whose threshold just before them is `low`.")
+    no_threshold: int = Field(description="Runs with no threshold just before them, or one that is not finite.")
+    run_fill: int = Field(
+        description="Runs saved under rules version 1, whose threshold is not read until `runcoach response fill`."
+    )
+
+
+class ResponseTiedWeek(BaseModel):
+    """One week's tied value (F038 reference section 4). Every key is served, a value the week does
+    not give as null."""
+
+    minutes: int = Field(description="The tied minutes of the week's tied runs, summed.")
+    runs: int = Field(description="The week's tied runs with at least one tied minute.")
+    threshold_from_s_km: float | None = Field(
+        description="The smallest threshold pace over the runs `runs` counts, unrounded; null when there is none."
+    )
+    threshold_to_s_km: float | None = Field(
+        description="The largest threshold pace over the runs `runs` counts, unrounded; null when there is none."
+    )
+    threshold_confidence: Literal["medium", "high"] | None = Field(
+        description="The lowest confidence over the runs `runs` counts (`medium` below `high`); null when there "
+        "is none."
+    )
+    hr_bpm: float | None = Field(
+        description="With 10 or more tied minutes: their median heart rate, rounded to 0.1, served even beside a "
+        "`run_fill` run. Otherwise null."
+    )
+    ef: float | None = Field(
+        description="With 10 or more tied minutes: their median efficiency (metres per minute per beat), rounded "
+        "to 0.001. Otherwise null."
+    )
+    runs_by_threshold: ResponseRunsByThreshold
+    unavailable: (
+        Literal["threshold_unreadable", "no_runs", "run_fill", "no_threshold", "threshold_low", "too_few_minutes"]
+        | None
+    ) = Field(
+        description="Null when the value is served; else the first that holds: `threshold_unreadable` (the "
+        "threshold could not be read, whatever the minutes), `no_runs`, `run_fill` (a run saved under rules "
+        "version 1), `no_threshold` (no tied and no `threshold_low` run), `threshold_low` (no tied run), "
+        "`too_few_minutes`."
+    )
+
+
+ResponseWeek.model_rebuild()
 
 
 class ResponseCounts(BaseModel):
@@ -2976,15 +3051,21 @@ class ResponseCounts(BaseModel):
 
 
 class ResponseMetrics(BaseModel):
-    """`GET /metrics/response` 200 (F037 reference sections 6 and 8): the band, the current rules
-    version, the weeks oldest first, the computed runs with band minutes and the counts. Computed
-    on read from the saved rows; nothing is written and nothing reads these values."""
+    """`GET /metrics/response` 200 (F037 reference sections 6 and 8, F038 reference sections 4 and
+    5): the band, the current rules version, the weeks oldest first, the computed runs with band or
+    tied minutes, the counts, the tied band and why the threshold could not be read. Computed on read
+    from the saved rows; nothing is written and nothing reads these values."""
 
     band: ResponseBand
     rules_version: int = Field(description="The current rules version; a row saved under an older one is counted.")
     weeks: list[ResponseWeek]
     runs: list[ResponseRun]
     counts: ResponseCounts
+    tied_band: ResponseTiedBand
+    tied_unavailable: str | None = Field(
+        description="The message of the error that stopped the threshold read, once, when every week is "
+        "`threshold_unreadable`; otherwise null. The fixed band is served either way."
+    )
 
 
 class StateModel(BaseModel):
