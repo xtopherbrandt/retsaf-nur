@@ -263,9 +263,13 @@ def test_the_seam_hands_the_stored_timer_and_duration_to_the_summary(monkeypatch
         assert session["duration_s"] == duration
     body = _row(session_id)["body"]
     assert body["status"] == "computed"
-    # This fixture is under 90 minutes of timer, so its fade is unavailable as a short run.
-    assert stored["timer_time_s"] < 5400
-    assert (body["fade"], body["fade_unavailable"], body["fade_minutes"]) == (None, "short_run", None)
+    # This real run (the provenance table: 1 Hz, chest strap, run proof yes) has 6000 s of timer,
+    # so it is judged long: a mapping without the timer and duration would save ``short_run``.
+    # Its equal-pace steady minutes fall 18 in the first third and 4 in the final third, so it
+    # saves no fade value, with both counts.
+    assert stored["timer_time_s"] >= 5400
+    assert body["fade_unavailable"] == "too_few_minutes"
+    assert (body["fade"], body["fade_minutes"]) == (None, {"first": 18, "final": 4})
 
 
 # --- AC8 and R6: a fault of the summary code never refuses the run --------------------------------

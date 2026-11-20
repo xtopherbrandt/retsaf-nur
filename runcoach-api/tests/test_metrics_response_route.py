@@ -311,8 +311,8 @@ def test_ac10_the_counts_over_the_route(athlete) -> None:
     statuses = _sql("SELECT session_id, rules_version, status FROM session_response ORDER BY session_id")
     print(f"  saved: {[tuple(row) for row in statuses]}")
     assert [tuple(row) for row in statuses] == [
-        ("s-response-monday", 1, "computed"),
-        ("s-response-not-1hz", 1, "not_1hz"),
+        ("s-response-monday", 2, "computed"),
+        ("s-response-not-1hz", 2, "not_1hz"),
         ("s-response-older", 0, "computed"),
     ]
     reply = _get(**{"from": MONDAY, "to": SUNDAY})
