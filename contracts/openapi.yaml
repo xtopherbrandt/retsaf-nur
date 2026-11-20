@@ -2670,19 +2670,19 @@ components:
 
     Determinant:
       description: >
-        One determinant with its estimate and trend, told apart by `name`; each branch's `name` enum holds its one name so a client can narrow on it. Served: `functional_threshold_pace` (`ThresholdDeterminant`),
-        `riegel_exponent` (`RiegelDeterminant`) and `critical_speed` (`CriticalSpeedDeterminant`), with D' inside that entry (one fit, one provenance).
-        The other names (`vvo2max`, `running_economy`, `durability`) are planned; each gets its own branch and mapping entry when it ships.
+        One determinant with its estimate and trend, told apart by `name`; each branch's `name` enum holds its one name so a client can narrow on it. Served: `functional_threshold_pace` (`ThresholdDeterminant`), `riegel_exponent` (`RiegelDeterminant`), `critical_speed` (`CriticalSpeedDeterminant`), with D' inside that entry (one fit, one provenance), and `running_economy` (`RunningEconomyDeterminant`). The other names (`vvo2max`, `durability`) are planned; each gets its own branch and mapping entry when it ships.
       oneOf:
         - $ref: "#/components/schemas/ThresholdDeterminant"
         - $ref: "#/components/schemas/RiegelDeterminant"
         - $ref: "#/components/schemas/CriticalSpeedDeterminant"
+        - $ref: "#/components/schemas/RunningEconomyDeterminant"
       discriminator:
         propertyName: name
         mapping:
           functional_threshold_pace: "#/components/schemas/ThresholdDeterminant"
           riegel_exponent: "#/components/schemas/RiegelDeterminant"
           critical_speed: "#/components/schemas/CriticalSpeedDeterminant"
+          running_economy: "#/components/schemas/RunningEconomyDeterminant"
 
     ThresholdDeterminant:
       type: object
@@ -4875,3 +4875,64 @@ components:
         workout_min_active_s: { type: integer, description: "A threshold workout's least counted time in seconds, summed over its counted work reps; no maximum." }
         workout_min_rep_s: { type: integer, description: "A work rep's least length in seconds to count as sustained work." }
         workout_rep_band: { type: number, description: "A sustained rep counts when its GAP pace is at most this times the workout's fastest sustained rep's." }
+    RunningEconomyDeterminant:
+      type: object
+      description: >
+        getState: the `running_economy` entry (F039), the median weekly efficiency (EF) at the fixed
+        4:45-5:15/km GAP band of the last 6 local Monday-to-Sunday weeks (W-5 .. W0, W0 holding
+        `as_of`), read from the saved per-run response rows of the runs starting at or before `as_of`
+        (the weekly EF of getResponseMetrics), with its trend and confidence. Recomputed on every
+        read; nothing reads it.
+      required: [name, estimate, unavailable, trend, weeks_valued, weeks, band]
+      properties:
+        name: { type: string, enum: [running_economy] }
+        estimate:
+          allOf: [{ $ref: "#/components/schemas/RunningEconomyValue" }]
+          nullable: true
+          description: "The level; null when `unavailable` is set."
+        unavailable:
+          type: string
+          enum: [too_few_weeks, estimate_not_finite, rows_unreadable]
+          nullable: true
+          description: >
+            Null with an estimate. `too_few_weeks` (fewer than 3 of W-5 .. W0 valued; a store
+            without the saved rows reads none); `estimate_not_finite` (a weekly value of W-13 .. W0,
+            the level or a check not finite; `weeks` served); `rows_unreadable` (a saved row the
+            weekly view cannot read; `weeks` empty and `weeks_valued` null, the other determinants
+            served).
+        trend: { $ref: "#/components/schemas/EconomyTrend" }
+        weeks_valued: { type: integer, nullable: true, description: "How many of W-5 .. W0 have a value; null when the rows are unreadable." }
+        weeks:
+          type: array
+          description: "The 14 weeks W-13 .. W0 (W0 holds `as_of`), oldest first (only those from 0001-01-01 on, at the calendar's start); empty when the rows are unreadable."
+          items: { $ref: "#/components/schemas/EconomyWeek" }
+        band: { $ref: "#/components/schemas/ResponseBand" }
+    RunningEconomyValue:
+      type: object
+      description: "getState: the economy level, the median of the valued weekly EF values of W-5 .. W0, with its confidence."
+      required: [value, unit, confidence]
+      properties:
+        value: { type: number, description: "The median of the valued weekly EF values of W-5 .. W0 (metres per minute per beat)." }
+        unit: { type: string, enum: [ef] }
+        confidence: { type: string, enum: [low, medium], description: "`medium` with 5 or 6 of the 6 weeks valued, `low` with 3 or 4; never `high` (F039 ruling R5)." }
+    EconomyTrend:
+      type: object
+      description: "getState: the economy level against the 6 weeks before it, checked at W0, W-1 and W-2; it has no rate."
+      required: [direction, change, checks]
+      properties:
+        direction:
+          type: string
+          enum: [improving, stable, declining, unknown]
+          description: "`unknown` when any of the three levels or their priors is none (or the entry is unavailable); `improving` when every check is at least +0.02, `declining` when every check is at most -0.02, else `stable`."
+        change: { type: number, nullable: true, description: "The W0 check: level(W0) less the level of W-11 .. W-6, rounded to 9 decimals; null when either is none." }
+        checks:
+          type: array
+          description: "The three checks, W0 first: each level(Wk) less the level of Wk-11 .. Wk-6, rounded to 9 decimals; null when either level is none."
+          items: { type: number, nullable: true }
+    EconomyWeek:
+      type: object
+      description: "getState: one local Monday-to-Sunday week read for the economy level."
+      required: [week_start, ef]
+      properties:
+        week_start: { type: string, format: date, description: "The week's Monday, a local date in athlete_timezone." }
+        ef: { type: number, nullable: true, description: "The week's EF at the fixed band, as getResponseMetrics serves it (rounded to 0.001); null when the week has no value, or when its value is not finite (the entry is then `estimate_not_finite`)." }

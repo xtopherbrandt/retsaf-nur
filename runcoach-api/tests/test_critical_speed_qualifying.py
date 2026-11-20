@@ -52,7 +52,7 @@ from runcoach_api.models import Context, Record, Session, SessionLap, SessionWor
 FIXTURES = Path(__file__).parent / "fixtures"
 SUPPORT = Path(__file__).parent / "support"
 NOW = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
-NAMES = ["functional_threshold_pace", "riegel_exponent", "critical_speed"]
+NAMES = ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy"]
 LISTED = "Progression Run"
 
 # F033 reference section 1, typed in from the reference.
@@ -773,7 +773,7 @@ def test_a_tagged_race_with_nested_json_flags_is_excluded_not_a_500() -> None:
         response = client.get("/state")
     print(f"  status {response.status_code} {response.text[:200]}")
     assert response.status_code == 200, response.text
-    threshold, riegel, cs = response.json()["determinants"]
+    threshold, riegel, cs = response.json()["determinants"][:3]
     for determinant in (threshold, riegel, cs):
         reasons = [(e["session_id"], e["reason"]) for e in determinant["excluded"]]
         print(f"  {determinant['name']}: {reasons}")

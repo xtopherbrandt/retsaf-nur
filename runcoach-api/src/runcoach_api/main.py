@@ -2056,6 +2056,11 @@ def get_state(as_of: str | None = Query(None)) -> StateModel:
     rows and fits CS and D' over each candidate run's best GAP stretches, recomputed on every
     request (F033 reference sections 2 to 4), and ``_cs_determinant`` serves the result with D'
     inside the entry. The goal routes do not read it.
+
+    Running economy (F039) comes fourth. The same snapshot reads the running sessions starting in
+    the local weeks W-25 .. W0 up to the instant with their saved per-run response rows
+    (``_state_response_window``), and ``_economy_determinant`` reads W-13 .. W0 of them at the
+    fixed band; a saved row it cannot read makes that entry alone ``rows_unreadable``.
     """
     config = db._load_config_cached()
     zone = ZoneInfo(config.athlete_timezone)
@@ -2065,7 +2070,14 @@ def get_state(as_of: str | None = Query(None)) -> StateModel:
 
     conn = db.get_connection()
     try:
-        at = _riegel_at(conn, instant, zone, today, cs_needs_records=_cs_needs_records(instant, zone))
+        at = _riegel_at(
+            conn,
+            instant,
+            zone,
+            today,
+            cs_needs_records=_cs_needs_records(instant, zone),
+            response_window=_state_response_window(instant, zone),
+        )
     finally:
         conn.close()
 
@@ -2077,6 +2089,7 @@ def get_state(as_of: str | None = Query(None)) -> StateModel:
             _threshold_determinant(result, at.threshold_unreadable),
             _riegel_determinant(at.estimate),
             _cs_determinant(critical_speed.estimate(at.cs_rows, instant, zone)),
+            _economy_determinant(at.response_rows, instant, zone),
         ],
         readiness=None,
         gap_to_goal=None,
@@ -2207,8 +2220,9 @@ import sqlite3
 class RiegelAt:
     """What one request knows about b: the estimate at the instant, the load chart it was screened
     against, the threshold rows and unreadable list from the same snapshot (``threshold_pace``
-    reads them), the raw Riegel rows, and the critical-speed rows (empty unless the caller passed
-    ``cs_needs_records``)."""
+    reads them), the raw Riegel rows, the critical-speed rows (empty unless the caller passed
+    ``cs_needs_records``) and the response rows (empty unless the caller passed
+    ``response_window``)."""
 
     estimate: riegel_b.RiegelEstimate
     chart: load_chart.LoadChart
@@ -2216,6 +2230,7 @@ class RiegelAt:
     threshold_unreadable: list[dict]
     riegel_rows: list[dict]
     cs_rows: list[dict] = dataclasses.field(default_factory=list)
+    response_rows: list[dict] = dataclasses.field(default_factory=list)
 
 
 def _riegel_at(
@@ -2225,6 +2240,7 @@ def _riegel_at(
     today: datetime.date,
     *,
     cs_needs_records: Callable[[dict], bool] | None = None,
+    response_window: tuple[str, str] | None = None,
 ) -> RiegelAt:
     """b and the load chart at ``instant`` from one ``db.read_state_inputs`` snapshot on ``conn``.
 
@@ -2238,7 +2254,9 @@ def _riegel_at(
     startup. Nothing is written; the caller owns ``conn``.
 
     ``cs_needs_records`` (F033, ``GET /state`` only) is handed to the snapshot only when given, so
-    it also reads the critical-speed rows; the goal routes never pass it and read none.
+    it also reads the critical-speed rows; the goal routes never pass it and read none. So is
+    ``response_window`` (F039, ``GET /state`` only): given, the snapshot also reads the response
+    rows of the running sessions starting in that window (``db.read_state_inputs``).
     """
     config = db._load_config_cached()
     charts: list[load_chart.LoadChart] = []
@@ -2252,6 +2270,8 @@ def _riegel_at(
         return functools.partial(riegel_b.needs_features, instant=instant, fitness=_riegel_fitness(chart), zone=zone)
 
     cs = {} if cs_needs_records is None else {"cs_needs_records": cs_needs_records}
+    if response_window is not None:
+        cs["response_window"] = response_window
     inputs = db.read_state_inputs(conn, config.threshold_workout_names, make_needs_features, **cs)
     (chart,) = charts
     estimate = riegel_b.estimate(inputs.riegel_rows, instant, _riegel_fitness(chart), zone)
@@ -2262,6 +2282,7 @@ def _riegel_at(
         threshold_unreadable=inputs.threshold_unreadable,
         riegel_rows=inputs.riegel_rows,
         cs_rows=inputs.cs_rows,
+        response_rows=inputs.response_rows,
     )
 
 
@@ -3212,4 +3233,112 @@ def get_response_metrics(
         },
         tied_unavailable=tied_unavailable,
         **reply,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Running economy for GET /state (F039 reference sections 2 to 5)
+#
+# Appended below the earlier routes, as the routes above are, so the lines
+# cited by number stay in place. The level, the confidence and the trend are
+# metrics.running_economy's, pure; the weekly EF is response_weeks.weekly's
+# fixed band, over the rows _riegel_at's snapshot returns. Nothing reads the
+# entry.
+# ---------------------------------------------------------------------------
+from runcoach_api.metrics import running_economy as _running_economy
+from runcoach_api.schemas import RunningEconomyDeterminant
+
+#: The local weeks W-25 .. W0 whose running sessions the ``GET /state`` snapshot reads with their
+#: saved rows; the economy entry reads the last ``running_economy.READ_WEEKS`` (W-13 .. W0).
+STATE_RESPONSE_WEEKS = 26
+ROWS_UNREADABLE = "rows_unreadable"
+
+
+def _w0_monday(instant: datetime.datetime, zone: ZoneInfo) -> datetime.date:
+    """The Monday of W0, the local Monday-to-Sunday week holding ``instant``'s local date; the
+    calendar's first week (0001-01-01, a Monday) when that local date would fall before it (a UTC
+    instant on the first day, read west of UTC), so such an ``as_of`` is never a 500."""
+    try:
+        local = instant.astimezone(zone).date()
+    except OverflowError:
+        return datetime.date.min
+    return _response_weeks.week_monday(local)
+
+
+def _weeks_before(monday: datetime.date, weeks: int) -> datetime.date:
+    """The Monday ``weeks`` weeks before ``monday``, or the calendar's first day (0001-01-01, a
+    Monday) when that runs off the calendar."""
+    try:
+        return monday - datetime.timedelta(weeks=weeks)
+    except OverflowError:
+        return datetime.date.min
+
+
+def _state_response_window(instant: datetime.datetime, zone: ZoneInfo) -> tuple[str, str]:
+    """The snapshot's ``response_window``: from the UTC midnight a day before W-25's Monday (a local
+    day lies within a day of its UTC date in any zone; ``weekly`` drops what lies outside its weeks)
+    to the instant itself, both as ``isoformat()`` of aware UTC datetimes, as the stored text
+    compares. A run starting at the instant is read; one starting a microsecond later is not."""
+    first = _weeks_before(_w0_monday(instant, zone), STATE_RESPONSE_WEEKS - 1)
+    low, _ = _response_window(first, first)
+    return low, instant.astimezone(datetime.UTC).isoformat()
+
+
+def _weekly_ef(value: object) -> float | None:
+    """A weekly EF as a float, None kept; an integer too large for a float is infinite, so the
+    entry reads it as not finite rather than failing the response."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf
+
+
+def _economy_determinant(
+    rows: list[dict], instant: datetime.datetime, zone: ZoneInfo
+) -> RunningEconomyDeterminant:
+    """The ``running_economy`` entry (F039 reference sections 2 to 5) at ``instant``.
+
+    ``response_weeks.weekly`` reads the rows over the 14 local weeks W-13 .. W0 with an empty
+    threshold map, so only its fixed-band fields are computed and no run's own band is read;
+    its ``ValueError``, ``KeyError`` and ``TypeError`` (a saved row it cannot read: an unknown
+    status, a band list and minute count that disagree, a key missing or of the wrong type, a
+    body that is not an object) make this entry ``rows_unreadable``, with ``weeks`` empty and
+    ``weeks_valued`` null, and touch no other entry. The 14 weekly EF values, oldest first, go to
+    ``running_economy.economy``; weeks a range at the calendar's start does not hold are read as
+    no value. A weekly EF that is not finite is served null in ``weeks`` (JSON cannot carry it)
+    while the entry says ``estimate_not_finite``."""
+    band = {"from_s_km": _steady_response.BAND_FROM_S_KM, "to_s_km": _steady_response.BAND_TO_S_KM}
+    w0 = _w0_monday(instant, zone)
+    first = _weeks_before(w0, _running_economy.READ_WEEKS - 1)
+    last = w0 + datetime.timedelta(days=6)
+    try:
+        reply = _response_weeks.weekly(
+            rows, zone, first, last, rules_version=_steady_response.RULES_VERSION, thresholds={}
+        )
+    except (ValueError, KeyError, TypeError):
+        return RunningEconomyDeterminant(
+            name="running_economy",
+            estimate=None,
+            unavailable=ROWS_UNREADABLE,
+            trend={"direction": _running_economy.UNKNOWN, "change": None, "checks": [None] * 3},
+            weeks_valued=None,
+            weeks=[],
+            band=band,
+        )
+    weeks = [(week["week_start"], _weekly_ef(week["ef"])) for week in reply["weeks"]]
+    values = [ef for _, ef in weeks]
+    result = _running_economy.economy([None] * (_running_economy.READ_WEEKS - len(values)) + values)
+    estimate = None
+    if result["value"] is not None:
+        estimate = {"value": result["value"], "unit": "ef", "confidence": result["confidence"]}
+    return RunningEconomyDeterminant(
+        name="running_economy",
+        estimate=estimate,
+        unavailable=result["unavailable"],
+        trend=result["trend"],
+        weeks_valued=result["weeks_valued"],
+        weeks=[{"week_start": start, "ef": _finite_or_none(ef)} for start, ef in weeks],
+        band=band,
     )

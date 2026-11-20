@@ -59,7 +59,7 @@ contract_validate = _load_support("contract_validate")
 contract_walk = _load_support("contract_walk")
 
 NOW = goal_seed.NOW  # 2026-10-14 12:00 UTC
-NAMES = ["functional_threshold_pace", "riegel_exponent", "critical_speed"]
+NAMES = ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy"]
 UNAVAILABLE = ["no_candidate_runs", "too_few_stretches", "spread_too_narrow", "longest_far_off", "estimate_not_finite"]
 
 # F033 reference section 1, typed in from the reference (not read from the estimator), with the

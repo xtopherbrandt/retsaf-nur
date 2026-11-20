@@ -20,7 +20,10 @@ for every stored session and ``GET /goal`` are read (read A); every running sess
 recomputed through ``POST /sessions/{id}/response/recompute`` (the fill); the reads are taken again
 (read B); every row's body is rewritten with other values (band minutes and steady minutes doubled,
 the band list doubled to match, a decoupling set) and the reads are taken a third time (read C). A,
-B and C must serve the same status and the same body **bytes**.
+B and C must serve the same status and the same body **bytes**, except that ``GET /state`` is
+compared with the entries computed from the rows themselves (``STATE_ENTRIES_FROM_ROWS``, today the
+``running_economy`` entry) taken out and the rest re-encoded as the app encodes it; each listed entry
+must be served.
 
 **Each stage's reads are tied to its rows.** ``_read_stage`` counts the table's rows (and its
 ``computed`` rows with band minutes) in the store the app serves, reads every route, counts again,
@@ -125,6 +128,9 @@ GOAL_DISTANCE_M = 10000.0
 GOAL_DAYS_AHEAD = 60
 #: The made-up decoupling every rewritten body carries.
 REWRITTEN_DECOUPLING_PCT = 7.25
+#: The ``GET /state`` entries computed from the saved rows themselves (F039 reference section 8):
+#: the reads compare ``/state`` with these entries taken out, every other byte still equal.
+STATE_ENTRIES_FROM_ROWS = ("running_economy",)
 
 
 class _Read:
@@ -191,11 +197,27 @@ def _routes(session_ids: list[str]) -> list[str]:
     return ["/state", "/metrics/load", *(f"/sessions/{sid}/load" for sid in session_ids), "/goal"]
 
 
+def _without_row_entries(content: bytes) -> bytes:
+    """A ``GET /state`` body with the entries read from the saved rows (``STATE_ENTRIES_FROM_ROWS``)
+    taken out of ``determinants``, re-encoded as the app encodes JSON (compact, UTF-8), so every
+    other byte is still compared. Each listed entry must be served: a name missing from the reply
+    is a failure, not a silent pass."""
+    body = json.loads(content)
+    names = [entry.get("name") for entry in body["determinants"]]
+    missing = [name for name in STATE_ENTRIES_FROM_ROWS if name not in names]
+    assert missing == [], f"GET /state serves no {missing} entry"
+    body["determinants"] = [e for e in body["determinants"] if e.get("name") not in STATE_ENTRIES_FROM_ROWS]
+    return json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
 def _read_all(client: TestClient, routes: list[str]) -> dict[str, _Read]:
     reads = {}
     for route in routes:
         reply = client.get(route)
-        reads[route] = _Read(reply.status_code, reply.content)
+        content = reply.content
+        if route == "/state" and reply.status_code == 200:
+            content = _without_row_entries(content)
+        reads[route] = _Read(reply.status_code, content)
     return reads
 
 

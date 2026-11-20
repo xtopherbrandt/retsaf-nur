@@ -2456,8 +2456,72 @@ class CriticalSpeedDeterminant(BaseModel):
     parameters: CriticalSpeedParameters
 
 
+# GET /state (F039): the running economy, the 6-week level of the weekly efficiency at the fixed band.
+
+
+class RunningEconomyValue(BaseModel):
+    """The economy level: the median weekly EF of the last 6 local weeks, with its confidence."""
+
+    value: float = Field(description="The median of the valued weekly EF values of W-5 .. W0 (metres per minute per beat).")
+    unit: Literal["ef"]
+    confidence: Literal["low", "medium"] = Field(
+        description="`medium` with 5 or 6 of the 6 weeks valued, `low` with 3 or 4; never `high` (F039 ruling R5)."
+    )
+
+
+class EconomyTrend(BaseModel):
+    """The economy level against the 6 weeks before it, checked at W0, W-1 and W-2; no rate."""
+
+    direction: Literal["improving", "stable", "declining", "unknown"] = Field(
+        description="`unknown` when any of the three levels or their priors is none (or the entry is unavailable); "
+        "`improving` when every check is at least +0.02, `declining` when every check is at most -0.02, else `stable`."
+    )
+    change: float | None = Field(
+        description="The W0 check: level(W0) less the level of W-11 .. W-6, rounded to 9 decimals; null when either is none."
+    )
+    checks: list[float | None] = Field(
+        description="The three checks, W0 first: each level(Wk) less the level of Wk-11 .. Wk-6, rounded to 9 "
+        "decimals; null when either level is none."
+    )
+
+
+class EconomyWeek(BaseModel):
+    """One local Monday-to-Sunday week read for the economy level."""
+
+    week_start: datetime.date = Field(description="The week's Monday, a local date in `athlete_timezone`.")
+    ef: float | None = Field(
+        description="The week's EF at the fixed band, as `GET /metrics/response` serves it (rounded to 0.001); null "
+        "when the week has no value, or when its value is not finite (the entry is then `estimate_not_finite`)."
+    )
+
+
+class RunningEconomyDeterminant(BaseModel):
+    """The `running_economy` entry (F039): the median weekly efficiency at 4:45-5:15/km GAP of the last 6
+    local weeks, read from the saved per-run response rows of the runs starting at or before `as_of`, with
+    its trend and confidence. Recomputed on every read; nothing reads it."""
+
+    name: Literal["running_economy"]
+    estimate: RunningEconomyValue | None = Field(description="The level; null when `unavailable` is set.")
+    unavailable: Literal["too_few_weeks", "estimate_not_finite", "rows_unreadable"] | None = Field(
+        description="`too_few_weeks` (fewer than 3 of W-5 .. W0 valued; a store without the saved rows reads "
+        "none), `estimate_not_finite` (a weekly value of W-13 .. W0, the level or a check not finite; `weeks` "
+        "served), `rows_unreadable` (a saved row the weekly view cannot read; `weeks` empty and `weeks_valued` "
+        "null, the other determinants served). Null with an estimate."
+    )
+    trend: EconomyTrend
+    weeks_valued: int | None = Field(
+        description="How many of W-5 .. W0 have a value; null when the rows are unreadable."
+    )
+    weeks: list[EconomyWeek] = Field(
+        description="The 14 weeks W-13 .. W0 (W0 holds `as_of`), oldest first (only those from 0001-01-01 on, at "
+        "the calendar's start); empty when the rows are unreadable."
+    )
+    band: "ResponseBand" = Field(description="The fixed GAP band the weekly EF is read at: 285 to 315 s/km.")
+
+
 Determinant = Annotated[
-    ThresholdDeterminant | RiegelDeterminant | CriticalSpeedDeterminant, Field(discriminator="name")
+    ThresholdDeterminant | RiegelDeterminant | CriticalSpeedDeterminant | RunningEconomyDeterminant,
+    Field(discriminator="name"),
 ]
 """One determinant of the state model, told apart by ``name``."""
 

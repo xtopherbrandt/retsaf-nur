@@ -242,7 +242,7 @@ def _riegel(client: TestClient, as_of: str | None = None) -> dict:
     response = client.get("/state", params={} if as_of is None else {"as_of": as_of})
     assert response.status_code == 200, response.text
     determinants = response.json()["determinants"]
-    assert [d["name"] for d in determinants] == ["functional_threshold_pace", "riegel_exponent", "critical_speed"]
+    assert [d["name"] for d in determinants] == ["functional_threshold_pace", "riegel_exponent", "critical_speed", "running_economy"]
     return determinants[1]
 
 
