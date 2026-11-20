@@ -209,7 +209,9 @@ def test_read_session_response_inputs_returns_the_timer_and_summary_duration(sto
         _persist(store, session)
     store.execute("UPDATE sessions SET summary = '[6000]' WHERE session_id = ?", (as_list.session_id,))
     store.execute("UPDATE sessions SET summary = 'not json' WHERE session_id = ?", (not_json.session_id,))
-    store.execute("UPDATE sessions SET timer_time_s = '6000' WHERE session_id = ?", (text_timer.session_id,))
+    # The column's REAL affinity turns the text '6000' into 6000.0; text that is not a number stays
+    # text, which is the stored timer the fade cannot read.
+    store.execute("UPDATE sessions SET timer_time_s = '6000 s' WHERE session_id = ?", (text_timer.session_id,))
     store.commit()
 
     read = {s.session_id: db.read_session_response_inputs(store, s.session_id) for s in (keyed, bare, as_list, not_json, text_timer)}
@@ -228,7 +230,7 @@ def test_read_session_response_inputs_returns_the_timer_and_summary_duration(sto
     assert (read[as_list.session_id]["timer_time_s"], read[as_list.session_id]["duration_s"]) == (5000.0, None)
     assert (read[not_json.session_id]["timer_time_s"], read[not_json.session_id]["duration_s"]) == (5000.0, None)
     # As stored: a text timer is handed on as text, and the fade does not read it as a timer.
-    assert (read[text_timer.session_id]["timer_time_s"], read[text_timer.session_id]["duration_s"]) == ("6000", 5500.0)
+    assert (read[text_timer.session_id]["timer_time_s"], read[text_timer.session_id]["duration_s"]) == ("6000 s", 5500.0)
     assert db.read_session_response_inputs(store, "no-such-session") is None
 
 
