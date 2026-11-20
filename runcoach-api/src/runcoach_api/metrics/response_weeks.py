@@ -34,19 +34,64 @@ served and counted under its status. A status outside those four is refused nami
 (the writer never saves one, and a silent extra key would change the reply's shape), as is a
 computed body whose ``band`` list and ``band_minutes`` disagree.
 
+**The tied week** (F038 reference sections 2 to 4). ``run_thresholds`` gives each computed run on
+the current rules the threshold known just before it: ``threshold_pace.estimate`` over the
+threshold rows at the run's aware ``start_time`` less 1 us, so a qualifying race is never in its own
+threshold. The run is ``tied`` when that estimate is ``high`` or ``medium`` and its value, interval
+ends and error are all finite (as ``GET /state`` judges ``estimate_not_finite``), ``threshold_low``
+when it is ``low`` (the value kept for display, never used), else ``no_threshold``. A naive
+``start_time`` is refused naming the session, and an error from ``estimate`` propagates.
+
+``weekly`` takes that map as ``thresholds``. A computed run on older rules is ``run_fill``; a
+computed run on the current rules is its entry's status, ``no_threshold`` when it has none (an entry
+for a session not passed is ignored). Only a ``tied`` run's ``steady`` list is read, so a body
+without one (rules version 1) is never read for it; a ``tied`` run without a ``steady`` list, a
+``tied`` entry whose threshold is not a finite positive number or whose confidence is neither
+``high`` nor ``medium``, an entry of an unknown status, and a tied minute whose ``hr`` or ``ef`` is
+not finite (``statistics.median`` would mask a nan) are each refused naming the session. The fixed
+band's minutes are not screened so (F037's behaviour). A run's **tied minutes** are its steady
+minutes in its own band (``steady_response.in_tied_band`` at its own ``T``).
+
+Each week gains ``tied``: ``minutes`` (tied minutes summed), ``runs`` (tied runs with at least one
+tied minute), ``threshold_from_s_km`` and ``threshold_to_s_km`` (the smallest and largest ``T`` over
+the runs ``runs`` counts) and ``threshold_confidence`` (the lowest confidence over the same runs,
+``medium`` below ``high``), all three None when ``runs`` is 0; with ``minutes`` >= 10 ``hr_bpm`` and
+``ef``, the medians of the tied minutes' unrounded ``hr`` and ``ef``, served even beside a
+``run_fill`` run (ruling R7); ``runs_by_threshold``, the week's computed runs counted by ``tied``,
+``threshold_low``, ``no_threshold`` and ``run_fill`` (other statuses are counted only in
+``counts``); and ``unavailable``, None when served, else the first that holds of
+``threshold_unreadable``, ``no_runs``, ``run_fill``, ``no_threshold`` (no tied and no
+``threshold_low`` run), ``threshold_low`` (no tied run) and ``too_few_minutes``.
+
+With ``threshold_unreadable`` every week's ``tied`` is ``threshold_unreadable`` whatever its
+minutes: ``thresholds`` and ``steady`` are not read, so ``minutes`` and ``runs`` are 0, the range,
+confidence and medians None, and ``runs_by_threshold`` counts only ``run_fill`` (the other runs'
+thresholds are unknown).
+
+Each run in ``runs`` gains ``threshold_s_km``, ``threshold_confidence`` and ``tied_minutes``: all
+three None for an older-rules run and when the threshold is unreadable, the first two None for
+``no_threshold``, and ``tied_minutes`` None unless the run is tied. A run is listed when it has a
+band minute or a tied minute; the week's fixed ``runs`` still counts band minutes only.
+
 Rounding happens only here, in the reply: HR and decoupling to 0.1, EF to 0.001, by Python's
 ``round`` (half to even) applied to the unrounded median or value. Dates are served as ISO text.
 """
 
 from __future__ import annotations
 
+import math
 import statistics
 from collections.abc import Iterable, Mapping
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from types import MappingProxyType
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from runcoach_api.metrics import threshold_pace
+from runcoach_api.metrics.finite import finite
 from runcoach_api.metrics.hrv_trend import local_day
+from runcoach_api.metrics.steady_response import in_tied_band
 
 DEFAULT_WEEKS = 26
 MAX_WEEKS = 260
@@ -55,7 +100,63 @@ MIN_WEEK_BAND_MINUTES = 10
 STATUSES = ("computed", "not_1hz", "not_chest_strap", "no_segments")
 COUNT_KEYS = (*STATUSES, "not_saved", "older_rules")
 
+TIED = "tied"
+THRESHOLD_LOW = "threshold_low"
+NO_THRESHOLD = "no_threshold"
+RUN_FILL = "run_fill"
+THRESHOLD_UNREADABLE = "threshold_unreadable"
+#: The statuses ``run_thresholds`` gives a run; ``run_fill`` is decided by ``weekly`` alone.
+RUN_THRESHOLD_STATUSES = (TIED, THRESHOLD_LOW, NO_THRESHOLD)
+RUNS_BY_THRESHOLD_KEYS = (*RUN_THRESHOLD_STATUSES, RUN_FILL)
+#: The confidences a tied run may carry, lowest first.
+TIED_CONFIDENCES = ("medium", "high")
+
 _WEEK = timedelta(days=7)
+_JUST_BEFORE = timedelta(microseconds=1)
+_NO_THRESHOLDS: Mapping[str, RunThreshold] = MappingProxyType({})
+
+
+@dataclass(frozen=True)
+class RunThreshold:
+    """The threshold known just before one run (module docstring, "The tied week").
+
+    ``threshold_s_km`` and ``confidence`` are None for ``no_threshold``; for ``threshold_low`` they
+    hold the estimate and ``low``, for display only."""
+
+    status: str
+    threshold_s_km: float | None
+    confidence: str | None
+
+
+def run_thresholds(
+    sessions: Iterable[Mapping[str, Any]],
+    threshold_rows: Iterable[Mapping[str, Any]],
+    *,
+    rules_version: int,
+) -> dict[str, RunThreshold]:
+    """Each computed current-rules run's ``RunThreshold``, by session id: the estimate over
+    ``threshold_rows`` at its start less 1 us (module docstring, "The tied week")."""
+    rows = list(threshold_rows)
+    result: dict[str, RunThreshold] = {}
+    for session in sessions:
+        body = session["body"]
+        if body is None or body["status"] != "computed" or body["rules_version"] != rules_version:
+            continue
+        session_id = session["session_id"]
+        start = datetime.fromisoformat(session["start_time"])
+        if start.tzinfo is None or start.utcoffset() is None:
+            raise ValueError(
+                f"session {session_id!r} start_time is naive ({session['start_time']!r}); its threshold cannot be read"
+            )
+        estimate = threshold_pace.estimate(rows, start - _JUST_BEFORE)
+        numbers = (estimate.value, estimate.interval_low, estimate.interval_high, estimate.error)
+        if estimate.unavailable is not None or not all(n is not None and math.isfinite(n) for n in numbers):
+            result[session_id] = RunThreshold(NO_THRESHOLD, None, None)
+        elif estimate.confidence in TIED_CONFIDENCES:
+            result[session_id] = RunThreshold(TIED, estimate.value, estimate.confidence)
+        else:
+            result[session_id] = RunThreshold(THRESHOLD_LOW, estimate.value, estimate.confidence)
+    return result
 
 
 class RangeError(ValueError):
@@ -116,11 +217,83 @@ def _empty_week(week_start: date) -> dict[str, Any]:
         "steady_minutes": 0,
         "band": [],
         "computed": 0,
+        "tied": [],
+        "tied_runs": [],
+        "by_threshold": dict.fromkeys(RUNS_BY_THRESHOLD_KEYS, 0),
     }
 
 
-def _week_reply(week: Mapping[str, Any]) -> dict[str, Any]:
+def _tied_reply(week: Mapping[str, Any], threshold_unreadable: bool) -> dict[str, Any]:
+    tied = week["tied"]
+    counted = week["tied_runs"]
+    by_threshold = week["by_threshold"]
+    reply: dict[str, Any] = {
+        "minutes": len(tied),
+        "runs": len(counted),
+        "threshold_from_s_km": min(t for t, _ in counted) if counted else None,
+        "threshold_to_s_km": max(t for t, _ in counted) if counted else None,
+        "threshold_confidence": (
+            min((c for _, c in counted), key=TIED_CONFIDENCES.index) if counted else None
+        ),
+        "hr_bpm": None,
+        "ef": None,
+        "runs_by_threshold": dict(by_threshold),
+        "unavailable": None,
+    }
+    if threshold_unreadable:
+        reply["unavailable"] = THRESHOLD_UNREADABLE
+    elif len(tied) >= MIN_WEEK_BAND_MINUTES:
+        reply["hr_bpm"] = round(statistics.median(m["hr"] for m in tied), 1)
+        reply["ef"] = round(statistics.median(m["ef"] for m in tied), 3)
+    elif week["computed"] == 0:
+        reply["unavailable"] = "no_runs"
+    elif by_threshold[RUN_FILL] > 0:
+        reply["unavailable"] = RUN_FILL
+    elif by_threshold[TIED] == 0 and by_threshold[THRESHOLD_LOW] == 0:
+        reply["unavailable"] = NO_THRESHOLD
+    elif by_threshold[TIED] == 0:
+        reply["unavailable"] = THRESHOLD_LOW
+    else:
+        reply["unavailable"] = "too_few_minutes"
+    return reply
+
+
+def _checked_entry(session_id: str, entry: RunThreshold | None) -> RunThreshold:
+    """The run's entry in ``thresholds`` (``no_threshold`` when absent), refused when unusable."""
+    if entry is None:
+        return RunThreshold(NO_THRESHOLD, None, None)
+    if entry.status not in RUN_THRESHOLD_STATUSES:
+        raise ValueError(
+            f"session {session_id!r} has a threshold status {entry.status!r} this view does not know"
+        )
+    if entry.status == TIED:
+        t = finite(entry.threshold_s_km)
+        if t is None or t <= 0.0:
+            raise ValueError(
+                f"session {session_id!r} is tied to a threshold of {entry.threshold_s_km!r}, not a finite positive pace"
+            )
+        if entry.confidence not in TIED_CONFIDENCES:
+            raise ValueError(f"session {session_id!r} is tied at confidence {entry.confidence!r}")
+    return entry
+
+
+def _tied_minutes(session_id: str, body: Mapping[str, Any], threshold_s_km: float) -> list[Mapping[str, Any]]:
+    """The run's steady minutes in its own tied band, each with a finite ``hr`` and ``ef``."""
+    steady = body.get("steady")
+    if steady is None:
+        raise ValueError(f"session {session_id!r} is tied but its saved body has no steady minutes")
+    tied = [m for m in steady if in_tied_band(m["gap_pace_s_km"], threshold_s_km)]
+    for minute in tied:
+        if finite(minute["hr"]) is None or finite(minute["ef"]) is None:
+            raise ValueError(
+                f"session {session_id!r} has a tied minute with hr {minute['hr']!r} and ef {minute['ef']!r}"
+            )
+    return tied
+
+
+def _week_reply(week: Mapping[str, Any], threshold_unreadable: bool) -> dict[str, Any]:
     band = week["band"]
+    tied = _tied_reply(week, threshold_unreadable)
     reply: dict[str, Any] = {
         "week_start": week["week_start"].isoformat(),
         "band_minutes": len(band),
@@ -129,6 +302,7 @@ def _week_reply(week: Mapping[str, Any]) -> dict[str, Any]:
         "hr_at_reference_bpm": None,
         "ef": None,
         "unavailable": None,
+        "tied": tied,
     }
     if week["computed"] == 0:
         reply["unavailable"] = "no_runs"
@@ -147,9 +321,13 @@ def weekly(
     last_sunday: date,
     *,
     rules_version: int,
+    thresholds: Mapping[str, RunThreshold] = _NO_THRESHOLDS,
+    threshold_unreadable: bool = False,
 ) -> dict[str, Any]:
     """``weeks``, ``runs`` and ``counts`` over the whole weeks ``first_monday`` to ``last_sunday``
-    (module docstring, "The week"). ``rules_version`` is the per-run summary's current version."""
+    (module docstring, "The week" and "The tied week"). ``rules_version`` is the per-run summary's
+    current version; ``thresholds`` is ``run_thresholds``' map, and ``threshold_unreadable`` says the
+    threshold could not be read at all."""
     if first_monday.weekday() != 0 or last_sunday.weekday() != 6 or last_sunday < first_monday:
         raise ValueError(
             f"the range {first_monday.isoformat()} to {last_sunday.isoformat()} is not whole Monday-to-Sunday weeks"
@@ -195,6 +373,20 @@ def weekly(
         week["band"].extend(band)
         if band:
             week["runs"] += 1
+        threshold_s_km = confidence = tied_minutes = None
+        if body["rules_version"] < rules_version:
+            week["by_threshold"][RUN_FILL] += 1
+        elif not threshold_unreadable:
+            entry = _checked_entry(session_id, thresholds.get(session_id))
+            week["by_threshold"][entry.status] += 1
+            threshold_s_km, confidence = entry.threshold_s_km, entry.confidence
+            if entry.status == TIED:
+                tied = _tied_minutes(session_id, body, entry.threshold_s_km)
+                tied_minutes = len(tied)
+                week["tied"].extend(tied)
+                if tied:
+                    week["tied_runs"].append((entry.threshold_s_km, entry.confidence))
+        if band or tied_minutes:
             decoupling = body["decoupling_pct"]
             runs.append(
                 (
@@ -208,6 +400,9 @@ def weekly(
                         "band_minutes": len(band),
                         "decoupling_pct": None if decoupling is None else round(decoupling, 1),
                         "decoupling_unavailable": body["decoupling_unavailable"],
+                        "threshold_s_km": threshold_s_km,
+                        "threshold_confidence": confidence,
+                        "tied_minutes": tied_minutes,
                     },
                 )
             )
@@ -216,7 +411,7 @@ def weekly(
         week["band_minutes"] = len(week["band"])
     runs.sort(key=lambda item: (item[0], item[1], item[2]))
     return {
-        "weeks": [_week_reply(week) for week in weeks.values()],
+        "weeks": [_week_reply(week, threshold_unreadable) for week in weeks.values()],
         "runs": [item[3] for item in runs],
         "counts": counts,
     }

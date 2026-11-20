@@ -47,6 +47,11 @@ PACE_TOL = 0.05
 #: The band, in GAP s/km: from inclusive, to exclusive (4:45-5:15/km, R3).
 BAND_FROM_S_KM = 285.0
 BAND_TO_S_KM = 315.0
+#: The threshold-tied band, as fractions of threshold speed: a steady minute of a run with
+#: threshold pace ``T`` is tied when ``T / TIED_TO_FRACTION <= pace < T / TIED_FROM_FRACTION``
+#: (80-88 % of threshold speed, F038 reference section 3, ruling R2).
+TIED_FROM_FRACTION = 0.80
+TIED_TO_FRACTION = 0.88
 #: Decoupling needs at least this many band minutes (R4).
 DECOUPLING_MIN_BAND_MINUTES = 20
 RULES_VERSION = 1
@@ -188,6 +193,14 @@ def steady_flags(blocks: Sequence[Block]) -> list[bool]:
 def in_band(pace_s_km: float) -> bool:
     """Whether a GAP pace lies in the band, from inclusive, to exclusive (R3)."""
     return BAND_FROM_S_KM <= pace_s_km < BAND_TO_S_KM
+
+
+def in_tied_band(pace_s_km: float, threshold_s_km: float) -> bool:
+    """Whether a GAP pace lies in the band tied to threshold pace ``threshold_s_km`` (F038
+    reference section 3): from ``T / 0.88`` inclusive to ``T / 0.80`` exclusive, each edge the
+    threshold divided by its fraction, in floats and unrounded (multiplying by a reciprocal gives
+    other edges for many ``T``)."""
+    return threshold_s_km / TIED_TO_FRACTION <= pace_s_km < threshold_s_km / TIED_FROM_FRACTION
 
 
 def _body(status: str) -> dict:
