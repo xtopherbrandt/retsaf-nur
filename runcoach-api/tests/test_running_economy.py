@@ -127,6 +127,33 @@ def test_a_delta_of_exactly_0_02_after_rounding_counts():
     assert out["trend"] == {"direction": "improving", "change": 0.02, "checks": [0.02, 0.02, 0.02]}
 
 
+# A delta of 0.0199999999 (10 decimals) rounds to 0.02 at 9 decimals and counts; rounded at 10 it
+# would stay 0.0199999999 and read stable. Levels are 1.0199999999 at W0, W-1 and W-2 (six, five
+# and four of them among 1.0s) against priors of 1.0 each, so all three checks see that delta and
+# W0 holds six valued weeks (medium).
+TEN_DP = 1.0199999999
+
+
+def test_a_delta_of_0_0199999999_rounds_to_0_02_and_counts():
+    assert TEN_DP - 1.0 < 0.02
+    assert round(TEN_DP - 1.0, 10) == 0.0199999999
+    assert _delta(TEN_DP, 1.0) == 0.02
+    out = economy([1.0] * 8 + [TEN_DP] * 6)
+    assert out["confidence"] == "medium"
+    assert out["trend"] == {"direction": "improving", "change": 0.02, "checks": [0.02, 0.02, 0.02]}
+
+
+def test_a_delta_of_minus_0_0199999999_rounds_to_minus_0_02_and_counts():
+    assert _delta(1.0, TEN_DP) == -0.02
+    out = economy([TEN_DP] * 8 + [1.0] * 6)
+    assert out["confidence"] == "medium"
+    assert out["trend"] == {
+        "direction": "declining",
+        "change": -0.02,
+        "checks": [-0.02, -0.02, -0.02],
+    }
+
+
 def test_ac5_three_checks_of_minus_0_02_or_less_are_declining():
     # Levels 1.30 each (W-1 has one 1.31, W-2 a 1.33 and a 1.31, among 1.30s). Priors: W0
     # median(1.33, 1.31, 1.33, 1.31) = 1.32; W-1 median(1.33, 1.31, 1.33) = 1.33; W-2
