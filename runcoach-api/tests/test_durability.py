@@ -294,6 +294,30 @@ def test_ac7_a_short_window_is_unknown():
     assert out["estimate"]["value"] == pytest.approx(-1.0, abs=1e-12)
 
 
+def test_a_race_in_a_prior_week_never_counts():
+    # The improving rows plus one race of fade 100.0 in W-14, a week in no window (W-13 .. W0)
+    # and in all three priors. P0 = six 0.0 + 100.0 -> 0.0 and P2 = six 2.0 + 100.0 -> 2.0 either
+    # way, but P1 (W-24 .. W-13) = three 0.0, three 2.0 is 1.0 without it and 2.0 with it, so a
+    # counted race would move the W-1 check from -0.4 - 1.0 = -1.4 to -0.4 - 2.0 = -2.4.
+    base = _six_weeks(-1.2, -0.8, 2.0, 2.0)
+    race = _run(-14, 100.0, tag="race", sid="prior-race")
+    without = _entry(base)
+    assert without["trend"]["checks"] == [-1.0, -1.4, -2.0]
+
+    out = _entry([*base, race])
+    assert "prior-race" not in [r["session_id"] for r in out["runs"]]
+    assert out["runs"] == without["runs"]
+    assert out["trend"] == without["trend"]
+    assert out["trend"]["direction"] == without["trend"]["direction"] == "improving"
+    assert out["runs_counted"] == without["runs_counted"]
+    assert out["estimate"] == without["estimate"]
+
+    # The same run untagged does count, so the race tag is what keeps it out.
+    counted = _entry([*base, dict(race, activity_tag=None)])
+    assert counted["trend"]["checks"] == [-1.0, _delta(-0.4, 2.0), -2.0] == [-1.0, -2.4, -2.0]
+    assert "prior-race" in [r["session_id"] for r in counted["runs"]]
+
+
 def test_no_prior_gives_unknown_with_null_change():
     out = _entry([_run(0, 1.0), _run(-1, 2.0), _run(-2, 3.0)])
     assert out["trend"] == {"direction": "unknown", "change": None, "checks": [None, None, None]}
