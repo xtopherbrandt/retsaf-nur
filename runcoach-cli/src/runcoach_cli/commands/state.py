@@ -1,5 +1,5 @@
-"""``runcoach state`` -- threshold pace, the endurance exponent, critical speed and running economy from
-``GET /state``, with the races, workouts and stretches used and excluded.
+"""``runcoach state`` -- threshold pace, the endurance exponent, critical speed, running economy and
+durability from ``GET /state``, with the races, workouts and stretches used and excluded.
 
 The first line is the estimate: ``Threshold pace 4:22/km (80 %: 4:15-4:30), high, from 2 races and 1
 workout, the last on 2026-09-30``, the interval fast end first and a zero count left out. Then one
@@ -63,7 +63,7 @@ flagged it), and the sessions that are not runs counted on one line. A body with
 ``critical_speed`` entry (an API from before it) prints a line saying so in its place, and exits 0.
 D' and the far-off excess are signed figures, rounded half away from zero.
 
-Last comes one Economy line, from the ``running_economy`` entry (F039 reference section 5), read by
+Then comes one Economy line, from the ``running_economy`` entry (F039 reference section 5), read by
 name wherever the entry sits in ``determinants``: ``Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6
 weeks), trend stable (+0.02, -0.01, +0.04)``, the level and the three trend checks (W0 first) at two
 decimals as Python's float formatting gives them, the checks signed, a check that prints as zero
@@ -71,7 +71,21 @@ printed ``0.00`` and a null check ``n/a``; the band is the entry's, its edges as
 half up. Unavailable, the line says why: ``Economy: not enough easy-pace running lately (2 of 6
 weeks)``, ``Economy: not computable (a value is not finite)`` or ``Economy: saved rows
 unreadable``, and an unknown reason prints as served. A body with no ``running_economy`` entry (an
-API from before it) ends with ``Economy: not served by this API; update it and restart``, and exits 0.
+API from before it) prints ``Economy: not served by this API; update it and restart`` in its place.
+
+Last comes one Durability line, from the ``durability`` entry (F040 reference section 5), read by
+name wherever the entry sits in ``determinants``: ``Durability 0.2 % late-run fade (low, emerging, 4
+long runs in 12 weeks), trend unknown (n/a, n/a, n/a)``, the level (the median late-run fade) and
+the three trend checks (W0 first) at one decimal as Python's float formatting gives them, the checks
+signed, a value or check that prints as zero printed ``0.0`` and a null check ``n/a``; with
+``not_filled`` above zero, ``, 1 not filled`` follows the run count inside the brackets, and
+``emerging`` is named only when the entry serves it true. Unavailable, the line says why:
+``Durability: not enough long runs lately (2 in 12 weeks)`` (the served ``runs_counted``),
+``Durability: 1 long run not filled; run runcoach response fill`` (the served ``not_filled``,
+``3 long runs`` when plural), ``Durability: not computable (a value is not finite)`` or
+``Durability: saved rows unreadable``, and an unknown reason prints as served. A body with no
+``durability`` entry (an API from before it) ends with ``Durability: not served by this API; update
+it and restart``, and exits 0.
 
 Dates print in the response's ``timezone`` (the API's ``athlete_timezone``), not the computer's.
 Paces and durations are rounded half up, as ``runcoach sessions`` rounds them. ``--as-of`` is sent
@@ -275,6 +289,25 @@ ECONOMY_UNAVAILABLE_LINES = {
     "rows_unreadable": "Economy: saved rows unreadable",
 }
 ECONOMY_NOT_SERVED_LINE = "Economy: not served by this API; update it and restart"
+
+DURABILITY_DETERMINANT = "durability"
+
+# The level is read over the last 12 local weeks, W-11 .. W0 (F040 reference section 3).
+DURABILITY_WEEKS = 12
+DURABILITY_LABELS = ("low",)
+DURABILITY_TRENDS = ("improving", "stable", "declining", "unknown")
+DURABILITY_CHECKS = 3
+
+# Each unavailable reason's line (F040 reference section 5). ``{counted}`` is the served
+# ``runs_counted`` and ``{runs}`` the served ``not_filled`` with its noun. A reason not listed
+# prints as served after ``Durability unavailable: ``.
+DURABILITY_UNAVAILABLE_LINES = {
+    "too_few_runs": "Durability: not enough long runs lately ({counted} in " + str(DURABILITY_WEEKS) + " weeks)",
+    "run_fill": "Durability: {runs} not filled; run runcoach response fill",
+    "estimate_not_finite": "Durability: not computable (a value is not finite)",
+    "rows_unreadable": "Durability: saved rows unreadable",
+}
+DURABILITY_NOT_SERVED_LINE = "Durability: not served by this API; update it and restart"
 
 
 def _number(value: Any, what: str) -> float:
@@ -813,6 +846,71 @@ def _economy_line(det: dict) -> str:
     )
 
 
+def _one_place(value: float, signed: bool = False) -> str:
+    """``value`` at 1 decimal as Python's float formatting gives it, signed when asked; one that
+    prints as zero prints ``0.0``, never ``-0.0`` or ``+0.0``."""
+    printed = f"{value:+.1f}" if signed else f"{value:.1f}"
+    return "0.0" if printed in ("-0.0", "+0.0") else printed
+
+
+def _served_count(det: dict, key: str) -> int:
+    """The served ``key`` as a whole number of 0 or more; a bool, a float or a string is malformed."""
+    count = det[key]
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise ValueError(f"{key} is not a whole number of 0 or more")
+    return count
+
+
+def _durability_line(det: dict) -> str:
+    """The Durability line for a ``durability`` entry (F040 reference section 5)."""
+    trend = det["trend"]
+    if not isinstance(trend, dict):
+        raise ValueError("trend is not an object")
+    emerging = det["emerging"]
+    if not isinstance(emerging, bool):
+        raise ValueError("emerging is not true or false")
+    estimate = det["estimate"]
+    reason = det["unavailable"]
+    if estimate is None:
+        if not isinstance(reason, str):
+            raise ValueError("no durability estimate and no unavailable reason")
+        if reason == "too_few_runs":
+            return DURABILITY_UNAVAILABLE_LINES[reason].format(counted=_served_count(det, "runs_counted"))
+        if reason == "run_fill":
+            not_filled = _served_count(det, "not_filled")
+            if not_filled == 0:
+                raise ValueError("run_fill with no run not filled")
+            return DURABILITY_UNAVAILABLE_LINES[reason].format(runs=_count(not_filled, "long run"))
+        if reason in DURABILITY_UNAVAILABLE_LINES:
+            return DURABILITY_UNAVAILABLE_LINES[reason]
+        return f"Durability unavailable: {_printable(reason)}."
+    if reason is not None:
+        raise ValueError("a durability estimate with an unavailable reason")
+    if not isinstance(estimate, dict):
+        raise ValueError("estimate is not an object")
+    value = _number(estimate["value"], "value")
+    label = estimate["confidence"]
+    if label not in DURABILITY_LABELS:
+        raise ValueError("confidence is not low")
+    direction = trend["direction"]
+    if direction not in DURABILITY_TRENDS:
+        raise ValueError("direction is not improving, stable, declining or unknown")
+    checks = trend["checks"]
+    if not isinstance(checks, list) or len(checks) != DURABILITY_CHECKS:
+        raise ValueError(f"checks is not a list of {DURABILITY_CHECKS}")
+    words = ["n/a" if c is None else _one_place(_number(c, "check"), signed=True) for c in checks]
+    brackets = [label] + (["emerging"] if emerging else []) + [
+        f"{_count(_served_count(det, 'runs_counted'), 'long run')} in {DURABILITY_WEEKS} weeks"
+    ]
+    not_filled = _served_count(det, "not_filled")
+    if not_filled:
+        brackets.append(f"{not_filled} not filled")
+    return (
+        f"Durability {_one_place(value)} % late-run fade ({', '.join(brackets)}), trend {direction} "
+        f"({', '.join(words)})"
+    )
+
+
 def render(body: Any) -> list[str]:
     """The lines for a ``GET /state`` body, or raise ``KeyError``/``TypeError``/``ValueError`` (or
     ``ZoneInfoNotFoundError``/``OverflowError``/``OSError``) on a body that cannot be read."""
@@ -832,6 +930,10 @@ def render(body: Any) -> list[str]:
         lines.append(CS_NOT_SERVED_LINE)
     economy = [d for d in body["determinants"] if isinstance(d, dict) and d.get("name") == ECONOMY_DETERMINANT]
     lines.append(_economy_line(economy[0]) if economy else ECONOMY_NOT_SERVED_LINE)
+    durability = [
+        d for d in body["determinants"] if isinstance(d, dict) and d.get("name") == DURABILITY_DETERMINANT
+    ]
+    lines.append(_durability_line(durability[0]) if durability else DURABILITY_NOT_SERVED_LINE)
     return lines
 
 
@@ -884,8 +986,8 @@ def state(
         "default now.",
     ),
 ) -> None:
-    """Show threshold pace, the endurance exponent, critical speed and running economy, with what
-    each used and left out.
+    """Show threshold pace, the endurance exponent, critical speed, running economy and durability,
+    with what each used and left out.
 
     Threshold pace is estimated from your tagged races and threshold workouts.
 
@@ -919,10 +1021,16 @@ def state(
     normally reads a little faster. Each stretch is listed, kept or dropped, with the sessions left
     out.
 
-    Last, one Economy line: the median weekly efficiency (EF) of your running at 4:45-5:15/km
+    Then one Economy line: the median weekly efficiency (EF) of your running at 4:45-5:15/km
     grade-adjusted over the last 6 weeks, from 3 valued weeks on (low with 3 or 4, medium with 5 or
     6), and its trend with the three weekly checks against the 6 weeks before, n/a where one is
     missing. With fewer than 3 valued weeks it says not enough easy-pace running lately.
+
+    Last, one Durability line (emerging, always low): the median late-run fade of your long runs
+    (90 minutes or more, not tagged Race) over the last 12 weeks, in percent, from 3 runs on, and
+    its trend with the three weekly checks against the 12 weeks before, n/a where one is missing.
+    A long run whose saved row is on older rules counts as not filled; runcoach response fill
+    refills it. With fewer than 3 runs it says not enough long runs lately.
 
     This is the training state; for whether the API is running, see runcoach status.
     """

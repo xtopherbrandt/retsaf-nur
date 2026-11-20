@@ -6,11 +6,13 @@ compared are F024 reference section 6's, with F026 reference section 5's workout
 weights and F027 reference section 5's admission after the date (``(tag)``, ``(name Progression
 Run)``, ``(tag, name Goal Pace Run)``) and its ``no_sustained_work`` reason in words.
 
-The bodies here serve no ``riegel_exponent``, ``critical_speed`` or ``running_economy`` entry, so
-every output ends with ``TAIL``: ``OLDER_API_LINE`` (F029 reference section 6),
-``CS_OLDER_API_LINE`` (F033 reference section 6) and ``ECONOMY_OLDER_API_LINE`` (F039 reference
-section 5); the endurance exponent block is ``test_state_riegel.py``'s, the critical speed block
-``test_state_critical_speed.py``'s and the Economy line ``test_state_economy.py``'s.
+The bodies here serve no ``riegel_exponent``, ``critical_speed``, ``running_economy`` or
+``durability`` entry, so every output ends with ``TAIL``: ``OLDER_API_LINE`` (F029 reference
+section 6), ``CS_OLDER_API_LINE`` (F033 reference section 6), ``ECONOMY_OLDER_API_LINE`` (F039
+reference section 5) and the durability older-API line (F040 reference section 5); the endurance
+exponent block is ``test_state_riegel.py``'s, the critical speed block
+``test_state_critical_speed.py``'s, the Economy line ``test_state_economy.py``'s and the
+Durability line ``test_state_durability.py``'s.
 """
 
 from __future__ import annotations
@@ -32,9 +34,10 @@ runner = CliRunner()
 OLDER_API_LINE = "Endurance exponent: not served by this API; update it and restart"
 CS_OLDER_API_LINE = "Critical speed: not served by this API; update it and restart"
 ECONOMY_OLDER_API_LINE = "Economy: not served by this API; update it and restart"
-# What every output here ends with: the bodies serve no riegel_exponent, critical_speed or
-# running_economy entry. Every assertion on the end of the output compares against it.
-TAIL = [OLDER_API_LINE, CS_OLDER_API_LINE, ECONOMY_OLDER_API_LINE]
+DURABILITY_OLDER_API_LINE = "Durability: not served by this API; update it and restart"
+# What every output here ends with: the bodies serve no riegel_exponent, critical_speed,
+# running_economy or durability entry. Every assertion on the end of the output compares against it.
+TAIL = [OLDER_API_LINE, CS_OLDER_API_LINE, ECONOMY_OLDER_API_LINE, DURABILITY_OLDER_API_LINE]
 
 PARAMETERS = {
     "typical_error": 0.025,

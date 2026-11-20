@@ -3,7 +3,8 @@
 Every test runs the real command against ``install_mock_client``'s fake API, with bodies built by
 hand and shaped as the API's ``RunningEconomyDeterminant`` serves them. The threshold entry is the
 unavailable one and no ``riegel_exponent`` or ``critical_speed`` entry is served unless a test says
-so, so the output is the threshold line, the two older-API lines and then the Economy line. The
+so, so the output is the threshold line, the two older-API lines, the Economy line and then the
+durability older-API line (no ``durability`` entry is served). The
 lines compared are F039 reference section 5's, written from its text; AC9's figures are the
 athlete's 2026-11-20 row of that reference's section 6 (1.364 from 3 of 6 weeks, checks +0.024,
 -0.013, +0.037).
@@ -79,6 +80,9 @@ THRESHOLD_UNAVAILABLE = {
 RIEGEL_OLDER_API_LINE = "Endurance exponent: not served by this API; update it and restart"
 CS_OLDER_API_LINE = "Critical speed: not served by this API; update it and restart"
 ECONOMY_OLDER_API_LINE = "Economy: not served by this API; update it and restart"
+# The bodies here serve no durability entry, so every output ends with this line after the Economy
+# line; the Durability line is test_state_durability.py's.
+DURABILITY_OLDER_API_LINE = "Durability: not served by this API; update it and restart"
 
 AC9_LINE = "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.02, -0.01, +0.04)"
 
@@ -156,11 +160,13 @@ def _all_lines(install_mock_client, body: Any) -> list[str]:
 
 
 def _economy_lines(install_mock_client, body: Any) -> list[str]:
-    """The lines after the threshold line and the two older-API lines; the command must exit 0."""
+    """The lines after the threshold line and the two older-API lines, without the durability
+    older-API line that ends every output here; the command must exit 0."""
     lines = _all_lines(install_mock_client, body)
     assert lines[0].startswith("Threshold pace unavailable: "), "\n".join(lines)
     assert lines[1:3] == [RIEGEL_OLDER_API_LINE, CS_OLDER_API_LINE], "\n".join(lines)
-    return lines[3:]
+    assert lines[-1] == DURABILITY_OLDER_API_LINE, "\n".join(lines)
+    return lines[3:-1]
 
 
 def _refused(install_mock_client, body: Any) -> None:
@@ -312,8 +318,8 @@ def _cs_unavailable() -> dict[str, Any]:
 
 
 def test_the_economy_line_follows_the_critical_speed_lines(install_mock_client) -> None:
-    """The entry is read by name: served first in ``determinants``, its line still prints last,
-    after the critical speed block."""
+    """The entry is read by name: served first in ``determinants``, its line still prints after the
+    critical speed block (and before the durability line)."""
     body = _body(_economy(), first=True)
     body["determinants"].append(_cs_unavailable())
     lines = _all_lines(install_mock_client, body)
@@ -321,6 +327,7 @@ def test_the_economy_line_follows_the_critical_speed_lines(install_mock_client) 
         RIEGEL_OLDER_API_LINE,
         "Critical speed unavailable: no run in the 90 days to 2026-11-20 could be read",
         AC9_LINE,
+        DURABILITY_OLDER_API_LINE,
     ], "\n".join(lines)
 
 

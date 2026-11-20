@@ -50,9 +50,10 @@ THRESHOLD_UNAVAILABLE = {
 RIEGEL_OLDER_API_LINE = "Endurance exponent: not served by this API; update it and restart"
 CS_OLDER_API_LINE = "Critical speed: not served by this API; update it and restart"
 ECONOMY_OLDER_API_LINE = "Economy: not served by this API; update it and restart"
-# What every output here ends with: the bodies serve no running_economy entry. Every assertion on
-# the end of the output compares against it.
-TAIL = [ECONOMY_OLDER_API_LINE]
+DURABILITY_OLDER_API_LINE = "Durability: not served by this API; update it and restart"
+# What every output here ends with: the bodies serve no running_economy or durability entry. Every
+# assertion on the end of the output compares against it.
+TAIL = [ECONOMY_OLDER_API_LINE, DURABILITY_OLDER_API_LINE]
 CS_LOW_LINE = (
     "No short race among the stretches kept: critical speed likely reads slow, as training stretches are "
     "rarely all-out; one short race (30 minutes or less, tagged Race, with its stretch kept) would raise "

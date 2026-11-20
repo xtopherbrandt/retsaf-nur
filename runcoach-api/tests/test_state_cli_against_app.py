@@ -40,9 +40,12 @@ stores six flat synthetic runs, one per stretch length, so the served entry has 
 ``test_a_held_fit_prints_against_the_app`` tags the 720 s and 1200 s ones Race, so the fit is held
 at ``medium`` and the held line of F034 reference section 4 prints.
 
-Then comes the Economy line (F039 reference section 5): these stores value none of the last 6
-weeks, so every output ends with ``TAIL``; ``test_the_economy_line_against_the_app`` writes saved
-response rows for six weeks so the served entry has a level and a check.
+Then comes the Economy line (F039 reference section 5) and last the Durability line (F040
+reference section 5): these stores value none of the last 6 weeks and hold no run of 90 minutes or
+more, so every output ends with ``TAIL``; ``test_the_economy_line_against_the_app`` writes saved
+response rows for six weeks so the served entry has a level and a check, and
+``test_the_durability_line_against_the_app`` writes long runs with saved fades so the durability
+entry has a level.
 """
 
 from __future__ import annotations
@@ -79,10 +82,15 @@ RIEGEL_NO_RACES = [
     "Mark a race as Race in Garmin Connect and run runcoach sync tags --since <its date>",
 ]
 
-# What every output here but the economy test's ends with: the Economy line the real app serves on
-# these stores, which value none of the last 6 weeks, so the entry is too_few_weeks with 0 of 6
-# weeks (F039 reference section 5). Every assertion on the end of the output compares against it.
-TAIL = ["Economy: not enough easy-pace running lately (0 of 6 weeks)"]
+# What every output here but the economy and durability tests' ends with: the Economy line the
+# real app serves on these stores, which value none of the last 6 weeks, so the entry is
+# too_few_weeks with 0 of 6 weeks (F039 reference section 5), and the Durability line, since they
+# hold no run of 90 minutes or more, so the entry is too_few_runs with 0 runs (F040 reference
+# section 5). Every assertion on the end of the output compares against it.
+TAIL = [
+    "Economy: not enough easy-pace running lately (0 of 6 weeks)",
+    "Durability: not enough long runs lately (0 in 12 weeks)",
+]
 
 
 def _load_support(name: str):
@@ -635,6 +643,97 @@ def test_the_economy_line_against_the_app(cli_against_app: TestClient, _no_netwo
     result = _run("state")
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
-    assert lines[-1] == "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend unknown (+0.04, n/a, n/a)", result.stdout
+    assert lines[-2:] == [
+        "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend unknown (+0.04, n/a, n/a)",
+        TAIL[-1],
+    ], result.stdout
     assert sum(line.startswith("Economy") for line in lines) == 1, result.stdout
+    assert _no_network == []
+
+
+def _store_long_run(session_id: str, start: datetime, body: dict[str, Any]) -> None:
+    """A 100-minute running session at ``start`` whose saved response row is ``body`` (as
+    ``test_durability_route.py`` stores one): persisted with no records, a timer and a summary, and
+    its row then written over."""
+    session = Session(
+        session_id=session_id,
+        sport="running",
+        source_vendor="garmin",
+        start_time=start.isoformat(),
+        source_device="fr945",
+        timer_time_s=6000.0,
+        summary={"distance_m": 20000.0, "duration_s": 6000.0},
+    )
+    conn = db.get_connection()
+    try:
+        db.init_schema(conn)
+        db.persist(conn, session, [], [], {})
+        db._write_session_response(conn, session_id, body)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _fade_body(fade_pct: float | None, *, rules_version: int = steady_response.RULES_VERSION) -> dict[str, Any]:
+    """A ``computed`` body with no band minutes, carrying ``fade_pct`` on the current rules; on an
+    older rules version it carries no fade keys (a row ``runcoach response fill`` refills)."""
+    body: dict[str, Any] = {
+        "rules_version": rules_version,
+        "status": "computed",
+        "steady": [],
+        "steady_minutes": 0,
+        "band_minutes": 0,
+        "band": [],
+        "decoupling_pct": None,
+        "decoupling_unavailable": "too_few_band_minutes",
+    }
+    if rules_version < steady_response.RULES_VERSION:
+        del body["steady"]
+        return body
+    body["fade"] = {
+        "fade_pct": fade_pct,
+        "ef_first": 1.40,
+        "ef_final": 1.33,
+        "minutes_first": 8,
+        "minutes_final": 12,
+        "minutes_total": 100,
+        "median_steady_gap_s_km": 300.0,
+    }
+    body["fade_unavailable"] = None
+    return body
+
+
+def test_the_durability_line_against_the_app(cli_against_app: TestClient, _no_network: list[Any]) -> None:
+    """Four long runs in W-9, W-6, W-3 and W0 with saved fades 2.0, -1.2, 3.0 and 0.4, and a fifth in
+    W-2 on the previous rules version. Worked by hand (F040 reference section 3): the level is the
+    median of the four fades, (0.4 + 2.0) / 2 = 1.2, from 4 runs with 1 not filled; no run sits in
+    the 12 weeks before W-11, so every prior is none, the checks null and the direction ``unknown``.
+    The command prints the Durability line last, from the real app's entry."""
+    for k, pct in ((9, 2.0), (6, -1.2), (3, 3.0), (0, 0.4)):
+        _store_long_run(f"s-durability-w{k}", (ECONOMY_W0 + timedelta(weeks=-k, days=1)).replace(hour=15), _fade_body(pct))
+    _store_long_run(
+        "s-durability-older",
+        (ECONOMY_W0 + timedelta(weeks=-2, days=1)).replace(hour=15),
+        _fade_body(None, rules_version=steady_response.RULES_VERSION - 1),
+    )
+
+    body = cli_against_app.get("/state").json()
+    [durability] = [d for d in body["determinants"] if d["name"] == "durability"]
+    print(f"  served durability {durability}")
+    assert durability["unavailable"] is None
+    assert (durability["estimate"]["value"], durability["runs_counted"], durability["not_filled"]) == (
+        pytest.approx(1.2, abs=1e-9),
+        4,
+        1,
+    )
+    assert durability["trend"] == {"direction": "unknown", "change": None, "checks": [None, None, None]}
+
+    result = _run("state")
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert lines[-1] == (
+        "Durability 1.2 % late-run fade (low, emerging, 4 long runs in 12 weeks, 1 not filled), trend unknown "
+        "(n/a, n/a, n/a)"
+    ), result.stdout
+    assert sum(line.startswith("Durability") for line in lines) == 1, result.stdout
     assert _no_network == []

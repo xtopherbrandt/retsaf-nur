@@ -62,9 +62,10 @@ PARAMETERS = {
 OLDER_API_LINE = "Endurance exponent: not served by this API; update it and restart"
 CS_OLDER_API_LINE = "Critical speed: not served by this API; update it and restart"
 ECONOMY_OLDER_API_LINE = "Economy: not served by this API; update it and restart"
-# What every output here ends with: the bodies serve no critical_speed or running_economy entry.
-# Every assertion on the end of the output compares against it.
-TAIL = [CS_OLDER_API_LINE, ECONOMY_OLDER_API_LINE]
+DURABILITY_OLDER_API_LINE = "Durability: not served by this API; update it and restart"
+# What every output here ends with: the bodies serve no critical_speed, running_economy or
+# durability entry. Every assertion on the end of the output compares against it.
+TAIL = [CS_OLDER_API_LINE, ECONOMY_OLDER_API_LINE, DURABILITY_OLDER_API_LINE]
 TAGGING_LINE = "Mark a race as Race in Garmin Connect and run runcoach sync tags --since <its date>"
 POPULATION = "Endurance exponent b 1.06 (population default, 80 %: 0.996 to 1.124), low: "
 
