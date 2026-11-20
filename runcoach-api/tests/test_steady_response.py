@@ -564,3 +564,15 @@ def test_band_minutes_keep_their_unrounded_hr_through_the_served_week():
     week = reply["weeks"][0]
     print(f"[slice compared] week={week}")
     assert week["hr_at_reference_bpm"] == 145.4
+
+
+def test_the_tied_band_edges_are_divided_not_multiplied_by_a_reciprocal():
+    # At T 243 the two forms of the from edge differ by one ulp: 243 / 0.88 is 276.1363636363636 and
+    # 243 * (1 / 0.88) is 276.1363636363637. A pace exactly on the divided edge is in the band.
+    t = 243.0
+    edge = t / SR.TIED_TO_FRACTION
+    reciprocal = t * (1 / SR.TIED_TO_FRACTION)
+    print(f"[slice compared] divided={edge!r} reciprocal={reciprocal!r}")
+    assert edge == 276.1363636363636 and reciprocal > edge
+    assert SR.in_tied_band(276.1363636363636, t)
+    assert not SR.in_tied_band(math.nextafter(edge, 0.0), t)

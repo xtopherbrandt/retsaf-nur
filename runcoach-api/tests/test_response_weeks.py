@@ -15,6 +15,7 @@ minutes, and the zone UTC.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import statistics
 from datetime import date, datetime, timedelta
@@ -648,6 +649,22 @@ def test_f038_ac2_a_non_finite_estimate_is_no_threshold():
     assert entry == RunThreshold("no_threshold", None, None)
 
 
+def test_run_thresholds_a_non_finite_error_alone_is_no_threshold(monkeypatch):
+    # Real rows cannot give a non-finite error with a finite interval (error is sqrt(P) and the
+    # interval's ends are z sqrt(P) from x), so the seam is patched: the real two-race estimate
+    # with only its error replaced.
+    real = estimate(_two_races(), AC2_START - US)
+    assert real.confidence == "medium"
+    for bad in (math.inf, math.nan):
+        patched = dataclasses.replace(real, error=bad)
+        monkeypatch.setattr(rw.threshold_pace, "estimate", lambda rows, as_of, p=patched: p)
+        sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
+        entry = run_thresholds(sessions, _two_races(), rules_version=V2)["run"]
+        print(f"[slice compared] error={bad!r} value={patched.value!r} entry={entry}")
+        assert all(math.isfinite(n) for n in (patched.value, patched.interval_low, patched.interval_high))
+        assert entry == RunThreshold("no_threshold", None, None)
+
+
 def test_run_thresholds_low_keeps_the_value_and_none_has_none():
     sessions = [
         _session("late", (AC2_START + timedelta(days=60)).isoformat(), _v2([300.0])),
@@ -822,6 +839,22 @@ def test_f038_ac7_a_v1_row_waits_for_the_fill():
     fixed = {k: v for k, v in week.items() if k != "tied"}
     assert fixed == {k: v for k, v in before["weeks"][0].items() if k != "tied"}
     assert fixed["band_minutes"] == 9
+
+
+def test_run_fill_is_named_before_no_threshold():
+    # Under 10 tied minutes, no tied and no threshold_low run: a v1 run and a run with no
+    # threshold. Both run_fill and no_threshold hold; run_fill comes first.
+    sessions = [
+        _session("v1", "2026-01-05T07:00:00+00:00", _computed([140] * 4, rules_version=1)),
+        _session("none", "2026-01-07T07:00:00+00:00", _v2([305.0] * 5)),
+    ]
+    thresholds = {"none": RunThreshold("no_threshold", None, None)}
+    result = weekly(sessions, UTC, MON, SUN, rules_version=V2, thresholds=thresholds)
+    tied = result["weeks"][0]["tied"]
+    print(f"[slice compared] tied={tied}")
+    assert tied["runs_by_threshold"] == {**NO_FILL, "no_threshold": 1, "run_fill": 1}
+    assert tied["minutes"] == 0
+    assert tied["unavailable"] == "run_fill"
 
 
 def test_f038_ac7_ten_or_more_tied_minutes_serve_beside_run_fill():
