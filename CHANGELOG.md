@@ -6,7 +6,7 @@
 
 F038, F039 and F040: `runcoach response` gains a second band tied to threshold pace, and
 `GET /state` and `runcoach state` gain two determinants read from the saved run summaries,
-running economy and durability. They are stored and shown only: nothing reads the two entries
+running economy and durability. They are computed on read and shown only: nothing reads the two entries
 yet, so the pace target's economy and durability adjustments stay off and the goal projection still
 lists `no_economy_adjustment` and `no_durability_adjustment`. As with the F037 values, a single week
 or run is not a verdict.
@@ -33,8 +33,10 @@ an API older than this release the tied columns are left out and the table is fo
 
 `GET /metrics/response` serves the tied band beside the fixed one: `tied_band`, each week's `tied`,
 `tied_unavailable`, and on each run its threshold, the threshold's confidence and its tied minutes.
-It reads the threshold rows once per request, so `GET /metrics/response` takes about 0.8 s longer per
-read (0.82-0.84 s measured for those rows on a copy of the athlete's store).
+It reads the threshold rows once per request, and that read recomputes the session features of
+every threshold workout and every 20-60 minute race on each request, so the cost grows with their
+number (about 0.3-0.4 s each on a fixture store). At the release demo `GET /metrics/response` took
+2.6-2.7 s per read on a copy of the athlete's store.
 
 **Running economy.** `runcoach state` prints an Economy line after critical speed, for example
 
@@ -46,15 +48,17 @@ weeks before; it reads `improving` or `declining` only when the change is 0.02 o
 weekly checks in a row (this week, last week and the week before), and the three changes print in
 the brackets, this week first. Confidence is `medium` with 5 or 6 valued weeks and `low` with 3 or
 4, never `high`. With fewer than 3 valued weeks the line reads
-`Economy: not enough easy-pace running lately (2 of 6 weeks)`. Economy reads the weekly values
-already saved, so it needs no fill.
+`Economy: not enough easy-pace running lately (2 of 6 weeks)`. Economy reads the weekly values of
+the saved summaries, older rules included, so it needs no fill once every run has a summary; a run
+with no saved summary adds nothing to it until `runcoach response fill` saves one (see the migration
+below).
 
 **Durability.** After the Economy line, `runcoach state` prints a Durability line, for example
 
     Durability 2.0 % late-run fade (low, emerging, 3 long runs in 12 weeks), trend improving (-1.0, -1.4, -2.0)
 
 The fade is saved with each run of 90 minutes or more of timer time recorded at 1 Hz with a chest
-strap: the efficiency of the run's first third against its final third, as a percentage of the
+strap (the run's summary duration stands in when its timer time is missing): the efficiency of the run's first third against its final third, as a percentage of the
 first, so a positive fade means the run ended less efficient than it began. It reads only
 equal-pace minutes, the steady minutes within 5 % of the run's median steady hill-adjusted pace, and
 each third needs at least 5 of them. The thirds are cut on the run's elapsed time, pauses included.
@@ -106,14 +110,22 @@ needs to be run; restart `runcoach-api` after updating.
 
 First restart `runcoach-api serve`: a server that is already running keeps the old code until it
 restarts (the athlete's server runs the editable install), and serves neither the tied band nor the
-two entries. Then run `runcoach response fill` once, against the restarted API: it rewrites every
-saved summary to the new rules (rules version 2), adding the steady minutes and, on long runs, the
-fade. It takes about 3 minutes on a store of about 1,750 runs (measured at planning: 154 s for the
-fill before this release, plus about 0.27 s for each of the 87 long strap runs); the release demo
-confirms the figure. Running it again saves the same rows. Until the fill, the tied columns say
-`run fill` and the Durability line says how many long runs are not filled, either inside its
-brackets (`1 not filled`) or, when too few filled runs remain, as
-`Durability: 3 long runs not filled; run runcoach response fill`. Economy needs no fill.
+two entries. Then run `runcoach response fill` once, against the restarted API: it saves every
+running session's summary under the new rules (rules version 2), writing one for each run that has
+none and rewriting each older one, adding the steady minutes and, on long runs, the fade. At the
+release demo it took 163 s on a copy of the athlete's store (1,758 runs); a second run took 127 s
+and saved the same rows. Until the fill:
+
+- a week holding a summary saved under the older rules prints `run fill` in the tied columns; a
+  week whose runs have no saved summary prints blank tied columns and the note
+  `N runs not saved; run runcoach response fill`;
+- Economy counts only the weeks whose runs have a saved summary, so a store with few saved
+  summaries reads, for example, `Economy: not enough easy-pace running lately (0 of 6 weeks)`;
+- Durability counts a long run saved under the older rules as not filled, inside its brackets
+  (`1 not filled`) or, when too few filled runs remain, as
+  `Durability: 3 long runs not filled; run runcoach response fill`; a long run with no saved
+  summary is not counted at all, so a store with none saved reads
+  `Durability: not enough long runs lately (0 in 12 weeks)`.
 
 The new fields are additive: `contracts/openapi.yaml` `info.version` stays `0.7.0-draft`.
 

@@ -21,8 +21,8 @@ states, it also reads the constant from the module that holds the rule (``steady
 the CLI's own function, so a changed rule fails here until the CHANGELOG follows it.
 
 **What this file does not show.** It pins words, not their truth on the athlete's runs. The fill
-time and the added read time are those measured on a copy of the store at planning; whether the
-release gives them is the release demo's to show.
+time and the read time are those measured on a copy of the athlete's store at the release demo; a
+later store gives other figures.
 """
 
 from __future__ import annotations
@@ -108,27 +108,52 @@ def test_the_migration_says_to_restart_the_api_then_fill_once():
     assert steady_response.RULES_VERSION == 2
     assert "rules version 2" in migration
     assert "adding the steady minutes and, on long runs, the fade" in migration
-    # Until the fill: the tied columns and the durability line, as the CLI prints them.
+    # The fill saves a summary for each run that has none, not only the older ones.
+    assert "writing one for each run that has none and rewriting each older one" in migration
+    # Until the fill: the tied columns and the durability line, as the CLI prints them, on a store
+    # with older-rules summaries and on one whose runs have no summary at all.
     assert TIED_PHRASES["run_fill"] == "run fill"
-    assert "the tied columns say `run fill`" in migration
+    assert "a week holding a summary saved under the older rules prints `run fill` in the tied columns" in migration
+    assert "a week whose runs have no saved summary prints blank tied columns" in migration
+    assert "`N runs not saved; run runcoach response fill`" in migration
     line = state_cli.DURABILITY_UNAVAILABLE_LINES["run_fill"].format(runs="3 long runs")
     assert f"`{line}`" in migration
+    assert "a long run with no saved summary is not counted at all" in migration
+    line = state_cli.DURABILITY_UNAVAILABLE_LINES["too_few_runs"].format(counted=0)
+    assert f"`{line}`" in migration
+    assert "Economy counts only the weeks whose runs have a saved summary" in migration
+    line = state_cli.ECONOMY_UNAVAILABLE_LINES["too_few_weeks"].format(valued=0)
+    assert f"`{line}`" in migration
+    # The fill is needed for economy too on a store whose runs have no summary.
+    assert "Economy needs no fill" not in migration
+
+
+def test_the_changelog_says_economy_needs_no_fill_only_once_every_run_has_a_summary():
+    section = _flat(_section())
+    assert "so it needs no fill once every run has a summary" in section
+    assert "a run with no saved summary adds nothing to it until `runcoach response fill` saves one" in section
+    assert "Economy reads the weekly values already saved, so it needs no fill." not in section
 
 
 def test_the_migration_states_the_fill_time_beside_the_store_size():
     migration = _flat(_migration())
-    assert "about 3 minutes on a store of about 1,750 runs" in migration
-    # Where the figure comes from, and that the demo confirms it.
-    assert "154 s for the fill before this release" in migration
-    assert "about 0.27 s for each of the 87 long strap runs" in migration
-    assert "the release demo confirms" in migration
+    # The release demo's measure on a copy of the athlete's store, and the second run's.
+    assert "At the release demo it took 163 s on a copy of the athlete's store (1,758 runs)" in migration
+    assert "a second run took 127 s and saved the same rows" in migration
+    assert "the release demo confirms" not in migration
 
 
-def test_the_changelog_states_the_added_read_time_per_response_read():
+def test_the_changelog_states_the_read_time_per_response_read_as_it_grows():
     section = _flat(_section())
-    assert "`GET /metrics/response` takes about 0.8 s longer per read" in section
-    assert "0.82-0.84 s" in section
     assert "threshold rows once per request" in section
+    # The cost is not a fixed figure: it grows with the threshold workouts and in-band races.
+    assert (
+        "recomputes the session features of every threshold workout and every 20-60 minute race on each request"
+        in section
+    )
+    assert "so the cost grows with their number" in section
+    assert "At the release demo `GET /metrics/response` took 2.6-2.7 s per read on a copy of the athlete's store" in section
+    assert "0.8 s" not in section and "0.82-0.84 s" not in section
 
 
 # ---------------------------------------------------------------------------------------------
@@ -201,6 +226,9 @@ def test_the_changelog_states_the_durability_rule_races_out_and_quotes_its_line(
     assert long_run_fade.LONG_RUN_S == 5400 and long_run_fade.EQUAL_PACE_TOL == 0.05
     assert long_run_fade.MIN_THIRD_MINUTES == 5
     assert "each run of 90 minutes or more of timer time recorded at 1 Hz with a chest strap" in section
+    # long_run_fade.long_enough falls back to the summary duration when the timer is not a number.
+    assert long_run_fade.long_enough(None, 5400.0) and not long_run_fade.long_enough(None, 5399.0)
+    assert "(the run's summary duration stands in when its timer time is missing)" in section
     assert "steady minutes within 5 % of the run's median steady hill-adjusted pace" in section
     assert "each third needs at least 5 of them" in section
     assert "The thirds are cut on the run's elapsed time" in section
@@ -240,6 +268,9 @@ def test_the_changelog_states_the_durability_rule_races_out_and_quotes_its_line(
 def test_the_changelog_says_nothing_reads_the_two_entries_yet():
     section = _flat(_section())
     assert "nothing reads the two entries yet" in section
+    # The tied band and the two entries are computed on read; only the per-run minutes are saved.
+    assert "They are computed on read and shown only" in section
+    assert "They are stored and shown only" not in section
     for assumption in ("no_economy_adjustment", "no_durability_adjustment"):
         assert assumption in pace_target.ASSUMPTIONS, assumption
         assert f"`{assumption}`" in section, assumption
