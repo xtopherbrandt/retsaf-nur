@@ -213,7 +213,7 @@ def test_the_changelog_states_the_economy_rule_and_quotes_its_line():
         "band": {"from_s_km": 285, "to_s_km": 315},
     }
     line = state_cli._economy_line(entry)
-    assert line == "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.02, -0.01, +0.04)"
+    assert line == "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.024, -0.013, +0.037)"
     assert "    " + line in _section().splitlines()
     short = state_cli.ECONOMY_UNAVAILABLE_LINES["too_few_weeks"].format(valued=2)
     assert f"`{short}`" in section
@@ -256,7 +256,7 @@ def test_the_changelog_states_the_durability_rule_races_out_and_quotes_its_line(
     }
     line = state_cli._durability_line(entry)
     assert line == (
-        "Durability 2.0 % late-run fade (low, emerging, 3 long runs in 12 weeks), trend improving (-1.0, -1.4, -2.0)"
+        "Durability 2.0 % late-run fade (low, emerging, 3 long runs in 12 weeks), trend improving (-1.00, -1.40, -2.00)"
     )
     assert "    " + line in _section().splitlines()
     short = state_cli.DURABILITY_UNAVAILABLE_LINES["too_few_runs"].format(counted=2)

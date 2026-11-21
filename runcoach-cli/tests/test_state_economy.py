@@ -9,9 +9,10 @@ lines compared are F039 reference section 5's, written from its text; AC9's figu
 athlete's 2026-11-20 row of that reference's section 6 (1.364 from 3 of 6 weeks, checks +0.024,
 -0.013, +0.037).
 
-Rounding: the value and the checks print at 2 decimals as Python's float formatting gives them (no
-half-up rule is ruled for EF), so 1.365, stored as 1.36499..., prints 1.36 and -0.005 prints -0.01;
-a check that prints as zero prints ``0.00``, never ``-0.00`` or ``+0.00``.
+Rounding: the value prints at 2 decimals and the checks at 3 (the athlete's ruling of 2026-11-21),
+each as Python's float formatting gives it (no half-up rule is ruled for EF), so 1.365, stored as
+1.36499..., prints 1.36, -0.0005 prints -0.001 and 0.0225, stored as 0.02249..., prints +0.022;
+a value that prints as zero prints ``0.00`` and a check ``0.000``, never signed.
 
 The adversarial table (the forms fed to each field the line reads, and what each gives):
 
@@ -25,8 +26,9 @@ The adversarial table (the forms fed to each field the line reads, and what each
 | ``estimate.confidence`` | ``high``, an unknown word | exit 1 (never ``high``, ruling R5) |
 | ``trend.checks`` | three nulls | ``(n/a, n/a, n/a)`` |
 | ``trend.checks`` | two items, a string item, not a list | exit 1 |
-| ``trend.checks`` | -0.004, 0.004 | ``0.00`` |
-| ``trend.checks`` | -0.005 | ``-0.01`` |
+| ``trend.checks`` | -0.0004, 0.0004, 0.0, -0.0 | ``0.000`` |
+| ``trend.checks`` | -0.0005 | ``-0.001`` |
+| ``trend.checks`` | 0.018, 0.0225, 0.025 (the release demo's) | ``+0.018, +0.022, +0.025`` |
 | ``trend.direction`` | each of the four words | printed as served |
 | ``trend.direction`` | an unknown word | exit 1 |
 | ``weeks_valued`` | 0 (too few) | ``0 of 6 weeks`` |
@@ -84,7 +86,7 @@ ECONOMY_OLDER_API_LINE = "Economy: not served by this API; update it and restart
 # line; the Durability line is test_state_durability.py's.
 DURABILITY_OLDER_API_LINE = "Durability: not served by this API; update it and restart"
 
-AC9_LINE = "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.02, -0.01, +0.04)"
+AC9_LINE = "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.024, -0.013, +0.037)"
 
 
 def _weeks(valued: dict[int, float]) -> list[dict[str, Any]]:
@@ -188,16 +190,27 @@ def test_ac9_the_economy_line(install_mock_client) -> None:
     assert _economy_lines(install_mock_client, _body(_economy())) == [AC9_LINE]
 
 
-def test_ac9_a_delta_that_rounds_to_zero_prints_0_00(install_mock_client) -> None:
-    """-0.004 and 0.004 print ``0.00``, never ``-0.00`` or ``+0.00``; -0.005 prints ``-0.01`` as
-    Python's float formatting gives it."""
-    entry = _economy(checks=[-0.004, 0.004, -0.005])
+def test_ac9_a_delta_that_rounds_to_zero_prints_0_000(install_mock_client) -> None:
+    """-0.0004 and 0.0004 print ``0.000``, never ``-0.000`` or ``+0.000``; -0.0005 prints ``-0.001``
+    as Python's float formatting gives it."""
+    entry = _economy(checks=[-0.0004, 0.0004, -0.0005])
     assert _economy_lines(install_mock_client, _body(entry)) == [
-        "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (0.00, 0.00, -0.01)"
+        "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (0.000, 0.000, -0.001)"
     ]
     entry = _economy(checks=[0.0, -0.0, 0.02])
     assert _economy_lines(install_mock_client, _body(entry)) == [
-        "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (0.00, 0.00, +0.02)"
+        "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (0.000, 0.000, +0.020)"
+    ]
+
+
+def test_the_checks_print_at_three_decimals_the_release_demo_case(install_mock_client) -> None:
+    """The athlete's ruling of 2026-11-21 ("One more decimal"): the release demo's checks 0.018,
+    0.0225 and 0.025 printed ``(+0.02, +0.02, +0.03)`` beside ``stable``; at 3 decimals 0.018 prints
+    +0.018, under the 0.02 the trend needs. 0.0225 is stored as 0.02249..., so Python's float
+    formatting prints +0.022 (pinned as printed, not rounded half up). The level keeps 2 decimals."""
+    entry = _economy(value=1.34, confidence="medium", weeks_valued=5, checks=[0.018, 0.0225, 0.025])
+    assert _economy_lines(install_mock_client, _body(entry)) == [
+        "Economy 1.34 EF at 4:45-5:15/km (medium, 5 of 6 weeks), trend stable (+0.018, +0.022, +0.025)"
     ]
 
 
@@ -205,7 +218,7 @@ def test_ac9_a_null_check_prints_n_a(install_mock_client) -> None:
     """A null check prints ``n/a``: one null (W-2's prior short) and all three."""
     entry = _economy(confidence="medium", weeks_valued=5, checks=[0.026, 0.026, None], direction="unknown", value=1.34)
     assert _economy_lines(install_mock_client, _body(entry)) == [
-        "Economy 1.34 EF at 4:45-5:15/km (medium, 5 of 6 weeks), trend unknown (+0.03, +0.03, n/a)"
+        "Economy 1.34 EF at 4:45-5:15/km (medium, 5 of 6 weeks), trend unknown (+0.026, +0.026, n/a)"
     ]
     entry = _economy(checks=[None, None, None], direction="unknown")
     assert _economy_lines(install_mock_client, _body(entry)) == [
@@ -216,7 +229,7 @@ def test_ac9_a_null_check_prints_n_a(install_mock_client) -> None:
 @pytest.mark.parametrize("direction", ["improving", "stable", "declining", "unknown"])
 def test_each_trend_word_prints_as_served(install_mock_client, direction: str) -> None:
     lines = _economy_lines(install_mock_client, _body(_economy(direction=direction)))
-    assert lines == [f"Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend {direction} (+0.02, -0.01, +0.04)"]
+    assert lines == [f"Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend {direction} (+0.024, -0.013, +0.037)"]
 
 
 @pytest.mark.parametrize(
@@ -226,13 +239,13 @@ def test_each_trend_word_prints_as_served(install_mock_client, direction: str) -
 def test_the_value_prints_at_two_decimals(install_mock_client, value: float, printed: str) -> None:
     """1.365 is stored as 1.36499..., so it prints 1.36: pinned so a change of rounding is seen."""
     lines = _economy_lines(install_mock_client, _body(_economy(value=value)))
-    assert lines == [f"Economy {printed} EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.02, -0.01, +0.04)"]
+    assert lines == [f"Economy {printed} EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.024, -0.013, +0.037)"]
 
 
 def test_six_of_six_weeks_reads_medium(install_mock_client) -> None:
     entry = _economy(confidence="medium", weeks_valued=6)
     assert _economy_lines(install_mock_client, _body(entry)) == [
-        "Economy 1.36 EF at 4:45-5:15/km (medium, 6 of 6 weeks), trend stable (+0.02, -0.01, +0.04)"
+        "Economy 1.36 EF at 4:45-5:15/km (medium, 6 of 6 weeks), trend stable (+0.024, -0.013, +0.037)"
     ]
 
 

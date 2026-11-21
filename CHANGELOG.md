@@ -40,7 +40,7 @@ number (about 0.3-0.4 s each on a fixture store). At the release demo `GET /metr
 
 **Running economy.** `runcoach state` prints an Economy line after critical speed, for example
 
-    Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.02, -0.01, +0.04)
+    Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.024, -0.013, +0.037)
 
 The level is the median weekly EF at 4:45-5:15/km (the fixed band of `runcoach response`) over the
 last 6 weeks, served when at least 3 of them have a value. The trend compares the level with the 6
@@ -55,7 +55,7 @@ below).
 
 **Durability.** After the Economy line, `runcoach state` prints a Durability line, for example
 
-    Durability 2.0 % late-run fade (low, emerging, 3 long runs in 12 weeks), trend improving (-1.0, -1.4, -2.0)
+    Durability 2.0 % late-run fade (low, emerging, 3 long runs in 12 weeks), trend improving (-1.00, -1.40, -2.00)
 
 The fade is saved with each run of 90 minutes or more of timer time recorded at 1 Hz with a chest
 strap (the run's summary duration stands in when its timer time is missing): the efficiency of the run's first third against its final third, as a percentage of the

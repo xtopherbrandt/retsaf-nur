@@ -65,9 +65,10 @@ D' and the far-off excess are signed figures, rounded half away from zero.
 
 Then comes one Economy line, from the ``running_economy`` entry (F039 reference section 5), read by
 name wherever the entry sits in ``determinants``: ``Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6
-weeks), trend stable (+0.02, -0.01, +0.04)``, the level and the three trend checks (W0 first) at two
-decimals as Python's float formatting gives them, the checks signed, a check that prints as zero
-printed ``0.00`` and a null check ``n/a``; the band is the entry's, its edges as ``m:ss`` rounded
+weeks), trend stable (+0.024, -0.013, +0.037)``, the level at two decimals and the three trend
+checks (W0 first) at three (the athlete's ruling of 2026-11-21, so +0.018 prints +0.018, not
++0.02), each as Python's float formatting gives it, the checks signed, a value or check that prints
+as zero printed unsigned (``0.00``, ``0.000``) and a null check ``n/a``; the band is the entry's, its edges as ``m:ss`` rounded
 half up. Unavailable, the line says why: ``Economy: not enough easy-pace running lately (2 of 6
 weeks)``, ``Economy: not computable (a value is not finite)`` or ``Economy: saved rows
 unreadable``, and an unknown reason prints as served. A body with no ``running_economy`` entry (an
@@ -75,9 +76,10 @@ API from before it) prints ``Economy: not served by this API; update it and rest
 
 Last comes one Durability line, from the ``durability`` entry (F040 reference section 5), read by
 name wherever the entry sits in ``determinants``: ``Durability 0.2 % late-run fade (low, emerging, 4
-long runs in 12 weeks), trend unknown (n/a, n/a, n/a)``, the level (the median late-run fade) and
-the three trend checks (W0 first) at one decimal as Python's float formatting gives them, the checks
-signed, a value or check that prints as zero printed ``0.0`` and a null check ``n/a``; with
+long runs in 12 weeks), trend unknown (n/a, n/a, n/a)``, the level (the median late-run fade) at
+one decimal and the three trend checks (W0 first) at two (the athlete's ruling of 2026-11-21, so
+-0.96 prints -0.96, not -1.0), each as Python's float formatting gives it, the checks signed, a
+value or check that prints as zero printed unsigned (``0.0``, ``0.00``) and a null check ``n/a``; with
 ``not_filled`` above zero, ``, 1 not filled`` follows the run count inside the brackets, and
 ``emerging`` is named only when the entry serves it true. Unavailable, the line says why:
 ``Durability: not enough long runs lately (2 in 12 weeks)`` (the served ``runs_counted``),
@@ -789,11 +791,17 @@ def _cs_lines(det: dict, as_of: Any, zone: ZoneInfo, threshold: float | None = N
     return lines
 
 
+def _places(value: float, places: int, signed: bool = False) -> str:
+    """``value`` at ``places`` decimals as Python's float formatting gives it, signed when asked;
+    one that prints as zero prints unsigned (``0.000``), never ``-0.000`` or ``+0.000``."""
+    printed = f"{value:+.{places}f}" if signed else f"{value:.{places}f}"
+    zero = f"{0:.{places}f}"
+    return zero if printed in (f"-{zero}", f"+{zero}") else printed
+
+
 def _two_places(value: float, signed: bool = False) -> str:
-    """``value`` at 2 decimals as Python's float formatting gives it, signed when asked; one that
-    prints as zero prints ``0.00``, never ``-0.00`` or ``+0.00``."""
-    printed = f"{value:+.2f}" if signed else f"{value:.2f}"
-    return "0.00" if printed in ("-0.00", "+0.00") else printed
+    """``value`` at 2 decimals (``_places``); one that prints as zero prints ``0.00``."""
+    return _places(value, 2, signed)
 
 
 def _weeks_valued(det: dict) -> int:
@@ -839,7 +847,8 @@ def _economy_line(det: dict) -> str:
     checks = trend["checks"]
     if not isinstance(checks, list) or len(checks) != ECONOMY_CHECKS:
         raise ValueError(f"checks is not a list of {ECONOMY_CHECKS}")
-    words = ["n/a" if c is None else _two_places(_number(c, "check"), signed=True) for c in checks]
+    # The checks print at 3 decimals (the athlete's ruling of 2026-11-21), one more than the level.
+    words = ["n/a" if c is None else _places(_number(c, "check"), 3, signed=True) for c in checks]
     return (
         f"Economy {_two_places(value)} EF at {_mss(fast)}-{_mss(slow)}/km ({label}, {_weeks_valued(det)} of "
         f"{ECONOMY_WEEKS} weeks), trend {direction} ({', '.join(words)})"
@@ -847,10 +856,8 @@ def _economy_line(det: dict) -> str:
 
 
 def _one_place(value: float, signed: bool = False) -> str:
-    """``value`` at 1 decimal as Python's float formatting gives it, signed when asked; one that
-    prints as zero prints ``0.0``, never ``-0.0`` or ``+0.0``."""
-    printed = f"{value:+.1f}" if signed else f"{value:.1f}"
-    return "0.0" if printed in ("-0.0", "+0.0") else printed
+    """``value`` at 1 decimal (``_places``); one that prints as zero prints ``0.0``."""
+    return _places(value, 1, signed)
 
 
 def _served_count(det: dict, key: str) -> int:
@@ -898,7 +905,8 @@ def _durability_line(det: dict) -> str:
     checks = trend["checks"]
     if not isinstance(checks, list) or len(checks) != DURABILITY_CHECKS:
         raise ValueError(f"checks is not a list of {DURABILITY_CHECKS}")
-    words = ["n/a" if c is None else _one_place(_number(c, "check"), signed=True) for c in checks]
+    # The checks print at 2 decimals (the athlete's ruling of 2026-11-21), one more than the level.
+    words = ["n/a" if c is None else _places(_number(c, "check"), 2, signed=True) for c in checks]
     brackets = [label] + (["emerging"] if emerging else []) + [
         f"{_count(_served_count(det, 'runs_counted'), 'long run')} in {DURABILITY_WEEKS} weeks"
     ]

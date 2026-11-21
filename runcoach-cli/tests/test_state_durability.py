@@ -9,9 +9,10 @@ served example uses the athlete's figures of the planning re-measure (F040 refer
 2026-11-16: 0.22 % from 4 runs, trend ``unknown``, every check null); the reference's
 ``(+1.2, n/a, n/a)`` is a format example, not the athlete's data.
 
-Rounding: the fade and the checks print at 1 decimal as Python's float formatting gives them, the
-checks signed, so 0.25 (exactly representable, rounded half to even) prints ``0.2``; a value or a
-check that prints as zero prints ``0.0``, never ``-0.0`` or ``+0.0``.
+Rounding: the fade prints at 1 decimal and the checks at 2 (the athlete's ruling of 2026-11-21),
+each as Python's float formatting gives it, the checks signed, so 0.25 (exactly representable,
+rounded half to even) prints ``0.2`` and -0.96 prints ``-0.96``; a value that prints as zero
+prints ``0.0`` and a check ``0.00``, never signed.
 
 The adversarial table (the forms fed to each field the line reads, and what each gives):
 
@@ -33,8 +34,9 @@ The adversarial table (the forms fed to each field the line reads, and what each
 | ``emerging`` | false | the brackets without ``emerging`` (the route always serves true) |
 | ``emerging`` | absent, null, the string ``"true"`` | exit 1 |
 | ``trend.checks`` | three nulls | ``(n/a, n/a, n/a)`` |
-| ``trend.checks`` | -0.04, 0.04 | ``0.0`` |
-| ``trend.checks`` | -0.05 | ``-0.1`` (Python's float formatting of the double below -0.05) |
+| ``trend.checks`` | -0.004, 0.004, 0.0, -0.0 | ``0.00`` |
+| ``trend.checks`` | -0.005 | ``-0.01`` (Python's float formatting of the double below -0.005) |
+| ``trend.checks`` | -0.96 | ``-0.96``, not ``-1.0`` |
 | ``trend.checks`` | a list of two, a string item, ``true``, not a list, absent | exit 1 |
 | ``trend.direction`` | each of the four words | printed as served |
 | ``trend.direction`` | an unknown word; ``trend`` null | exit 1 |
@@ -221,13 +223,22 @@ def test_a_fade_that_rounds_to_zero_prints_0_0(install_mock_client, value: float
     assert lines == [
         f"Durability {printed} % late-run fade (low, emerging, 4 long runs in 12 weeks), trend unknown (n/a, n/a, n/a)"
     ]
-    entry = _durability(value=2.0, checks=[-0.04, 0.04, -0.05], direction="stable")
+    entry = _durability(value=2.0, checks=[-0.004, 0.004, -0.005], direction="stable")
     assert _durability_lines(install_mock_client, _body(entry)) == [
-        "Durability 2.0 % late-run fade (low, emerging, 4 long runs in 12 weeks), trend stable (0.0, 0.0, -0.1)"
+        "Durability 2.0 % late-run fade (low, emerging, 4 long runs in 12 weeks), trend stable (0.00, 0.00, -0.01)"
     ]
     entry = _durability(value=2.0, checks=[0.0, -0.0, 1.2], direction="stable")
     assert _durability_lines(install_mock_client, _body(entry)) == [
-        "Durability 2.0 % late-run fade (low, emerging, 4 long runs in 12 weeks), trend stable (0.0, 0.0, +1.2)"
+        "Durability 2.0 % late-run fade (low, emerging, 4 long runs in 12 weeks), trend stable (0.00, 0.00, +1.20)"
+    ]
+
+
+def test_the_checks_print_at_two_decimals(install_mock_client) -> None:
+    """The athlete's ruling of 2026-11-21 ("One more decimal"): a check of -0.96, under the 1.0
+    the trend needs, printed -1.0 at 1 decimal; at 2 it prints -0.96. The fade keeps 1 decimal."""
+    entry = _durability(value=2.0, checks=[-0.96, -0.96, -0.96], direction="stable")
+    assert _durability_lines(install_mock_client, _body(entry)) == [
+        "Durability 2.0 % late-run fade (low, emerging, 4 long runs in 12 weeks), trend stable (-0.96, -0.96, -0.96)"
     ]
 
 
@@ -235,7 +246,7 @@ def test_a_null_check_prints_n_a(install_mock_client) -> None:
     """A null check prints ``n/a``: one null (W-2's prior short), and all three (the athlete's)."""
     entry = _durability(value=3.0, checks=[-1.0, -1.4, None], direction="unknown")
     assert _durability_lines(install_mock_client, _body(entry)) == [
-        "Durability 3.0 % late-run fade (low, emerging, 4 long runs in 12 weeks), trend unknown (-1.0, -1.4, n/a)"
+        "Durability 3.0 % late-run fade (low, emerging, 4 long runs in 12 weeks), trend unknown (-1.00, -1.40, n/a)"
     ]
     assert _durability_lines(install_mock_client, _body(_durability())) == [AC4_LINE]
 
@@ -243,9 +254,9 @@ def test_a_null_check_prints_n_a(install_mock_client) -> None:
 @pytest.mark.parametrize(
     ("direction", "checks", "printed"),
     [
-        ("improving", [-1.0, -1.4, -2.0], "(-1.0, -1.4, -2.0)"),
-        ("declining", [1.0, 2.9, 1.0], "(+1.0, +2.9, +1.0)"),
-        ("stable", [1.0, 2.9, 0.9], "(+1.0, +2.9, +0.9)"),
+        ("improving", [-1.0, -1.4, -2.0], "(-1.00, -1.40, -2.00)"),
+        ("declining", [1.0, 2.9, 1.0], "(+1.00, +2.90, +1.00)"),
+        ("stable", [1.0, 2.9, 0.9], "(+1.00, +2.90, +0.90)"),
         ("unknown", [None, None, None], "(n/a, n/a, n/a)"),
     ],
 )
@@ -328,7 +339,7 @@ ECONOMY = {
     "weeks": [],
     "band": {"from_s_km": 285.0, "to_s_km": 315.0},
 }
-ECONOMY_LINE = "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.02, -0.01, +0.04)"
+ECONOMY_LINE = "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.024, -0.013, +0.037)"
 
 
 def test_the_durability_line_follows_the_economy_line(install_mock_client) -> None:

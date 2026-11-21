@@ -644,7 +644,7 @@ def test_the_economy_line_against_the_app(cli_against_app: TestClient, _no_netwo
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
     assert lines[-2:] == [
-        "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend unknown (+0.04, n/a, n/a)",
+        "Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend unknown (+0.040, n/a, n/a)",
         TAIL[-1],
     ], result.stdout
     assert sum(line.startswith("Economy") for line in lines) == 1, result.stdout
