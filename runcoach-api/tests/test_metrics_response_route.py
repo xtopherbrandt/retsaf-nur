@@ -340,6 +340,55 @@ def test_ac6_the_week_over_the_route(athlete) -> None:
     assert reply["tied_unavailable"] is None
 
 
+HUGE = "1" + "0" * 400
+#: A run's band minutes as (count, the field replaced, the replacement, how many minutes take it):
+#: each a body the writer cannot save (it dumps finite floats only).
+NOT_FINITE_BAND = {
+    "ef_beyond_float_odd": (11, "ef", HUGE, 11),
+    "ef_beyond_float_even": (10, "ef", HUGE, 10),
+    "ef_beyond_float_negative_even": (10, "ef", "-" + HUGE, 10),
+    "ef_half_beyond_float_even": (10, "ef", HUGE, 5),
+    "ef_one_nan": (11, "ef", "NaN", 1),
+    "hr_beyond_float_odd": (11, "hr", HUGE, 11),
+    "hr_beyond_float_even": (10, "hr", HUGE, 10),
+}
+
+
+@pytest.mark.parametrize("case", list(NOT_FINITE_BAND))
+def test_a_band_minute_no_float_holds_serves_that_median_null_not_a_500(athlete, case: str) -> None:
+    # The week's median of a field whose saved values hold one that is not a finite number is
+    # served null; the other field's median, the minutes, the run and the counts are served as
+    # they are. Before, an integer beyond float range failed the request and a NaN was hidden.
+    athlete("Europe/Berlin")
+    count, field, replacement, replaced = NOT_FINITE_BAND[case]
+    hrs, efs = [150.0] * count, [1.34] * count
+    _computed(*MONDAY_RUN, hrs, efs)
+    ((text,),) = _sql("SELECT body FROM session_response WHERE session_id = ?", MONDAY_RUN[0])
+    body = json.loads(text)
+    for minute in body["band"][:replaced]:
+        minute[field] = "@"
+    text = json.dumps(body).replace(f'"{field}": "@"', f'"{field}": {replacement}')
+    assert text.count(f'"{field}": {replacement}') == replaced
+    _sql("UPDATE session_response SET body = ? WHERE session_id = ?", text, MONDAY_RUN[0])
+    response = TestClient(app, raise_server_exceptions=False).get(PATH, params={"from": MONDAY, "to": SUNDAY})
+    print(f"  {case}: {response.status_code} {response.text[:600]}")
+    assert response.status_code == 200
+    reply = response.json()
+    (week,) = reply["weeks"]
+    assert {k: v for k, v in week.items() if k != "tied"} == {
+        "week_start": MONDAY,
+        "band_minutes": count,
+        "runs": 1,
+        "steady_minutes": count,
+        "hr_at_reference_bpm": None if field == "hr" else 150.0,
+        "ef": None if field == "ef" else 1.34,
+        "unavailable": None,
+        "reason": None,
+    }
+    assert [(r["session_id"], r["band_minutes"]) for r in reply["runs"]] == [(MONDAY_RUN[0], count)]
+    assert reply["counts"] == {**ZERO_COUNTS, "computed": 1}
+
+
 def test_ac6_the_monday_run_alone_is_too_few_minutes_over_the_route(athlete) -> None:
     athlete("Europe/Berlin")
     _computed(*MONDAY_RUN, MONDAY_HR, MONDAY_EF, extra_steady=3)

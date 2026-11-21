@@ -27,6 +27,15 @@ band minute), ``steady_minutes`` (sum), and with ``band_minutes`` >= 10 ``hr_at_
 10 both are None with ``unavailable`` ``too_few_minutes``; a week with no computed run has zeros
 and ``no_runs``.
 
+**The band minutes are screened** before either median (``_band_median``): a median whose minutes
+hold a value that is not a finite number (a NaN, an infinity, or an integer beyond float range,
+which ``json.loads`` keeps as an int; the writer saves finite floats only, so only a write from
+outside the API stores one) is NaN, never a number a median hid it behind, and never an
+``OverflowError`` out of an even count's mean. Each field is screened on its own: a bad ``hr``
+leaves ``ef`` served. A value that is not a number at all (a string, None) is a ``TypeError``, as
+before. ``GET /state`` reads a NaN weekly EF as ``estimate_not_finite``; ``GET /metrics/response``
+serves it null.
+
 **The reason** (IDEA-232, the athlete's ruling of 2026-11-20). Each week gains ``reason``: None when
 its fixed value is served, else ``{"kind", "runs"}`` with ``kind`` the first that holds of
 ``no_running`` (the week holds no running session; ``runs`` 0), ``not_saved`` (at least one of its
@@ -59,7 +68,7 @@ without one (rules version 1) is never read for it; a ``tied`` run without a ``s
 ``tied`` entry whose threshold is not a finite positive number or whose confidence is neither
 ``high`` nor ``medium``, an entry of an unknown status, and a tied minute whose ``hr`` or ``ef`` is
 not finite (``statistics.median`` would mask a nan) are each refused naming the session. The fixed
-band's minutes are not screened so (F037's behaviour). A run's **tied minutes** are its steady
+band's minutes are screened instead (above), so a bad one never fails the fixed band's read. A run's **tied minutes** are its steady
 minutes in its own band (``steady_response.in_tied_band`` at its own ``T``).
 
 Each week gains ``tied``: ``minutes`` (tied minutes summed), ``runs`` (tied runs with at least one
@@ -106,6 +115,9 @@ from runcoach_api.metrics.steady_response import in_tied_band
 DEFAULT_WEEKS = 26
 MAX_WEEKS = 260
 MIN_WEEK_BAND_MINUTES = 10
+#: The week's two fixed-band medians, each NaN when screened (module docstring, "The band minutes are
+#: screened").
+FIXED_MEDIANS = ("hr_at_reference_bpm", "ef")
 
 STATUSES = ("computed", "not_1hz", "not_chest_strap", "no_segments")
 COUNT_KEYS = (*STATUSES, "not_saved", "older_rules")
@@ -319,6 +331,19 @@ def _reason(week: Mapping[str, Any]) -> dict[str, Any]:
     return {"kind": "too_few_minutes", "runs": week["computed"]}
 
 
+def _band_median(values: Iterable[Any]) -> float:
+    """The median of the band minutes' values, or NaN when any is not a finite number (module
+    docstring, "The band minutes are screened"); a value that is not a number is a ``TypeError``."""
+    numbers = list(values)
+    for value in numbers:
+        if not isinstance(value, int | float):
+            raise TypeError(f"a band minute's value {value!r} is not a number")
+    screened = [finite(value) for value in numbers]
+    if any(value is None for value in screened):
+        return math.nan
+    return statistics.median(screened)
+
+
 def _week_reply(week: Mapping[str, Any], threshold_unreadable: bool) -> dict[str, Any]:
     band = week["band"]
     tied = _tied_reply(week, threshold_unreadable)
@@ -338,8 +363,8 @@ def _week_reply(week: Mapping[str, Any], threshold_unreadable: bool) -> dict[str
     elif len(band) < MIN_WEEK_BAND_MINUTES:
         reply["unavailable"] = "too_few_minutes"
     else:
-        reply["hr_at_reference_bpm"] = round(statistics.median(m["hr"] for m in band), 1)
-        reply["ef"] = round(statistics.median(m["ef"] for m in band), 3)
+        reply["hr_at_reference_bpm"] = round(_band_median(m["hr"] for m in band), 1)
+        reply["ef"] = round(_band_median(m["ef"] for m in band), 3)
     if reply["unavailable"] is not None:
         reply["reason"] = _reason(week)
     return reply

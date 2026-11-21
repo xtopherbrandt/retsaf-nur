@@ -3068,11 +3068,11 @@ class ResponseWeek(BaseModel):
     steady_minutes: int = Field(description="The steady minutes of the week's computed runs, summed.")
     hr_at_reference_bpm: float | None = Field(
         description="With 10 or more band minutes: the median heart rate of the band minutes, rounded to 0.1. "
-        "Otherwise null."
+        "Otherwise null, as it is when a band minute's saved heart rate is not a finite number."
     )
     ef: float | None = Field(
         description="With 10 or more band minutes: the median efficiency of the band minutes (metres per minute "
-        "per beat), rounded to 0.001. Otherwise null."
+        "per beat), rounded to 0.001. Otherwise null, as it is when a band minute's saved efficiency is not a finite number."
     )
     unavailable: Literal["too_few_minutes", "no_runs"] | None = Field(
         description="`no_runs` for a week with no computed run, `too_few_minutes` for one under 10 band minutes; "

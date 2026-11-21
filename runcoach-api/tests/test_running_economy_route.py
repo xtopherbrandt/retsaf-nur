@@ -361,9 +361,9 @@ def test_ac7_a_nan_weekly_ef_is_estimate_not_finite_with_weeks_served(case: str)
 
 
 def test_a_weekly_ef_too_large_for_a_float_is_estimate_not_finite() -> None:
-    # Eleven band minutes whose EF is the integer 10**400: the week's median is that integer,
-    # which no float holds. The entry reads it as infinite and says so, rather than reading the
-    # week as one without a value.
+    # Eleven band minutes (an odd count) whose EF is the integer 10**400, which no float holds.
+    # The week's EF is not finite, and the entry says so rather than reading the week as one
+    # without a value. The even counts are pinned below.
     ids = _seed(AC1_WEEKS)
     body = _body([1.34] * 11)
     text = json.dumps(body).replace('"ef": 1.34', '"ef": ' + "1" + "0" * 400)
@@ -373,6 +373,58 @@ def test_a_weekly_ef_too_large_for_a_float_is_estimate_not_finite() -> None:
     assert entry["unavailable"] == "estimate_not_finite"
     assert entry["weeks"] == _weeks({**AC1_WEEKS, 3: None})
     assert entry["weeks_valued"] == 4
+
+
+HUGE = "1" + "0" * 400
+#: W-3's ten band minutes (an even count), EF 1.34 and 1.35 written apart so either can be replaced
+#: in the raw text: each case is a body the writer cannot save (it dumps finite floats only).
+EVEN_NOT_FINITE_EF = {
+    "every_ef_beyond_float": ([1.34] * 10, '"ef": 1.34', '"ef": ' + HUGE),
+    "half_beyond_float_half_normal": ([1.34] * 5 + [1.35] * 5, '"ef": 1.35', '"ef": ' + HUGE),
+    "every_ef_beyond_float_negative": ([1.34] * 10, '"ef": 1.34', '"ef": -' + HUGE),
+    "one_nan_among_nine": ([1.34] * 9 + [1.35], '"ef": 1.35', '"ef": NaN'),
+}
+
+
+def _others(body: dict) -> dict:
+    """``/state`` without the economy entry: every other determinant and top-level field."""
+    out = {k: v for k, v in body.items() if k != "determinants"}
+    out["determinants"] = [d for d in body["determinants"] if d["name"] != "running_economy"]
+    return out
+
+
+@pytest.mark.parametrize("case", list(EVEN_NOT_FINITE_EF))
+def test_an_even_count_of_band_minutes_with_an_ef_no_float_holds_is_estimate_not_finite(case: str) -> None:
+    # An even count takes the mean of the middle two, which overflows on an integer beyond float
+    # range (it failed the whole response); a NaN among finite minutes was hidden by the median.
+    ids = _seed(AC1_WEEKS)
+    before = _state()
+    efs, old, new = EVEN_NOT_FINITE_EF[case]
+    text = json.dumps(_body(efs)).replace(old, new)
+    assert text.count(new) == efs.count(float(old.split(": ")[1]))
+    _raw_body(ids[3], text)
+    after = _state()
+    entry = _entry(after)
+    assert entry["estimate"] is None
+    assert entry["unavailable"] == "estimate_not_finite"
+    assert entry["trend"] == {"direction": "unknown", "change": None, "checks": [None, None, None]}
+    assert entry["weeks"] == _weeks({**AC1_WEEKS, 3: None})
+    assert entry["weeks_valued"] == 4
+    # Every other determinant is still served, as it was before the row was written.
+    assert _others(after) == _others(before)
+
+
+def test_an_even_count_of_band_minutes_with_an_hr_no_float_holds_changes_nothing_served() -> None:
+    # The entry reads the weekly EF only; a heart rate beyond float range in ten band minutes
+    # (an even count) failed the whole response, since the weekly HR median is computed too.
+    ids = _seed(AC1_WEEKS)
+    before = _state()
+    text = json.dumps(_body([1.34] * 10, hr=150.0)).replace('"hr": 150.0', '"hr": ' + HUGE)
+    assert text.count(HUGE) == 10
+    _raw_body(ids[3], text)
+    after = _state()
+    _entry(after)
+    assert after == before
 
 
 def _computed_text(**changes) -> str:

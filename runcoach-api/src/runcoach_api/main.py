@@ -3164,7 +3164,9 @@ def get_response_metrics(
     names.
 
     ``weeks`` (oldest first) holds the band minutes, the runs and the steady minutes, and with 10 or
-    more band minutes the median heart rate and efficiency of those minutes; ``runs`` holds each
+    more band minutes the median heart rate and efficiency of those minutes, each served null when
+    a minute's saved value for it is not a finite number (only a write from outside the API stores
+    one; ``response_weeks`` screens them, and the request does not fail); ``runs`` holds each
     computed run with band or tied minutes and its decoupling; ``counts`` holds each saved status,
     ``not_saved`` (a run with no saved row) and ``older_rules`` (a row saved under older rules,
     still served). ``not_saved`` and ``older_rules`` are repaired by ``runcoach response fill``. A
@@ -3235,6 +3237,8 @@ def get_response_metrics(
         thresholds=thresholds,
         threshold_unreadable=tied_unavailable is not None,
     )
+    for week in reply["weeks"]:  # A screened, non-finite median is served null (JSON carries none).
+        week.update({k: _finite_or_none(week[k]) for k in _response_weeks.FIXED_MEDIANS})
     return ResponseMetrics(
         band={"from_s_km": _steady_response.BAND_FROM_S_KM, "to_s_km": _steady_response.BAND_TO_S_KM},
         rules_version=_steady_response.RULES_VERSION,
@@ -3296,8 +3300,10 @@ def _state_response_window(instant: datetime.datetime, zone: ZoneInfo) -> tuple[
 
 
 def _weekly_ef(value: object) -> float | None:
-    """A weekly EF as a float, None kept; an integer too large for a float is infinite, so the
-    entry reads it as not finite rather than failing the response."""
+    """A weekly EF as a float, None kept. ``response_weeks`` serves a week whose band minutes hold
+    a value that is not a finite number (an integer beyond float range included, at any count) as
+    NaN, so the entry reads it as not finite rather than failing the response; an integer too large
+    for a float is read as infinite here too."""
     if value is None:
         return None
     try:

@@ -1096,7 +1096,7 @@ paths:
         Monday-to-Sunday week; with neither, the 26 weeks ending with this week; with only from,
         through this week; with only to, the 26 weeks ending with its week. weeks (oldest first)
         holds the band minutes, the runs and the steady minutes, and with 10 or more band
-        minutes the median heart rate and efficiency of those minutes; runs holds each computed
+        minutes the median heart rate and efficiency of those minutes, each null when a minute's saved value for it is not a finite number; runs holds each computed
         run with band or tied minutes and its decoupling; counts holds each saved status,
         not_saved (a run with no saved row) and older_rules (a row saved under older rules, still
         served). not_saved and older_rules are repaired by runcoach response fill. A store last
@@ -4686,13 +4686,13 @@ components:
         hr_at_reference_bpm:
           type: number
           nullable: true
-          description: "With 10 or more band minutes: the median heart rate of the band minutes, rounded to 0.1. Otherwise null."
+          description: "With 10 or more band minutes: the median heart rate of the band minutes, rounded to 0.1. Otherwise null, as it is when a band minute's saved heart rate is not a finite number."
         ef:
           type: number
           nullable: true
           description: >
             With 10 or more band minutes: the median efficiency of the band minutes (metres per
-            minute per beat), rounded to 0.001. Otherwise null.
+            minute per beat), rounded to 0.001. Otherwise null, as it is when a band minute's saved efficiency is not a finite number.
         unavailable:
           type: string
           enum: [too_few_minutes, no_runs]
