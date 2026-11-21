@@ -38,6 +38,11 @@ every threshold workout and every 20-60 minute race on each request, so the cost
 number (about 0.3-0.4 s each on a fixture store). At the release demo `GET /metrics/response` took
 2.6-2.7 s per read on a copy of the athlete's store.
 
+A week whose band minutes hold a saved heart rate or efficiency that is not a finite number (only a
+write from outside the API stores one) serves that median null in `GET /metrics/response`, and
+`GET /state` reads such an efficiency as `estimate_not_finite` for Economy; before, a number too
+large for a float could fail either route with a server error.
+
 **Running economy.** `runcoach state` prints an Economy line after critical speed, for example
 
     Economy 1.36 EF at 4:45-5:15/km (low, 3 of 6 weeks), trend stable (+0.024, -0.013, +0.037)
@@ -114,9 +119,20 @@ two entries. Then run `runcoach response fill` once, against the restarted API: 
 running session's summary under the new rules (rules version 2), writing one for each run that has
 none and rewriting each older one, adding the steady minutes and, on long runs, the fade. At the
 release demo it took 163 s on a copy of the athlete's store (1,758 runs); a second run took 127 s
-and saved the same rows. Until the fill:
+and saved the same rows.
 
-- a week holding a summary saved under the older rules prints `run fill` in the tied columns; a
+Restart the server first: a fill against the old server saves the rows under the old rules again,
+and `runcoach response` then still says `Tied band: not served by this API; update it and restart`.
+Do not run `runcoach state` or `runcoach response` while the fill runs: the store uses SQLite's
+default rollback journal, a long read blocks the fill's writes, and a blocked run is listed as
+failed. If the fill stops partway, run it again: until every run is filled, Economy is computed
+from the runs with a saved summary and Durability from the long runs filled so far.
+
+Until the fill:
+
+- a week with a 1 Hz chest-strap run saved under the older rules prints `run fill` in the tied
+  columns, or its value with `(N not filled)` once 10 tied minutes are filled; a week whose saved
+  summaries are all from runs without a chest strap or not at 1 Hz prints blank tied columns; a
   week whose runs have no saved summary prints blank tied columns and the note
   `N runs not saved; run runcoach response fill`;
 - Economy counts only the weeks whose runs have a saved summary, so a store with few saved

@@ -113,7 +113,14 @@ def test_the_migration_says_to_restart_the_api_then_fill_once():
     # Until the fill: the tied columns and the durability line, as the CLI prints them, on a store
     # with older-rules summaries and on one whose runs have no summary at all.
     assert TIED_PHRASES["run_fill"] == "run fill"
-    assert "a week holding a summary saved under the older rules prints `run fill` in the tied columns" in migration
+    assert TIED_PHRASES["no_runs"] == ""
+    assert (
+        "a week with a 1 Hz chest-strap run saved under the older rules prints `run fill` in the tied "
+        "columns, or its value with `(N not filled)` once 10 tied minutes are filled; a week whose saved "
+        "summaries are all from runs without a chest strap or not at 1 Hz prints blank tied columns"
+    ) in migration
+    assert response_weeks.MIN_WEEK_BAND_MINUTES == 10
+    assert "a week holding a summary saved under the older rules" not in migration
     assert "a week whose runs have no saved summary prints blank tied columns" in migration
     assert "`N runs not saved; run runcoach response fill`" in migration
     line = state_cli.DURABILITY_UNAVAILABLE_LINES["run_fill"].format(runs="3 long runs")
@@ -126,6 +133,38 @@ def test_the_migration_says_to_restart_the_api_then_fill_once():
     assert f"`{line}`" in migration
     # The fill is needed for economy too on a store whose runs have no summary.
     assert "Economy needs no fill" not in migration
+
+
+def test_the_migration_says_why_to_restart_first_not_to_read_during_the_fill_and_to_rerun_a_stopped_one():
+    migration = _flat(_migration())
+    # A fill against the old server saves the old rules, and the CLI's line against it says so.
+    assert (
+        "Restart the server first: a fill against the old server saves the rows under the old rules "
+        f"again, and `runcoach response` then still says `{TIED_NOT_SERVED_LINE}`."
+    ) in migration
+    # The store keeps SQLite's default journal (db.py sets no journal mode) and waits 5 s on a lock.
+    db_source = (REPO / "runcoach-api" / "src" / "runcoach_api" / "db.py").read_text(encoding="utf-8")
+    assert "journal_mode" not in db_source.lower()
+    assert "timeout: float = 5.0" in db_source
+    assert (
+        "Do not run `runcoach state` or `runcoach response` while the fill runs: the store uses SQLite's "
+        "default rollback journal, a long read blocks the fill's writes, and a blocked run is listed as "
+        "failed."
+    ) in migration
+    assert (
+        "If the fill stops partway, run it again: until every run is filled, Economy is computed from the "
+        "runs with a saved summary and Durability from the long runs filled so far."
+    ) in migration
+
+
+def test_the_changelog_says_a_band_minute_no_float_holds_is_served_null_not_a_server_error():
+    section = _flat(_section())
+    assert response_weeks.FIXED_MEDIANS == ("hr_at_reference_bpm", "ef")
+    assert (
+        "A week whose band minutes hold a saved heart rate or efficiency that is not a finite number (only "
+        "a write from outside the API stores one) serves that median null in `GET /metrics/response`, and "
+        "`GET /state` reads such an efficiency as `estimate_not_finite` for Economy"
+    ) in section
 
 
 def test_the_changelog_says_economy_needs_no_fill_only_once_every_run_has_a_summary():
