@@ -360,6 +360,21 @@ def test_ac7_a_nan_weekly_ef_is_estimate_not_finite_with_weeks_served(case: str)
     assert entry["weeks_valued"] == 4
 
 
+def test_a_weekly_ef_too_large_for_a_float_is_estimate_not_finite() -> None:
+    # Eleven band minutes whose EF is the integer 10**400: the week's median is that integer,
+    # which no float holds. The entry reads it as infinite and says so, rather than reading the
+    # week as one without a value.
+    ids = _seed(AC1_WEEKS)
+    body = _body([1.34] * 11)
+    text = json.dumps(body).replace('"ef": 1.34', '"ef": ' + "1" + "0" * 400)
+    _raw_body(ids[3], text)
+    entry = _entry(_state())
+    assert entry["estimate"] is None
+    assert entry["unavailable"] == "estimate_not_finite"
+    assert entry["weeks"] == _weeks({**AC1_WEEKS, 3: None})
+    assert entry["weeks_valued"] == 4
+
+
 def _computed_text(**changes) -> str:
     body = _body([1.34] * 10)
     body.update(changes)
@@ -568,6 +583,10 @@ def test_ac8_the_contract_branch_mapping_and_trend_schema(contract: dict) -> Non
     assert set(value["properties"]) == set(served["RunningEconomyValue"]["properties"]) == {"value", "unit", "confidence"}
     assert value["properties"]["unit"]["enum"] == ["ef"]
     assert value["properties"]["confidence"]["enum"] == ["low", "medium"]
+    # The served schema too: ruling R5 says never high, so the served enum cannot widen alone.
+    served_confidence = served["RunningEconomyValue"]["properties"]["confidence"]
+    print(f"  [slice compared] served confidence {served_confidence}")
+    assert served_confidence["enum"] == ["low", "medium"]
     week = schemas["EconomyWeek"]
     assert set(week["properties"]) == set(served["EconomyWeek"]["properties"]) == {"week_start", "ef"}
 

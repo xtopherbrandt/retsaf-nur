@@ -139,6 +139,24 @@ def test_the_ef_of_a_third_is_the_median_of_its_equal_pace_minutes():
     assert fade["minutes_final"] == 6
 
 
+def test_each_third_is_read_at_the_median_ef_not_the_mean_when_one_minute_is_an_outlier():
+    # The test above spaces the first third's EFs evenly, so their mean equals their median. Here
+    # each third holds one outlier minute among equal ones, so the mean moves and the median does not.
+    steady = {m: (300.0, 1.0) for m in range(5, 12)}
+    steady[7] = (300.0, 4.0)
+    steady.update({m: (300.0, 1.0) for m in range(70, 76)})
+    steady[72] = (300.0, 0.4)
+    blocks, flags = build(100, steady)
+    fade = LRF.run_fade(blocks, flags, 6000, None)["fade"]
+    first = [steady[m][1] for m in range(5, 12)]
+    final = [steady[m][1] for m in range(70, 76)]
+    print(f"[slice compared] ef_first={fade['ef_first']} ef_final={fade['ef_final']} fade_pct={fade['fade_pct']}")
+    assert statistics.fmean(first) != statistics.median(first)
+    assert statistics.fmean(final) != statistics.median(final)
+    assert fade["ef_first"] == 1.0 and fade["ef_final"] == 1.0
+    assert fade["fade_pct"] == 0.0
+
+
 def test_a_negative_fade_is_kept():
     blocks, flags = hundred_minute_run(first_ef=1.30, final_ef=1.40)
     fade = LRF.run_fade(blocks, flags, 6000, None)["fade"]

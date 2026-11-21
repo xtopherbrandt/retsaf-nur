@@ -617,6 +617,25 @@ def test_rows_unreadable_when_a_fade_is_not_an_object_or_lacks_a_numeric_fade_pc
     assert after["determinants"][:others] == before["determinants"][:others]
 
 
+def test_a_stored_start_time_with_no_offset_makes_the_entry_rows_unreadable_not_too_few_runs() -> None:
+    # The writer never stores a start time without an offset; one written from outside makes
+    # durability raise ValueError, which the entry reads as rows it cannot read, listing nothing.
+    instant = datetime.datetime(2026, 11, 20, 12, 0, tzinfo=datetime.UTC)
+    row = {
+        "session_id": "naive",
+        "start_time": "2026-11-18T07:00:00",
+        "body": _body(3.0),
+        "activity_tag": None,
+        "timer_time_s": LONG_S,
+        "duration_s": LONG_S,
+    }
+    entry = main._durability_entry([row], instant, ZoneInfo("UTC"))
+    print(f"[slice compared] unavailable={entry['unavailable']} runs={entry['runs']} counted={entry['runs_counted']}")
+    assert entry["unavailable"] == "rows_unreadable"
+    assert entry["runs"] == [] and entry["runs_counted"] == 0 and entry["estimate"] is None
+    assert entry["trend"] == UNKNOWN
+
+
 @pytest.mark.parametrize("form", ["absent", "null_with_fade_unavailable"])
 def test_a_null_or_absent_fade_is_not_read_and_not_unreadable(form: str) -> None:
     ids = _seed({9: 2.0, 6: -1.2, 3: 3.0, 0: 8.0})

@@ -568,16 +568,28 @@ def test_band_minutes_keep_their_unrounded_hr_through_the_served_week():
     assert week["hr_at_reference_bpm"] == 145.4
 
 
-def test_the_tied_band_edges_are_divided_not_multiplied_by_a_reciprocal():
-    # At T 243 the two forms of the from edge differ by one ulp: 243 / 0.88 is 276.1363636363636 and
-    # 243 * (1 / 0.88) is 276.1363636363637. A pace exactly on the divided edge is in the band.
+def test_both_tied_band_edges_are_divided_not_multiplied_by_a_reciprocal():
+    # The fast edge (inclusive). At T 243 the two forms differ by one ulp: 243 / 0.88 is
+    # 276.1363636363636 and 243 * (1 / 0.88) is 276.1363636363637. A pace exactly on the divided
+    # edge is in the band.
     t = 243.0
     edge = t / SR.TIED_TO_FRACTION
     reciprocal = t * (1 / SR.TIED_TO_FRACTION)
-    print(f"[slice compared] divided={edge!r} reciprocal={reciprocal!r}")
+    print(f"[slice compared] fast: divided={edge!r} reciprocal={reciprocal!r}")
     assert edge == 276.1363636363636 and reciprocal > edge
     assert SR.in_tied_band(276.1363636363636, t)
     assert not SR.in_tied_band(math.nextafter(edge, 0.0), t)
+
+    # The slow edge (exclusive). At T 347.1808377838783 the two forms differ by one ulp:
+    # T / 0.80 is 433.97604722984784 and T * (1 / 0.80) is 433.9760472298479. A pace exactly on the
+    # divided edge is out of the band; the pace one ulp faster is in it.
+    t = 347.1808377838783
+    edge = t / SR.TIED_FROM_FRACTION
+    reciprocal = t * (1 / SR.TIED_FROM_FRACTION)
+    print(f"[slice compared] slow: divided={edge!r} reciprocal={reciprocal!r}")
+    assert edge == 433.97604722984784 and reciprocal > edge
+    assert not SR.in_tied_band(433.97604722984784, t)
+    assert SR.in_tied_band(math.nextafter(edge, 0.0), t)
 
 
 # F040 AC1 and AC3: the fade is saved in the computed body (F040 reference section 2) ------------

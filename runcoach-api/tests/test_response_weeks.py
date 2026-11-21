@@ -790,6 +790,24 @@ def test_f038_ac5_ten_tied_minutes_serve_nine_are_too_few():
     assert nine["unavailable"] == "too_few_minutes"
 
 
+def test_the_tied_week_rounds_the_unrounded_medians_hr_to_a_tenth_and_ef_to_a_thousandth():
+    # Every other tied fixture gives whole-number HR, whose median rounds the same to 0.1 or 0.01.
+    # Here the ten tied minutes carry HR with two decimals, so the two roundings differ.
+    hrs = [150.37, 150.41, 150.12, 151.93, 149.88, 150.26, 150.33, 150.74, 150.29, 150.81]
+    efs = [1.23456, 1.23511, 1.22987, 1.24102, 1.23333, 1.23077, 1.23999, 1.23401, 1.23612, 1.23188]
+    sessions = [_session("r1", "2026-01-06T07:00:00+00:00", _v2([305.0] * 10, hrs, efs))]
+    result = weekly(sessions, UTC, MON, SUN, rules_version=V2, thresholds={"r1": _tied()})
+    tied = result["weeks"][0]["tied"]
+    hr_median, ef_median = statistics.median(hrs), statistics.median(efs)
+    print(f"[slice compared] minutes={tied['minutes']} hr={tied['hr_bpm']} (median {hr_median}) "
+          f"ef={tied['ef']} (median {ef_median})")
+    assert tied["minutes"] == 10
+    assert round(hr_median, 2) != round(hr_median, 1)  # the fixture tells the two roundings apart
+    assert round(ef_median, 4) != round(ef_median, 3)
+    assert tied["hr_bpm"] == round(hr_median, 1) == 150.4
+    assert tied["ef"] == round(ef_median, 3)
+
+
 def test_f038_ac6_each_run_is_judged_on_its_own_band():
     # T 243: 276.14-303.75; T 264: 300.0-330.0. 290 is in the first only, 320 in the second only.
     sessions = [

@@ -143,6 +143,19 @@ def test_a_delta_of_0_0199999999_rounds_to_0_02_and_counts():
     assert out["trend"] == {"direction": "improving", "change": 0.02, "checks": [0.02, 0.02, 0.02]}
 
 
+def test_the_served_change_keeps_nine_decimals_not_fewer():
+    # Every other delta here has at most 3 decimals, so a rounding to 4 decimals would serve the
+    # same numbers. Priors 1.2 and recent weeks 1.2123456789: the change is 0.012345679 at 9
+    # decimals, 0.0123 at 4.
+    recent, prior = 1.2123456789, 1.2
+    out = economy([N, N] + [prior] * 6 + [recent] * 6)
+    change = out["trend"]["change"]
+    print(f"[slice compared] change={change!r} checks={out['trend']['checks']!r} raw={recent - prior!r}")
+    assert change == _delta(recent, prior) == 0.012345679
+    assert change != round(recent - prior, 4)
+    assert out["trend"]["checks"][0] == 0.012345679
+
+
 def test_a_delta_of_minus_0_0199999999_rounds_to_minus_0_02_and_counts():
     assert _delta(1.0, TEN_DP) == -0.02
     out = economy([TEN_DP] * 8 + [1.0] * 6)
