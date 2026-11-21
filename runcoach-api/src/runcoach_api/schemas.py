@@ -3147,7 +3147,7 @@ class ResponseRunsByThreshold(BaseModel):
     threshold_low: int = Field(description="Runs whose threshold just before them is `low`.")
     no_threshold: int = Field(description="Runs with no threshold just before them, or one that is not finite.")
     run_fill: int = Field(
-        description="Runs saved under rules version 1, whose threshold is not read until `runcoach response fill`."
+        description="Runs saved under an older rules version, whose threshold is not read until `runcoach response fill`."
     )
 
 
@@ -3181,8 +3181,8 @@ class ResponseTiedWeek(BaseModel):
         | None
     ) = Field(
         description="Null when the value is served; else the first that holds: `threshold_unreadable` (the "
-        "threshold could not be read, whatever the minutes), `no_runs`, `run_fill` (a run saved under rules "
-        "version 1), `no_threshold` (no tied and no `threshold_low` run), `threshold_low` (no tied run), "
+        "threshold could not be read, whatever the minutes), `no_runs`, `run_fill` (a run saved under an older "
+        "rules version), `no_threshold` (no tied and no `threshold_low` run), `threshold_low` (no tied run), "
         "`too_few_minutes`."
     )
 

@@ -1069,6 +1069,15 @@ def test_the_route_is_implemented_in_the_contract() -> None:
             # The two reachable refusals beyond the reference's three (section 6).
             "a from after this week is a 422 on from",
             "a range that runs off the calendar is a 422",
+            # A run is listed for band or tied minutes, and the tied band and the week's reason
+            # are named in the operation text as well as in the components.
+            "runs holds each computed run with band or tied minutes and its decoupling",
+            "Each week's reason is null when its fixed-band values are served, else {kind, runs}",
+            "no_running, not_saved, no_strap_1hz and too_few_minutes",
+            "Each week's tied is the same reading on a band tied to threshold pace",
+            "served beside the fixed band in tied_band",
+            "the error's message once in tied_unavailable",
+            "recomputes the session features of every threshold workout and every 20-60 minute race",
         ):
             assert phrase in flat.replace("``", ""), (label, phrase)
     for label, document in (("contract", op), ("served", served)):

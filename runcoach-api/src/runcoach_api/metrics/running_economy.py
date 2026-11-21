@@ -9,9 +9,9 @@ layer, and reads no clock. The caller reads the weekly EF values (``response_wee
 - **value** is level(W0); **confidence** ``medium`` with 5 or 6 valued weeks in W-5 .. W0, ``low``
   with 3 or 4 (R5), never ``high``.
 - **trend**: delta_k = level(Wk) - prior(Wk) rounded to 9 decimals before any comparison, so
-  1.36 - 1.34 compares as 0.02. ``unknown`` when any of the six levels is none, ``improving`` when
-  every delta is >= 0.02, ``declining`` when every delta is <= -0.02, else ``stable`` (R1: a move
-  of at least 0.02 held at 3 weekly checks).
+  1.38 - 1.36 (0.0199999999999998 in floats) compares as 0.02. ``unknown`` when any of the six
+  levels is none, ``improving`` when every delta is >= 0.02, ``declining`` when every delta is
+  <= -0.02, else ``stable`` (R1: a move of at least 0.02 held at 3 weekly checks).
 - **finiteness**: every input is screened with ``math.isfinite`` before any median, because
   ``statistics.median`` can hide a NaN (``median([nan] * 3 + [1.0] * 8) == 1.0``). A non-finite
   week, level or delta makes the entry ``estimate_not_finite`` with no value and an ``unknown``

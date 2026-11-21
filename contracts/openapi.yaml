@@ -1084,7 +1084,7 @@ paths:
     get:
       tags: [State & Metrics]
       operationId: getResponseMetrics
-      summary: Weekly heart rate and efficiency at 4:45-5:15/km, and per-run decoupling
+      summary: Weekly heart rate and efficiency at 4:45-5:15/km and on a threshold-tied band, and per-run decoupling
       description: >
         F037 reference sections 6 and 8. The band is 4:45-5:15/km hill-adjusted (GAP). A steady
         minute is a one-minute block from minute 10 on whose hill-adjusted pace is within 5 % of
@@ -1097,10 +1097,23 @@ paths:
         through this week; with only to, the 26 weeks ending with its week. weeks (oldest first)
         holds the band minutes, the runs and the steady minutes, and with 10 or more band
         minutes the median heart rate and efficiency of those minutes; runs holds each computed
-        run with band minutes and its decoupling; counts holds each saved status, not_saved (a
-        run with no saved row) and older_rules (a row saved under older rules, still served).
-        not_saved and older_rules are repaired by runcoach response fill. A store last opened
-        before the table existed counts every run not_saved. Computed on read from the saved
+        run with band or tied minutes and its decoupling; counts holds each saved status,
+        not_saved (a run with no saved row) and older_rules (a row saved under older rules, still
+        served). not_saved and older_rules are repaired by runcoach response fill. A store last
+        opened before the table existed counts every run not_saved. Each week's reason is null
+        when its fixed-band values are served, else {kind, runs}: kind the first that holds of
+        no_running, not_saved, no_strap_1hz and too_few_minutes, runs the count it names. Each
+        week's tied is the same reading on a band tied to threshold pace (F038 reference sections
+        2 to 5), served beside the fixed band in tied_band. The tied band is 80-88 % of the
+        threshold speed known just before each run (its start less 1 microsecond). It needs a
+        medium or high threshold; a week without one says no_threshold or threshold_low. An
+        unreadable threshold leaves the fixed band served, every week threshold_unreadable and the
+        error's message once in tied_unavailable. A store fault (a locked or corrupt file, a full
+        disk) fails the request. The two halves of the read differ on purpose: an ordinary SQLite
+        error in the threshold half gives threshold_unreadable, in the sessions half a 500 (ruling
+        R6). The threshold read recomputes the session features of every threshold workout and
+        every 20-60 minute race on each request, so its cost grows with their number. Computed on
+        read from the saved
         rows; nothing is written. GET /state's running_economy entry reads the weekly EF of the
         fixed band; nothing reads that entry for a decision. 422 on ["query", "from"] or
         ["query", "to"] for a value that is not a YYYY-MM-DD calendar date, on ["query", "from"]
@@ -4768,7 +4781,7 @@ components:
         tied: { type: integer, description: "Runs whose threshold just before them is medium or high." }
         threshold_low: { type: integer, description: "Runs whose threshold just before them is low." }
         no_threshold: { type: integer, description: "Runs with no threshold just before them, or one that is not finite." }
-        run_fill: { type: integer, description: "Runs saved under rules version 1, whose threshold is not read until runcoach response fill." }
+        run_fill: { type: integer, description: "Runs saved under an older rules version, whose threshold is not read until runcoach response fill." }
     ResponseTiedWeek:
       type: object
       description: >
@@ -4811,7 +4824,7 @@ components:
           description: >
             Null when the value is served; else the first that holds: threshold_unreadable (the
             threshold could not be read, whatever the minutes), no_runs, run_fill (a run saved
-            under rules version 1), no_threshold (no tied and no threshold_low run),
+            under an older rules version), no_threshold (no tied and no threshold_low run),
             threshold_low (no tied run), too_few_minutes.
     ResponseCounts:
       type: object

@@ -3168,7 +3168,10 @@ def get_response_metrics(
     computed run with band or tied minutes and its decoupling; ``counts`` holds each saved status,
     ``not_saved`` (a run with no saved row) and ``older_rules`` (a row saved under older rules,
     still served). ``not_saved`` and ``older_rules`` are repaired by ``runcoach response fill``. A
-    store last opened before the table existed counts every run ``not_saved``.
+    store last opened before the table existed counts every run ``not_saved``. Each week's
+    ``reason`` is null when its fixed-band values are served, else ``{kind, runs}``: ``kind`` the
+    first that holds of ``no_running``, ``not_saved``, ``no_strap_1hz`` and ``too_few_minutes``,
+    ``runs`` the count it names.
 
     Each week's ``tied`` is the same reading on a band tied to threshold pace (F038 reference
     sections 2 to 5), served beside the fixed band in ``tied_band``. The tied band is 80-88 % of the
@@ -3180,8 +3183,11 @@ def get_response_metrics(
     in the threshold half gives ``threshold_unreadable``, in the sessions half a 500 (ruling R6).
 
     The rows are read once per request, the running sessions and the threshold rows in one
-    snapshot (``db.read_response_inputs``); the threshold read costs about 0.8 s on a store of
-    the athlete's size, well inside the CLI's 30 s list timeout. Computed on read; nothing is
+    snapshot (``db.read_response_inputs``). The threshold read recomputes the session features of
+    every threshold workout and every 20-60 minute race on each request, so its cost grows with
+    their number (about 0.3-0.4 s each on a fixture store); at the release demo the route took
+    2.6-2.7 s per read on a copy of the athlete's store, inside the CLI's 30 s list timeout.
+    Computed on read; nothing is
     written. ``GET /state``'s ``running_economy`` entry reads the weekly EF of the fixed band;
     nothing reads that entry for a decision."""
     from_day = _query_since(from_, "from")
