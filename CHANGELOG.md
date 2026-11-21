@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-11-20 through 2026-11-21 — Sprint 030: Threshold-tied response band, running economy and durability, and empty response weeks that say why
+
 ### Threshold-tied response band, running economy and durability
 
 F038, F039 and F040: `runcoach response` gains a second band tied to threshold pace, and
