@@ -60,9 +60,11 @@ Name``). Two rules mark a unit:
   store's names for the table: the five store functions ``read_session_response_inputs``,
   ``_session_response_body``, ``_save_session_response``, ``recompute_session_response`` and
   ``list_session_response_inputs``; the store's own writer ``_write_session_response`` and its
-  ``_computed_body``; the ``GET /state`` response rows reader ``_state_response_rows_in``; and
+  ``_computed_body``; the ``GET /state`` response rows reader ``_state_response_rows_in``;
   ``SESSION_RESPONSE_TABLE``, the constant the store's SQL is built from, which a reader could name
-  with no counted string of its own. A ``def`` of such a name is not a reference (``main.py``'s
+  with no counted string of its own; and the names that carry the ``GET /state`` rows from the
+  snapshot to the two entries, ``response_rows``, ``response_window`` and
+  ``_state_response_window``, so a goal route that asks the snapshot for the rows is a finding. A ``def`` of such a name is not a reference (``main.py``'s
   recompute route is itself named ``recompute_session_response``), and neither is the name an
   assignment binds (``db.py``'s ``SESSION_RESPONSE_TABLE = ...``).
 
@@ -75,9 +77,13 @@ one statement labelled by its kind (``<With>``), the signature as ``<signature>`
 labelled by its callee and targets, never its arguments or layout (``call _save_session_response``,
 ``response_rows = call _state_response_rows_in``), and a label two statements share is
 ``<label> (again)`` on both, so a copy of the allowed statement, placed before or after it, is
-never the allowed one. ``persist`` may be marked only at its ``_save_session_response`` call and
-``read_state_inputs`` only at the statement that calls the ``/state`` response rows reader; every
-other statement a rule marks in them is a finding.
+never the allowed one. ``persist`` may be marked only at its ``_save_session_response`` call; ``read_state_inputs`` only
+at the statement that calls the ``/state`` response rows reader, the window's ``if`` and its
+``return``; ``get_state`` only at its ``_riegel_at`` call and its ``return``; and ``_riegel_at`` only
+at the window's ``if``, the line that passes the window on and its ``return``. Every other statement
+a rule marks in them is a finding. ``read_state_inputs`` has two ``if`` headers, which share the
+label ``<If> (again)``, so a reader written into the other one's test would be allowed: the reads
+half is what would see it.
 
 ``ALLOWED`` is the list of units that may be marked, each with the rules that mark it today: the
 POST response route in ``main.py`` with its reply builder, and the ``GET /state`` economy and
@@ -101,7 +107,9 @@ of the table in a ``main.py`` function outside the two routes, a raw SQL string 
 ``db.py``, and a few neighbours of each; a store read inside ``persist`` (the sprint-029 review's
 mutant MF1) and a second response read inside ``read_state_inputs``; a reader of ``steady``,
 ``tied``, ``fade`` and each saved fade key, and of the ``running_economy`` and ``durability``
-entries, in metric modules. They are the mutation proof that the scan can fail.
+entries, in metric modules; a goal route's projection that asks the snapshot for the ``GET /state``
+rows, and a second reader of those rows in each function that carries them. They are the mutation
+proof that the scan can fail.
 
 **What the scan does not see.** A reader planted in a module the scan allows whole
 (``metrics/response_weeks.py``, say) is not a finding, by design: those modules are the response
@@ -626,6 +634,9 @@ STORE_NAMES = (
     "_computed_body",
     "_state_response_rows_in",
     "SESSION_RESPONSE_TABLE",
+    "response_rows",
+    "response_window",
+    "_state_response_window",
 )
 STRING, NAME = "string", "name"
 #: The unit name of a file's code outside any function, and of a whole allowed file.
@@ -656,6 +667,18 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (DB, MODULE, "_SCHEMA_DDL"): frozenset({STRING}),
     (DB, "persist", "call _save_session_response"): frozenset({NAME}),
     (DB, "read_state_inputs", "response_rows = call _state_response_rows_in"): frozenset({NAME}),
+    # read_state_inputs: the test of the window and the snapshot it returns with the rows. Its two
+    # ``if`` headers share a label, so the window's test is allowed as ``<If> (again)``.
+    (DB, "read_state_inputs", "<If> (again)"): frozenset({NAME}),
+    (DB, "read_state_inputs", "return call StateInputs"): frozenset({NAME}),
+    # main.py: GET /state asks _riegel_at for the rows in its window and hands them to the economy
+    # and durability builders; _riegel_at passes the window on and the rows back. The goal routes
+    # call _riegel_at with no window, so their rows are empty.
+    (MAIN, "get_state", "at = call _riegel_at"): frozenset({NAME}),
+    (MAIN, "get_state", "return call StateModel"): frozenset({NAME}),
+    (MAIN, "_riegel_at", "<If>"): frozenset({NAME}),
+    (MAIN, "_riegel_at", "cs['response_window'] = <Name>"): frozenset({NAME}),
+    (MAIN, "_riegel_at", "return call RiegelAt"): frozenset({NAME}),
     (DB, MODULE, "SESSION_RESPONSE_TABLE"): frozenset({STRING}),
     (DB, "_session_response_body", ""): frozenset({NAME}),
     (DB, "_write_session_response", ""): frozenset({NAME}),
@@ -1091,19 +1114,23 @@ def test_a_planted_reader_in_a_metric_module_fails_the_scan(
 
 
 @pytest.mark.parametrize(
-    "statement",
+    ("statement", "label"),
     [
-        f'saved = conn.execute("SELECT body FROM {TABLE}").fetchall()',
-        "saved = db.list_session_response_inputs(conn, first_utc, last_utc)",
-        'minutes = body["band_minutes"]',
+        (f'saved = conn.execute("SELECT body FROM {TABLE}").fetchall()', "saved = call fetchall"),
+        ("saved = db.list_session_response_inputs(conn, first_utc, last_utc)", "saved = call list_session_response_inputs"),
+        ('minutes = body["band_minutes"]', "minutes = <Subscript>"),
     ],
     ids=["sql", "store-call", "body-key"],
 )
-def test_a_planted_reader_in_main_outside_the_two_routes_fails_the_scan(copy: Path, statement: str) -> None:
-    """``get_state`` (``GET /state``) is a ``main.py`` function outside the two response routes."""
+def test_a_planted_reader_in_main_outside_the_two_routes_fails_the_scan(
+    copy: Path, statement: str, label: str
+) -> None:
+    """``get_state`` (``GET /state``) is a ``main.py`` function outside the two response routes. It
+    carries the ``GET /state`` response rows, so it is judged statement by statement, and the
+    planted statement is a finding under its own label."""
     _plant_in_function(copy, MAIN, "get_state", statement)
     how = NAME if "list_session_response_inputs" in statement else STRING
-    assert _caught(copy) == [(MAIN, "get_state", "", how)]
+    assert _caught(copy) == [(MAIN, "get_state", label, how)]
 
 
 @pytest.mark.parametrize(
@@ -1195,13 +1222,52 @@ def test_a_second_response_read_inside_read_state_inputs_fails_the_scan(
     copy: Path, statement: str, label: str
 ) -> None:
     """``read_state_inputs`` may call the ``/state`` response rows reader once, at the statement
-    that binds ``response_rows``; any other response read in it is a finding."""
+    that binds ``response_rows``, beside the window's ``if`` and the ``return`` that carry the
+    rows; any other response read in it is a finding."""
     _report, findings = scan(SRC)
     marked = [f.place for f in findings if f.file == DB and f.unit == "read_state_inputs"]
-    assert marked == [(DB, "read_state_inputs", STATE_ROWS_READ, NAME)]
+    assert marked == [
+        (DB, "read_state_inputs", "<If> (again)", NAME),
+        (DB, "read_state_inputs", STATE_ROWS_READ, NAME),
+        (DB, "read_state_inputs", "return call StateInputs", NAME),
+    ]
 
     _plant_in_function(copy, DB, "read_state_inputs", statement)
     assert _caught(copy) == [(DB, "read_state_inputs", label, NAME)]
+
+
+def test_a_goal_route_reading_the_state_response_rows_fails_the_scan(copy: Path) -> None:
+    """A goal route's projection that asks the snapshot for the ``GET /state`` response rows and
+    reads a weekly EF from them names no counted string and no store function: only the names
+    ``_state_response_window``, ``response_window`` and ``response_rows`` show it."""
+    planted = [
+        "at = _riegel_at(conn, instant, zone, today, response_window=_state_response_window(instant, zone))",
+        "ef_now = _response_weeks.weekly(at.response_rows, zone, today, today, rules_version=2)['weeks'][0]['ef']",
+    ]
+    for statement in reversed(planted):
+        _plant_in_function(copy, MAIN, "_projection", statement)
+    text = (copy / MAIN).read_text(encoding="utf-8")
+    assert all(statement in text for statement in planted)
+    assert _caught(copy) == [(MAIN, "_projection", "", NAME)]
+
+
+@pytest.mark.parametrize(
+    ("function", "statement", "label"),
+    [
+        ("get_state", "ef_now = at.response_rows[0]", "ef_now = <Subscript>"),
+        ("_riegel_at", "rows = inputs.response_rows", "rows = <Attribute>"),
+        ("read_state_inputs", "rows = list(response_rows)", "rows = call list"),
+    ],
+    ids=["get-state", "riegel-at", "read-state-inputs"],
+)
+def test_a_second_reader_of_the_state_response_rows_in_an_allowed_function_fails_the_scan(
+    copy: Path, function: str, statement: str, label: str
+) -> None:
+    """The functions that carry the ``GET /state`` response rows are allowed only the statements
+    that carry them today; another statement reading them is a finding."""
+    file = DB if function == "read_state_inputs" else MAIN
+    _plant_in_function(copy, file, function, statement)
+    assert _caught(copy) == [(file, function, label, NAME)]
 
 
 def test_a_statement_label_is_stable_under_formatting() -> None:
