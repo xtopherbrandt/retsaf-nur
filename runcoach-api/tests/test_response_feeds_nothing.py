@@ -81,9 +81,15 @@ never the allowed one. ``persist`` may be marked only at its ``_save_session_res
 at the statement that calls the ``/state`` response rows reader, the window's ``if`` and its
 ``return``; ``get_state`` only at its ``_riegel_at`` call and its ``return``; and ``_riegel_at`` only
 at the window's ``if``, the line that passes the window on and its ``return``. Every other statement
-a rule marks in them is a finding. ``read_state_inputs`` has two ``if`` headers, which share the
-label ``<If> (again)``, so a reader written into the other one's test would be allowed: the reads
-half is what would see it.
+a rule marks in them is a finding. An allowed statement is not allowed whole: ``REFERENCES``
+lists each counted-name reference it holds, labelled by the innermost keyword argument and call
+around it (``determinants=, call _economy_determinant`` in ``get_state``'s return), so a second
+reader written inside the statement (``readiness=_readiness_from(at.response_rows)``) is a finding.
+``read_state_inputs`` has two ``if`` headers, which share the label ``<If> (again)`` and so one
+pinned list, so a reader written into either adds a reference and is a finding. What the pin does
+not see is a reference changed in place for one with the same label (the rows handed to a
+different reader inside the same ``_economy_determinant`` call): the reads half is what would see
+it.
 
 ``ALLOWED`` is the list of units that may be marked, each with the rules that mark it today: the
 POST response route in ``main.py`` with its reply builder, and the ``GET /state`` economy and
@@ -706,17 +712,41 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (SCHEMAS, MODULE, "class DurabilityDeterminant"): frozenset({STRING}),
 }
 
+#: Every statement-level allowance the name rule marks, with each counted-name reference in it
+#: labelled by where it sits (``_reference_label``): an allowed statement may hold these references
+#: and no other, so a second reader written inside it (``readiness=_readiness_from(at.response_rows)``
+#: in ``get_state``'s return) is a finding although the statement keeps its label.
+REFERENCES: dict[tuple[str, str, str], tuple[str, ...]] = {
+    (DB, "persist", "call _save_session_response"): ("call _save_session_response",),
+    (DB, "read_state_inputs", "response_rows = call _state_response_rows_in"): (
+        "call _state_response_rows_in",
+        "call _state_response_rows_in",
+    ),
+    (DB, "read_state_inputs", "<If> (again)"): ("-",),
+    (DB, "read_state_inputs", "return call StateInputs"): ("call StateInputs",),
+    (MAIN, "get_state", "at = call _riegel_at"): ("response_window=, call _state_response_window",),
+    (MAIN, "get_state", "return call StateModel"): (
+        "determinants=, call _durability_determinant",
+        "determinants=, call _economy_determinant",
+    ),
+    (MAIN, "_riegel_at", "<If>"): ("-",),
+    (MAIN, "_riegel_at", "cs['response_window'] = <Name>"): ("-",),
+    (MAIN, "_riegel_at", "return call RiegelAt"): ("response_rows=, call RiegelAt",),
+}
+
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 class Finding(NamedTuple):
-    """One rule marking one unit: where, which rule, and the first line it fired on."""
+    """One rule marking one unit: where, which rule, and the first line it fired on; for the name
+    rule in a statement-level allowance, each counted-name reference labelled by where it sits."""
 
     file: str
     unit: str
     statement: str
     how: str
     line: int
+    references: tuple[str, ...] = ()
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -939,13 +969,39 @@ def _marks(nodes: Iterator[ast.AST] | list[ast.AST]) -> dict[str, int]:
             text = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
             if _counted(text.lower()):
                 mark(STRING, node)
-        elif (
-            (isinstance(node, ast.Name) and node.id in STORE_NAMES and not isinstance(node.ctx, ast.Store))
-            or (isinstance(node, ast.Attribute) and node.attr in STORE_NAMES)
-            or (isinstance(node, ast.alias) and node.name.rpartition(".")[2] in STORE_NAMES)
-        ):
+        elif _is_store_name(node):
             mark(NAME, node)
     return marks
+
+
+def _is_store_name(node: ast.AST) -> bool:
+    """Whether the name rule marks ``node``: a reference to a ``STORE_NAMES`` name."""
+    return (
+        (isinstance(node, ast.Name) and node.id in STORE_NAMES and not isinstance(node.ctx, ast.Store))
+        or (isinstance(node, ast.Attribute) and node.attr in STORE_NAMES)
+        or (isinstance(node, ast.alias) and node.name.rpartition(".")[2] in STORE_NAMES)
+    )
+
+
+def _reference_label(node: ast.AST, parents: dict[ast.AST, ast.AST], inside: set[int]) -> str:
+    """Where a counted-name reference sits in its statement: the innermost keyword argument holding
+    it (``determinants=``) and the innermost call holding it (``call _economy_determinant``), each
+    left out when there is none, ``-`` when there is neither. ``inside`` is the statement's nodes."""
+    keyword = call = None
+    current = parents.get(node)
+    while current is not None and id(current) in inside:
+        if keyword is None and isinstance(current, ast.keyword):
+            keyword = f"{current.arg}="
+        if call is None and isinstance(current, ast.Call):
+            call = _value_label(current)
+        current = parents.get(current)
+    return ", ".join(part for part in (keyword, call) if part) or "-"
+
+
+def _references(nodes: list[ast.AST], parents: dict[ast.AST, ast.AST]) -> tuple[str, ...]:
+    """Every counted-name reference among a statement's nodes, labelled, sorted."""
+    inside = {id(node) for node in nodes}
+    return tuple(sorted(_reference_label(node, parents, inside) for node in nodes if _is_store_name(node)))
 
 
 def scan(src: Path) -> tuple[dict[str, int], list[Finding]]:
@@ -963,9 +1019,11 @@ def scan(src: Path) -> tuple[dict[str, int], list[Finding]]:
                 findings.append(Finding(file, MODULE, statement, how, line))
         for name, node in functions:
             if (file, name) in split:
+                parents = {child: parent for parent in ast.walk(node) for child in ast.iter_child_nodes(parent)}
                 for statement, nodes in _function_statements(node):
                     for how, line in sorted(_marks(nodes).items()):
-                        findings.append(Finding(file, name, statement, how, line))
+                        references = _references(nodes, parents) if how == NAME else ()
+                        findings.append(Finding(file, name, statement, how, line, references))
                 continue
             for how, line in sorted(_marks(_all_code(node)).items()):
                 findings.append(Finding(file, name, "", how, line))
@@ -976,10 +1034,23 @@ def _allowed_rules(finding: Finding) -> frozenset[str]:
     return ALLOWED.get(finding.key, ALLOWED.get((finding.file, WHOLE_FILE, ""), frozenset()))
 
 
+def _references_differ(finding: Finding) -> bool:
+    """Whether a name-rule finding at a statement-level allowance holds other references than
+    ``REFERENCES`` lists for it (an allowance it does not list allows none)."""
+    if finding.how != NAME or finding.key not in ALLOWED or finding.statement == "" or finding.unit == MODULE:
+        return False
+    return finding.references != REFERENCES.get(finding.key, ())
+
+
 def not_allowed(findings: list[Finding]) -> list[Finding]:
-    """The findings ``ALLOWED`` does not cover: a unit off the list, or a listed unit marked by a
-    rule not written beside it."""
-    return [finding for finding in findings if finding.how not in _allowed_rules(finding)]
+    """The findings ``ALLOWED`` does not cover: a unit off the list, a listed unit marked by a
+    rule not written beside it, or an allowed statement whose counted-name references are not the
+    ones ``REFERENCES`` lists."""
+    return [
+        finding
+        for finding in findings
+        if finding.how not in _allowed_rules(finding) or _references_differ(finding)
+    ]
 
 
 def stale(findings: list[Finding]) -> dict[tuple[str, str, str], tuple[list[str], list[str]]]:
@@ -1268,6 +1339,61 @@ def test_a_second_reader_of_the_state_response_rows_in_an_allowed_function_fails
     file = DB if function == "read_state_inputs" else MAIN
     _plant_in_function(copy, file, function, statement)
     assert _caught(copy) == [(file, function, label, NAME)]
+
+
+@pytest.mark.parametrize(
+    ("function", "old", "new", "label", "references"),
+    [
+        (
+            "get_state",
+            "        readiness=None,\n",
+            "        readiness=_readiness_from(at.response_rows),\n",
+            "return call StateModel",
+            (
+                "determinants=, call _durability_determinant",
+                "determinants=, call _economy_determinant",
+                "readiness=, call _readiness_from",
+            ),
+        ),
+        (
+            "_riegel_at",
+            "        response_rows=inputs.response_rows,\n",
+            "        response_rows=inputs.response_rows,\n        planted_pick=_pick(inputs.response_rows),\n",
+            "return call RiegelAt",
+            ("planted_pick=, call _pick", "response_rows=, call RiegelAt"),
+        ),
+    ],
+    ids=["get-state-return", "riegel-at-return"],
+)
+def test_a_reader_written_inside_an_allowed_statement_fails_the_scan(
+    copy: Path, function: str, old: str, new: str, label: str, references: tuple[str, ...]
+) -> None:
+    """An allowed statement keeps its label when a second reader of the rows is written inside it
+    (a field of ``get_state``'s reply filled from them, or a pick beside the rows ``_riegel_at``
+    passes back); the references it holds are pinned, so the extra one is a finding."""
+    path = copy / MAIN
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, old
+    _write_planted(path, text.replace(old, new))
+    _report, findings = scan(copy)
+    [planted] = [f for f in findings if f.key == (MAIN, function, label) and f.how == NAME]
+    print(f"  planted {new.strip()!r}: references {planted.references}")
+    assert planted.references == references
+    assert _caught(copy) == [(MAIN, function, label, NAME)]
+
+
+def test_every_statement_level_name_allowance_pins_its_references() -> None:
+    """``REFERENCES`` lists exactly the statement-level allowances the name rule marks, and the
+    tree holds the references written beside each."""
+    _report, findings = scan(SRC)
+    marked = {f.key: f.references for f in findings if _references_differ(f) or f.key in REFERENCES}
+    statement_level = {
+        key for key, hows in ALLOWED.items() if NAME in hows and key[2] and key[1] not in (MODULE, WHOLE_FILE)
+    }
+    for key, references in sorted(marked.items()):
+        print(f"  {key}: {references}")
+    assert set(REFERENCES) == statement_level
+    assert marked == REFERENCES
 
 
 def test_a_statement_label_is_stable_under_formatting() -> None:
