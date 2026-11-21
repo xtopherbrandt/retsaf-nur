@@ -519,12 +519,19 @@ def test_the_band_and_rules_version_are_served(athlete) -> None:
 # --- F038: the tied week -----------------------------------------------------------------------------
 
 
+#: A run with tied minutes and no band minute, on the evening of the second race (the Sunday of the
+#: week before the AC6 week, in Berlin).
+TIED_ONLY_RUN = ("s-response-tied-only", "2026-11-01T18:00:00+00:00")
+
+
 def _tied_store() -> None:
     """The two races, then the AC6 week with six tied-only minutes on the Monday run and five on
-    the Sunday run (heart rates 160-170, efficiencies 1.20-1.30: medians 165 and 1.25)."""
+    the Sunday run (heart rates 160-170, efficiencies 1.20-1.30: medians 165 and 1.25), and in the
+    week before it ``TIED_ONLY_RUN`` with the eleven tied minutes and no band minute."""
     _races()
     _computed(*MONDAY_RUN, MONDAY_HR, MONDAY_EF, tied_hrs=TIED_HR[:6], tied_efs=TIED_EF[:6])
     _computed(*SUNDAY_RUN, SUNDAY_HR, SUNDAY_EF, tied_hrs=TIED_HR[6:], tied_efs=TIED_EF[6:])
+    _computed(*TIED_ONLY_RUN, [], [], tied_hrs=TIED_HR, tied_efs=TIED_EF)
 
 
 def _tied_threshold(start_time: str) -> threshold_pace.ThresholdPace:
@@ -786,10 +793,20 @@ AC13_RANGE = {"from": "2026-10-26", "to": SUNDAY}
 
 
 def _assert_unreadable(reply: dict, baseline: dict, message: str) -> None:
-    """``reply`` keeps every F037 field of ``baseline``, every week ``threshold_unreadable``, every
-    run's threshold fields null and ``message`` once at the top."""
+    """``reply`` keeps every F037 field of ``baseline`` but one: ``TIED_ONLY_RUN``, listed in
+    ``runs`` with the threshold readable, is not listed (its tied minutes cannot be known, and it
+    has no band minute). Every week is ``threshold_unreadable``, every run's threshold fields null,
+    and ``message`` is once at the top."""
     print(f"  tied_unavailable: {reply['tied_unavailable']!r}")
-    assert _f037(reply) == _f037(baseline)
+    listed = [r["session_id"] for r in baseline["runs"]], [r["session_id"] for r in reply["runs"]]
+    print(f"  runs: baseline {listed[0]}, reply {listed[1]}")
+    [tied_only] = [r for r in baseline["runs"] if r["session_id"] == TIED_ONLY_RUN[0]]
+    assert (tied_only["band_minutes"], tied_only["tied_minutes"]) == (0, 11)
+    assert TIED_ONLY_RUN[0] not in listed[1]
+    without = _f037(baseline)
+    without["runs"] = [r for r in without["runs"] if r["session_id"] != TIED_ONLY_RUN[0]]
+    assert len(without["runs"]) == len(baseline["runs"]) - 1 == len(reply["runs"])
+    assert _f037(reply) == without
     assert [w["tied"] for w in reply["weeks"]] == [_untied("threshold_unreadable")] * len(baseline["weeks"])
     assert len(reply["weeks"]) == 2
     for run in reply["runs"]:
