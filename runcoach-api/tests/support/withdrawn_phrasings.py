@@ -65,11 +65,11 @@ WITHDRAWN_SCAN_ANCHORS = (
     ),
     (
         _REPO_ROOT / "runcoach-api" / "src" / "runcoach_api" / "schemas.py",
-        "whose `goal_time_gap` holds the gap to the goal time.",
+        "The resting heart rate rows in the store; 0 when none is stored.",
     ),
     (
         _REPO_ROOT / "contracts" / "openapi.yaml",
-        "The saved fade in percent, unrounded; null when it is not finite (the entry is then `estimate_not_finite`).",
+        "The names are the Episode schema's.",
     ),
     (
         _REPO_ROOT / "runcoach-api" / "tests" / "test_hrv_trend_endpoint.py",
