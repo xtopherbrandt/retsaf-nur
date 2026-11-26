@@ -26,14 +26,28 @@ left, nothing is found and ``history_provisional`` is true.
    the last day on or before today. No next search runs while one is ongoing, so at most one
    build-up is ongoing, and it is the last.
 
-``episodes`` is accepted for the rebuild cut of reference section 2 rule 5; these rules do not
-read it.
+5. *Rebuild cut* (applied after rules 1-4, which never read ``episodes``). Each episode is a
+   mapping with ``episode_id``, ``rebuild_start`` and ``back_to_normal`` (a ``date``, ISO text,
+   or None). An episode with both days acts on a build-up only when its ``rebuild_start`` is
+   before that build-up's peak (an injury after a peak never cuts or removes that build-up):
+
+   - ``start < back_to_normal < peak``: the start moves to ``back_to_normal``, ``ctl_start`` is
+     read that day and ``cut_by`` is the episode id; of several, the latest ``back_to_normal``
+     cuts. The build-up is served even if its rise is now under ``RISE_TO_QUALIFY``;
+   - ``rebuild_start <= start`` and ``back_to_normal >= peak``: the build-up lies wholly in the
+     rebuild and is not served;
+   - ``back_to_normal <= start``, or ``rebuild_start > start`` with ``back_to_normal >= peak``:
+     nothing is cut.
+
+   An episode with ``rebuild_start`` and no ``back_to_normal`` cuts nothing; the first served
+   build-up whose peak is after its ``rebuild_start`` carries ``rebuild_end_not_recorded``.
+   An episode with no ``rebuild_start`` does nothing here.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -44,7 +58,8 @@ REGAIN_DAYS = 21
 
 @dataclass(frozen=True)
 class FoundBuildUp:
-    """One build-up: its start (trough) and peak days with their CTL, and the ongoing fields."""
+    """One build-up: its start (trough, or the cut day) and peak days with their CTL, the ongoing
+    fields, and the rebuild cut's ``cut_by`` (episode id) and ``rebuild_end_not_recorded``."""
 
     start: date
     peak: date
@@ -53,6 +68,8 @@ class FoundBuildUp:
     ongoing: bool
     through: date | None
     ctl_today: float | None
+    cut_by: Any = None
+    rebuild_end_not_recorded: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,7 +140,53 @@ def find(
         found.append(_build_up(series, trough, peak, today, ongoing=False))
         search_from = next_search
 
-    return Finding(buildups=tuple(found), history_provisional=False)
+    return Finding(buildups=_cut(found, series, episodes), history_provisional=False)
+
+
+def _as_date(value: Any) -> date | None:
+    if value is None or isinstance(value, date):
+        return value
+    return date.fromisoformat(str(value))
+
+
+def _cut(
+    found: list[FoundBuildUp], series: list[tuple[date, float]], episodes: Sequence[Any]
+) -> tuple[FoundBuildUp, ...]:
+    """Apply rule 5 (module docstring) to the build-ups of rules 1-4."""
+    eps = [
+        (ep["episode_id"], _as_date(ep.get("rebuild_start")), _as_date(ep.get("back_to_normal")))
+        for ep in episodes
+    ]
+    ctl_on = dict(series)
+
+    served: list[FoundBuildUp] = []
+    for b in found:
+        removed = False
+        cut: tuple[date, Any] | None = None
+        for episode_id, rebuild_start, back_to_normal in eps:
+            if rebuild_start is None or back_to_normal is None or not rebuild_start < b.peak:
+                continue
+            if b.start < back_to_normal < b.peak:
+                if cut is None or back_to_normal > cut[0]:
+                    cut = (back_to_normal, episode_id)
+            elif rebuild_start <= b.start and back_to_normal >= b.peak:
+                removed = True
+        if removed:
+            continue
+        if cut is not None:
+            b = replace(b, start=cut[0], ctl_start=ctl_on[cut[0]], cut_by=cut[1])
+        served.append(b)
+
+    for _, rebuild_start, back_to_normal in eps:
+        if rebuild_start is None or back_to_normal is not None:
+            continue
+        for i, b in enumerate(served):
+            if b.peak > rebuild_start:
+                if not b.rebuild_end_not_recorded:
+                    served[i] = replace(b, rebuild_end_not_recorded=True)
+                break
+
+    return tuple(served)
 
 
 def _build_up(
