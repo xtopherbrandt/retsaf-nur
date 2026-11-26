@@ -80,7 +80,9 @@ labelled by its callee and targets, never its arguments or layout (``call _save_
 never the allowed one. ``persist`` may be marked only at its ``_save_session_response`` call; ``read_state_inputs`` only
 at the statement that calls the ``/state`` response rows reader, the window's ``if`` and its
 ``return``; ``get_state`` only at its ``_riegel_at`` call and its ``return``; and ``_riegel_at`` only
-at the window's ``if``, the line that passes the window on and its ``return``. Every other statement
+at the window's ``if``, the line that passes the window on and its ``return``; and
+``metrics/buildup_rows.py``'s ``_week_value`` only at the statement that reads a week's fixed-band
+``hr_at_reference_bpm`` (the build-up row's cost of work, F041). Every other statement
 a rule marks in them is a finding. An allowed statement is not allowed whole: ``REFERENCES``
 lists each counted-name reference it holds, labelled by the innermost keyword argument and call
 around it (``determinants=, call _economy_determinant`` in ``get_state``'s return), so a second
@@ -661,6 +663,7 @@ DURABILITY = "runcoach_api/metrics/durability.py"
 ECONOMY = "runcoach_api/metrics/running_economy.py"
 PACE_TARGET = "runcoach_api/metrics/pace_target.py"
 RIEGEL = "runcoach_api/metrics/riegel_b.py"
+BUILDUP_ROWS = "runcoach_api/metrics/buildup_rows.py"
 
 #: Every unit that may be marked, as (file, unit, statement) -> the rules that mark it today.
 #: ``statement`` is the label of a module statement and empty otherwise; ``WHOLE_FILE`` allows
@@ -685,6 +688,8 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (MAIN, "_riegel_at", "<If>"): frozenset({NAME}),
     (MAIN, "_riegel_at", "cs['response_window'] = <Name>"): frozenset({NAME}),
     (MAIN, "_riegel_at", "return call RiegelAt"): frozenset({NAME}),
+    # The build-up row's cost of work (F041) reads a week's fixed-band HR in this one statement.
+    (BUILDUP_ROWS, "_week_value", "hr = call finite"): frozenset({STRING}),
     (DB, MODULE, "SESSION_RESPONSE_TABLE"): frozenset({STRING}),
     (DB, "_session_response_body", ""): frozenset({NAME}),
     (DB, "_write_session_response", ""): frozenset({NAME}),

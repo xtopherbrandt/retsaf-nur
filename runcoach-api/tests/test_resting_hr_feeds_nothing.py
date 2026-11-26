@@ -547,6 +547,7 @@ JOB = "runcoach_api/imports/job.py"
 SESSION_LOAD = "runcoach_api/metrics/session_load.py"
 LOAD_CHART = "runcoach_api/metrics/load_chart.py"
 HRV_TREND = "runcoach_api/metrics/hrv_trend.py"
+BUILDUP_ROWS = "runcoach_api/metrics/buildup_rows.py"
 
 #: Every unit that may name the table or call the store, as (file, unit, statement) -> the rules
 #: that mark it today. ``statement`` is the assigned name for a module unit and empty for a
@@ -563,6 +564,9 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (MAIN, "_create_resting_hr", ""): frozenset({CALL}),
     (MAIN, "list_resting_hr", ""): frozenset({CALL}),
     (JOB, "_Job.read_monitoring_file", ""): frozenset({CALL}),
+    # The build-up row's resting heart rate (F041 reference section 5): one value per day from the
+    # rows the route hands it. It calls no store function.
+    (BUILDUP_ROWS, "_day_values", ""): frozenset({STRING}),
 }
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
