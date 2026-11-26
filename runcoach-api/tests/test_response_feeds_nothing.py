@@ -64,7 +64,12 @@ Name``). Two rules mark a unit:
   ``SESSION_RESPONSE_TABLE``, the constant the store's SQL is built from, which a reader could name
   with no counted string of its own; and the names that carry the ``GET /state`` rows from the
   snapshot to the two entries, ``response_rows``, ``response_window`` and
-  ``_state_response_window``, so a goal route that asks the snapshot for the rows is a finding. A ``def`` of such a name is not a reference (``main.py``'s
+  ``_state_response_window``, so a goal route that asks the snapshot for the rows is a finding;
+  and the fixed-band weeks, ``response_weeks.weekly`` and its ``FIXED_MEDIANS``, so a new reader
+  of the weekly view is a finding although it names no store function. ``weekly`` is a generic
+  name: the scan counts any name, attribute or import spelled so, and today it is referenced only
+  at the allowed statements (``test_weekly_and_fixed_medians_are_counted`` prints them).
+  ``response_weeks.py`` itself only defines it (a ``def`` is not a reference). A ``def`` of such a name is not a reference (``main.py``'s
   recompute route is itself named ``recompute_session_response``), and neither is the name an
   assignment binds (``db.py``'s ``SESSION_RESPONSE_TABLE = ...``).
 
@@ -84,7 +89,13 @@ at the window's ``if``, the line that passes the window on and its ``return``; a
 ``metrics/buildup_rows.py``'s ``_week_value`` only at the statement that reads a week's fixed-band
 ``hr_at_reference_bpm`` (the build-up row's cost of work, F041); and
 ``read_buildup_inputs`` (the build-up report's snapshot, F041) only at its
-``list_session_response_inputs`` call over the whole history. Every other statement
+``list_session_response_inputs`` call over the whole history. The three readers of the
+fixed-band weeks are allowed their ``weekly`` call statement each: ``GET /metrics/response``
+(``get_response_metrics``, with the statement that serves a non-finite ``FIXED_MEDIANS`` median
+null), the ``GET /state`` economy builder (``_economy_determinant``, whose two returns, which name
+the entry, share the label ``return call RunningEconomyDeterminant (again)``) and the build-up
+route (``get_buildups``, at ``BUILDUPS_WEEKS``); a second ``weekly(`` call planted beside the
+build-up route's is a finding (``test_a_second_weekly_call_in_the_buildups_code_is_red``). Every other statement
 a rule marks in them is a finding. An allowed statement is not allowed whole: ``REFERENCES``
 lists each counted-name reference it holds, labelled by the innermost keyword argument and call
 around it (``determinants=, call _economy_determinant`` in ``get_state``'s return), so a second
@@ -97,8 +108,9 @@ it.
 
 ``ALLOWED`` is the list of units that may be marked, each with the rules that mark it today: the
 POST response route in ``main.py`` with its reply builder, and the ``GET /state`` economy and
-durability builders (``_economy_determinant``, ``_durability_determinant``), which name their
-entry; the F037 section of ``db.py`` (the GET route's snapshot reader and missing-table message
+durability builders (``_economy_determinant`` at its returns, ``_durability_determinant``
+whole), which name their entry; the three readers of the fixed-band weeks at their ``weekly``
+statements; the F037 section of ``db.py`` (the GET route's snapshot reader and missing-table message
 among it, and the ``/state`` response rows reader), its schema statement, and the two statements
 above; ``metrics/steady_response.py``, ``metrics/response_weeks.py``, ``metrics/long_run_fade.py``
 (the fade's writer) and ``metrics/durability.py`` whole (a ``*`` unit); and the ``schemas.py``
@@ -647,6 +659,8 @@ STORE_NAMES = (
     "response_rows",
     "response_window",
     "_state_response_window",
+    "weekly",
+    "FIXED_MEDIANS",
 )
 STRING, NAME = "string", "name"
 #: The unit name of a file's code outside any function, and of a whole allowed file.
@@ -666,6 +680,9 @@ ECONOMY = "runcoach_api/metrics/running_economy.py"
 PACE_TARGET = "runcoach_api/metrics/pace_target.py"
 RIEGEL = "runcoach_api/metrics/riegel_b.py"
 BUILDUP_ROWS = "runcoach_api/metrics/buildup_rows.py"
+#: The build-up route's one reading of the fixed-band weeks (F041 reference section 8): the
+#: statement binding ``weeks`` to the ``weeks`` of a ``weekly(...)`` reply, labelled by its subscript.
+BUILDUPS_WEEKS = "weeks = <Subscript>"
 
 #: Every unit that may be marked, as (file, unit, statement) -> the rules that mark it today.
 #: ``statement`` is the label of a module statement and empty otherwise; ``WHOLE_FILE`` allows
@@ -705,8 +722,16 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     # db.py: the build-up report's snapshot reader (F041), allowed only its read of the saved
     # bodies over the whole history.
     (DB, "read_buildup_inputs", "response_sessions = call list_session_response_inputs"): frozenset({NAME}),
-    # main.py: the GET /state economy and durability builders (F039, F040), which name their entry.
-    (MAIN, "_economy_determinant", ""): frozenset({STRING}),
+    # main.py: the fixed-band weeks (response_weeks.weekly and its FIXED_MEDIANS), read once by each
+    # of their three readers: GET /metrics/response (the weeks, then its non-finite medians served
+    # null), the GET /state economy builder (F039) and the build-up route (F041, no thresholds).
+    (MAIN, "get_response_metrics", "reply = call weekly"): frozenset({NAME}),
+    (MAIN, "get_response_metrics", "call update"): frozenset({NAME}),
+    (MAIN, "_economy_determinant", "reply = call weekly"): frozenset({NAME}),
+    (MAIN, "get_buildups", BUILDUPS_WEEKS): frozenset({NAME}),
+    # main.py: the GET /state economy and durability builders (F039, F040), which name their entry;
+    # the economy builder's two returns (the entry, and the rows_unreadable one) share a label.
+    (MAIN, "_economy_determinant", "return call RunningEconomyDeterminant (again)"): frozenset({STRING}),
     (MAIN, "_durability_determinant", ""): frozenset({STRING}),
     # The rules, the fade, the weekly view and the durability level, whole.
     (STEADY, WHOLE_FILE, ""): frozenset({STRING}),
@@ -745,6 +770,10 @@ REFERENCES: dict[tuple[str, str, str], tuple[str, ...]] = {
     (DB, "read_buildup_inputs", "response_sessions = call list_session_response_inputs"): (
         "call list_session_response_inputs",
     ),
+    (MAIN, "get_response_metrics", "reply = call weekly"): ("call weekly",),
+    (MAIN, "get_response_metrics", "call update"): ("call update",),
+    (MAIN, "_economy_determinant", "reply = call weekly"): ("call weekly",),
+    (MAIN, "get_buildups", BUILDUPS_WEEKS): ("call weekly",),
 }
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -1492,3 +1521,100 @@ def test_fade_days_and_prose_naming_steady_are_not_findings(copy: Path) -> None:
 
     _plant_at_module_level(copy, LOAD_CHART, 'NOTE = "a steady run; fade_days 3; the tied band"')
     assert _caught(copy) == []
+
+
+# --- the fixed-band weeks (F041) ---------------------------------------------
+
+#: The statements that read the fixed-band weeks, as the name rule marks them for ``weekly`` and
+#: ``FIXED_MEDIANS`` alone.
+WEEKS_READERS = [
+    (MAIN, "_economy_determinant", "reply = call weekly", NAME),
+    (MAIN, "get_buildups", BUILDUPS_WEEKS, NAME),
+    (MAIN, "get_response_metrics", "call update", NAME),
+    (MAIN, "get_response_metrics", "reply = call weekly", NAME),
+]
+#: The build-up route's reading of the weeks, as written in ``main.py``: the end of the allowed
+#: statement, beside which the plants go.
+_BUILDUPS_WEEKS_TAIL = (
+    '                inputs["response_sessions"], zone, first_monday, last_sunday, '
+    "rules_version=_steady_response.RULES_VERSION\n"
+    '            )["weeks"]\n'
+)
+
+
+def test_weekly_and_fixed_medians_are_counted(copy: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The name rule counts ``response_weeks.weekly`` and ``FIXED_MEDIANS``: in the real tree they
+    are read at exactly the allowed statements of their three readers, and a reader of either
+    planted in a metric module or in the ``GET /state`` builder is a finding."""
+    assert {"weekly", "FIXED_MEDIANS"} <= set(STORE_NAMES)
+    with monkeypatch.context() as patched:
+        patched.setattr(f"{__name__}.STORE_NAMES", ("weekly", "FIXED_MEDIANS"))
+        _report, findings = scan(SRC)
+    readers = sorted(f.place for f in findings if f.how == NAME)
+    for place in readers:
+        print(f"  weeks read at: {place}")
+    assert readers == WEEKS_READERS
+
+    _plant_in_function(copy, BUILDUP_ROWS, "cost_of_work", "medians = response_weeks.FIXED_MEDIANS")
+    _plant_in_function(copy, MAIN, "get_state", "medians = _response_weeks.FIXED_MEDIANS")
+    _plant_at_module_level(
+        copy, BUILDUP_ROWS, "from runcoach_api.metrics.response_weeks import weekly as _fixed_band_weeks"
+    )
+    assert sorted(_caught(copy)) == [
+        (MAIN, "get_state", "medians = <Attribute>", NAME),
+        (BUILDUP_ROWS, MODULE, "<ImportFrom>", NAME),
+        (BUILDUP_ROWS, "cost_of_work", "", NAME),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("beside", "replaced", "label", "references"),
+    [
+        (
+            "            weeks = _response_weeks.weekly(inputs['response_sessions'], zone, first_monday, "
+            "last_sunday, rules_version=_steady_response.RULES_VERSION)['weeks']\n",
+            False,
+            f"{BUILDUPS_WEEKS} (again)",
+            # The two statements sharing a label are one (again) entry holding both calls.
+            ("call weekly", "call weekly"),
+        ),
+        (
+            "            again = _response_weeks.weekly(inputs['response_sessions'], zone, first_monday, "
+            "last_sunday, rules_version=_steady_response.RULES_VERSION)\n",
+            False,
+            "again = call weekly",
+            ("call weekly",),
+        ),
+        (
+            '                _response_weeks.weekly(inputs["response_sessions"], zone, first_monday, '
+            'last_sunday)["weeks"] and inputs["response_sessions"], zone, first_monday, last_sunday, '
+            "rules_version=_steady_response.RULES_VERSION\n"
+            '            )["weeks"]\n',
+            True,
+            BUILDUPS_WEEKS,
+            ("call weekly", "call weekly"),
+        ),
+    ],
+    ids=["same-label-beside", "other-target-beside", "inside-the-allowed-statement"],
+)
+def test_a_second_weekly_call_in_the_buildups_code_is_red(
+    copy: Path, beside: str, replaced: bool, label: str, references: tuple[str, ...]
+) -> None:
+    """``main.get_buildups`` reads the fixed-band weeks once, at the statement ``BUILDUPS_WEEKS``
+    (F041 AC11). A second ``weekly(`` call written beside it, under the same label or another, or
+    inside it, is a finding; the copy without the plant has none."""
+    _report, findings = scan(SRC)
+    marked = [f.place for f in findings if f.file == MAIN and f.unit == "get_buildups"]
+    print(f"  get_buildups marked at: {marked}")
+    assert marked == [(MAIN, "get_buildups", BUILDUPS_WEEKS, NAME)]
+    assert _caught(copy) == []
+
+    path = copy / MAIN
+    text = path.read_text(encoding="utf-8")
+    assert text.count(_BUILDUPS_WEEKS_TAIL) == 1
+    _write_planted(path, text.replace(_BUILDUPS_WEEKS_TAIL, beside if replaced else _BUILDUPS_WEEKS_TAIL + beside))
+    _report, planted = scan(copy)
+    [finding] = [f for f in planted if f.key == (MAIN, "get_buildups", label) and f.how == NAME]
+    print(f"  planted at {label!r}: references {finding.references}")
+    assert finding.references == references
+    assert _caught(copy) == [(MAIN, "get_buildups", label, NAME)]
