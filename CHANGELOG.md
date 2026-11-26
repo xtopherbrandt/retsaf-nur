@@ -2,6 +2,74 @@
 
 ## Unreleased
 
+### Build-up report: `runcoach buildups` and `GET /metrics/buildups`
+
+F041: `runcoach buildups` prints each training build-up since 2019, oldest first: how far the load
+rose, the heart rate and efficiency at 4:45-5:15/km near its start and near its peak, the resting
+heart rate at both ends, the races along the way and how it ended. `GET /metrics/buildups` serves
+the same rows. The report is a description to check against memory: nothing reads it, so no state,
+chart, estimate, goal or saved value changes, and nothing compares one build-up with another.
+
+**What a build-up is.** On the load chart's daily fitness (CTL), a build-up starts at the lowest CTL
+since the search began and counts once CTL is 10.0 or more above it; its peak is the highest CTL
+after that. The low point never resets before the climb, so a dip before it stays inside the
+build-up. A fall of 5.0 below the peak ends the build-up at its peak, unless CTL is back at the
+peak's value within 21 days of the peak, in which case it goes on. A build-up with no such fall yet,
+or with a fall still inside its 21 days, is ongoing, and at most one is. The load chart's first 42
+days are provisional and are not read. An episode whose back-to-normal day falls strictly between a
+build-up's start and its peak, its rebuild having begun before the peak, moves the start to that day
+(`cut at episode N`); a build-up lying wholly inside a rebuild is not listed.
+
+**What each block shows.** The first line is `Build-up <start> to peak <peak>: <weeks> weeks`, with
+the weeks to one decimal (the route serves `weeks` unrounded); an ongoing build-up adds `ongoing
+through <today>`. Then the CTL at the start and the peak, the steepest week (the largest 7-day CTL
+rise) and `runs without load`, the runs inside it the chart could not count. **Cost of work** reads
+the weekly fixed-band values of `runcoach response` over the weeks from the start's Monday to the
+peak's: it compares the median of the first 4 weeks that have a value with the median of the last 4
+(the first and last half, rounded down, when fewer than 8 weeks have one), served as `hr_bpm` and
+`ef` with the weeks counted and their first and last Monday. With fewer than 2 such weeks it reads
+`unavailable` and says why: `not saved: run runcoach response fill`, `no chest-strap weeks` or `too
+few weeks`. **Resting HR** is the median over the build-up's first 14 days and over the 14 days up
+to its peak, one value per day from the settled rows, each end needing 7 days or more (`too few days
+(N days)` otherwise). **Races** are the runs tagged race from the start to 28 days after the peak,
+or to the day before the next build-up starts when that is sooner, each served with `date`, `name`,
+`distance_m`, `duration_s`, `avg_heart_rate` and `effort`: `real` when the run's heart rate came
+from a chest strap and its average is at least 90 % of the threshold heart rate saved with the run's
+load, `below` when it is under, and `unknown` without a chest strap or a saved threshold heart rate.
+**Episodes:** `during` names those that began from the start to the day before the peak, and `ended
+by` those that began from the peak to 28 days after it, with the same next-build-up limit; with none
+it prints `no episode`, or `ongoing` for an ongoing build-up.
+
+**Once at the top** the command prints `Load counts running only: rides, swims and other sports are
+not in these numbers`: a multi-sport build reads as a lower running build and a cycling block as
+rest. It then prints `no episodes recorded` and `no resting HR rows` when the store holds none;
+beside `buildups` the route serves `history_provisional`, `episodes_recorded` and `resting_hr_rows`.
+When the whole history lies in the load chart's first 42 days (a store whose first run was 30 days
+ago, say), no build-up is listed, `history_provisional` is true and the command adds `The whole
+history lies in the load chart's first 42 days, which are provisional`. A store with no running at
+all is not provisional: it serves an empty list with `history_provisional` false.
+
+**Options.** `--since DATE` lists the build-ups whose peak is on or after it (2019-01-01 by default)
+and `--until DATE` those whose start is on or before it (today by default); the route's `from` and
+`to` do the same. A build-up that began before `--since` is listed whole. A `--since` after
+`--until`, or an `--until` after today, is refused with the dates named.
+
+**What it cannot see.** Build-ups before 2023 have no cost of work, since the fixed-band values need
+1 Hz chest-strap runs. An ending that is not recorded as an episode (travel, an illness) shows `no
+episode`.
+
+**On the athlete's store.** Read on a copy of the athlete's store with its episodes and resting
+heart rate loaded (clock 2026-11-21), the report lists 12 build-ups, from 2018-10-04 to a peak on
+2019-01-27 (listed whole, as its peak is in 2019) to the ongoing one from 2026-03-19, peak
+2026-10-25. Three start at a back-to-normal day: 2022-01-01, 2024-02-20 and 2025-07-09. The one from
+2023-03-14 has the 2023-07-11 episode `during` it and no ending, and the 2025 one is `ended by` the
+2025-10-10 episode.
+
+**Upgrading.** No migration and no new fill: the report reads only what the store already holds (the
+saved loads, the saved response values, the resting heart rate rows, the episodes and the race
+tags). Restart `runcoach-api serve` to get the route: against an API started before this release the
+command prints `Error: the API does not serve build-ups: update it and restart the API` and exits 1.
+
 ## 2026-11-20 through 2026-11-21 — Sprint 030: Threshold-tied response band, running economy and durability, and empty response weeks that say why
 
 ### Threshold-tied response band, running economy and durability

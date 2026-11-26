@@ -2937,8 +2937,8 @@ def delete_episode(episode_id: int) -> Response:
 # GET /resting-hr (F036 reference section 5)
 #
 # Appended below the earlier routes, as the routes above are, so the lines
-# cited by number stay in place. The rows are stored and shown only: no
-# metric reads them (F036 ruling R5). sqlite3, Query, RequestValidationError
+# cited by number stay in place. The rows are stored and shown; no decision
+# reads them, only the build-up report (F041). sqlite3, Query, RequestValidationError
 # and _query_since are the blocks' above.
 # ---------------------------------------------------------------------------
 from runcoach_api.schemas import RestingHrList, RestingHrRow
@@ -2970,10 +2970,10 @@ def list_resting_hr(
     ``until`` bound ``day`` and are both inclusive. A range or a store with no row serves an empty
     ``rows``; nothing is written.
 
-    The two figures are Garmin's own, as the watch wrote them: stored and shown, and read by no
-    metric. A ``not_final`` row is a reading from before the day closed; it is replaced when the
-    closing reading arrives. A day whose closing reading never arrives (no file holds it, or the
-    file is damaged) stays ``not_final`` for good, as eight days of the account export do.
+    The two figures are Garmin's own, as the watch wrote them: stored and shown, and read only by
+    GET /metrics/buildups, which nothing reads. A ``not_final`` row is a reading from before the day closed;
+    it is replaced when the closing reading arrives. A day whose closing reading never arrives (no file
+    holds it, or the file is damaged) stays ``not_final`` for good, as eight days of the account export do.
 
     Two limits for a reader of the rows. A row is dated by the watch's own clock, while runs are
     dated by the configured time zone (``athlete_timezone``), so on any day the watch's clock is in

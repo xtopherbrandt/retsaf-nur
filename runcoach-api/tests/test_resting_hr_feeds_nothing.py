@@ -1,5 +1,5 @@
-"""The stored daily resting heart rate is stored and shown only: no metric reads it (F036 AC14,
-ruling R5; rule project-domain-and-spec-fidelity, the last guardrail).
+"""The stored daily resting heart rate is stored and shown, and no decision reads it (F036 AC14,
+ruling R5; rule project-domain-and-spec-fidelity, the last guardrail; F041 AC11 below).
 
 ``daily_resting_hr`` holds a figure the watch computed. It may be stored and served by its own
 route without a ``research_00`` rule only while nothing reads it for a decision, and this file is

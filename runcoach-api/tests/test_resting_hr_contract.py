@@ -359,7 +359,10 @@ THE_TWO_LIMITS = (
 )
 #: What the description also says: whose the figures are, and what becomes of a not-final row.
 ALSO_STATED = (
-    "The two figures are Garmin's own, as the watch wrote them: stored and shown, and read by no metric.",
+    (
+        "The two figures are Garmin's own, as the watch wrote them: stored and shown, and read only by "
+        "GET /metrics/buildups, which nothing reads."
+    ),
     "A not_final row is a reading from before the day closed; it is replaced when the closing reading arrives.",
     (
         "A day whose closing reading never arrives (no file holds it, or the file is damaged) stays not_final "
@@ -457,7 +460,7 @@ def test_the_tag_is_in_the_top_level_list() -> None:
     assert set(tag) == {"name", "description"}
     assert "x-readiness: implemented for listRestingHr" in tag["description"]
     assert tag["description"].endswith("Owner: runcoach-api F036.")
-    assert "stored and shown only" in tag["description"]
+    assert "stored and shown; read only by getBuildups, which nothing reads." in tag["description"]
     under_the_tag = [
         operation["operationId"]
         for methods in contract["paths"].values()

@@ -642,8 +642,8 @@ class HrvTrendResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # POST /sessions: the 200 for a watch's all-day file (F036)
 #
-# The figures are Garmin's own, stored as written and shown only: no metric
-# reads them (F036 ruling R5).
+# The figures are Garmin's own, stored as written and shown; no decision
+# reads them, only the build-up report (F041).
 # ---------------------------------------------------------------------------
 
 

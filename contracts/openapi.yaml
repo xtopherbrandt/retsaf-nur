@@ -83,7 +83,7 @@ tags:
   - name: Episodes
     description: "The athlete's breakdown episodes: each breakdown's first day, rebuild start, back-to-normal day, cause, body site, onset, dates_from (run notes or memory) and note. x-readiness: implemented for listEpisodes, createEpisode, getEpisode, replaceEpisode, deleteEpisode and suggestEpisodes; each operation's own x-readiness is authoritative. Owner: runcoach-api F035."
   - name: Resting HR
-    description: "The daily resting heart rate rows read from the watch's all-day files: one row per local day and watch, with Garmin's day figure and 7-day average, stored and shown only. x-readiness: implemented for listRestingHr; each operation's own x-readiness is authoritative. Owner: runcoach-api F036."
+    description: "The daily resting heart rate rows read from the watch's all-day files: one row per local day and watch, with Garmin's day figure and 7-day average, stored and shown; read only by getBuildups, which nothing reads. x-readiness: implemented for listRestingHr; each operation's own x-readiness is authoritative. Owner: runcoach-api F036."
 
 security:
   - bearerAuth: []
@@ -612,7 +612,7 @@ paths:
         The exception is a file with extra bytes after its end (after its CRC): it is answered with
         a 500, as an activity with the same tail is. A file with no usable reading is answered as
         any other non-activity file: with the switch the 200 IngestSkipped, without it the activity
-        pipeline's own reply. The figures are Garmin's own, stored as written and shown only.
+        pipeline's own reply. The figures are Garmin's own, stored as written and shown; only GET /metrics/buildups reads them.
       x-readiness: implemented
       x-owner-spec: "spec/02; runcoach-api F003"
       x-story: [sync-completed-from-garmin]
@@ -1747,7 +1747,7 @@ paths:
         day then watch_serial, every one in one reply (no pagination); since and until bound
         day and are both inclusive. A range or a store with no row serves an empty rows.
         Nothing is written. The two figures are Garmin's own, as the watch wrote them: stored
-        and shown, and read by no metric. A not_final row is a reading from before the day
+        and shown, and read only by GET /metrics/buildups, which nothing reads. A not_final row is a reading from before the day
         closed; it is replaced when the closing reading arrives. A day whose closing reading
         never arrives (no file holds it, or the file is damaged) stays not_final for good, as
         eight days of the account export do. Two limits for a reader of the rows. A row is

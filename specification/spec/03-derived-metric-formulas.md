@@ -134,7 +134,7 @@ The 25% divergence threshold, the fallback-to-mean rule, and the default thresho
 
 ## 3.5 Fitness, fatigue, and form (the Performance-Management Chart)
 
-From the unified daily load series the system maintains the longitudinal fitness/fatigue/form summary — the Performance-Management-Chart (PMC) instantiation of the Banister impulse-response idea (`research/04` §4.2; `research/05` §2.3). It is the compact state summary the long- and short-term adaptation loops read (Section 6) and the quantity the taper controller drives (Section 7).
+From the unified daily load series the system maintains the longitudinal fitness/fatigue/form summary — the Performance-Management-Chart (PMC) instantiation of the Banister impulse-response idea (`research/04` §4.2; `research/05` §2.3). It is the compact state summary the long- and short-term adaptation loops read (Section 6) and the quantity the taper controller drives (Section 7). Dated note 2026-11-25 (F041): as built, the build-up report (`GET /metrics/buildups`, `runcoach buildups`) reads this chart's daily CTL after its provisional first 42 days: a build-up starts at the lowest CTL since the search began, counts once CTL is 10.0 or more above it, and ends at its peak when CTL falls 5.0 below the peak and is not back at it within 21 days; a rebuild's back-to-normal day between a build-up's start and peak moves the start to that day. Load counts running only, so a multi-sport build reads as a lower running build. The report describes each build-up; nothing reads it for a decision, and the chart and its 42/7 constants are unchanged (section 3.5.4).
 
 ### 3.5.1 The three quantities
 

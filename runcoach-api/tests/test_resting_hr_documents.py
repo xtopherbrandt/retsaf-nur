@@ -1,7 +1,7 @@
 """The documents of the daily resting heart rate (F036 AC15; reference section 9): the two dated
 notes in spec/02 and the feature's CHANGELOG section with its migration part.
 
-The watch's daily resting heart rate is stored and shown and feeds no metric, so what the athlete
+The watch's daily resting heart rate is stored and shown and feeds no decision, so what the athlete
 and a later reader know of it comes from these documents: which number is which, when a row is
 final, which clock dates it, what to run to load the days already on disk and what that should
 count. A sentence dropped from them is a fact nobody is told. Each test below names the sentence
@@ -234,11 +234,11 @@ def test_section_2_7_2_carries_the_dated_note() -> None:
 
 
 def test_the_notes_say_stored_as_garmin_computed_and_feeding_no_metric() -> None:
-    """Both notes: the numbers are Garmin's, stored as computed, and no metric reads them. Neither
-    note writes a reading."""
+    """Both notes: the numbers are Garmin's, stored as computed, and feed no decision: only the
+    build-up report reads them (F041). Neither note writes a reading."""
     for note in _notes():
         assert "stored as Garmin computed them" in note
-        assert "feed no metric" in note
+        assert "feed no decision" in note and "only the build-up report" in note
         _no_reading(note)
 
 
