@@ -75,7 +75,7 @@ tags:
   - name: Subjective
     description: "Session-RPE, wellness, pain reports. x-readiness: planned. Owner: research/03, routed per spec/08 §8.4."
   - name: State & Metrics
-    description: "Physiological state model + derived metrics, with confidence. x-readiness: implemented for getState (GET /state, threshold pace, the endurance exponent b, and critical speed with D'), getHrvTrend (GET /metrics/hrv) and getLoadChart (GET /metrics/load, the fitness, fatigue and form chart) and recomputeSessionResponse (POST /sessions/{session_id}/response/recompute, a running session's steady-stretch response summary) and getResponseMetrics (GET /metrics/response, the weekly heart rate and efficiency at 4:45-5:15/km and per-run decoupling); planned otherwise. Owner: spec/03, spec/04."
+    description: "Physiological state model + derived metrics, with confidence. x-readiness: implemented for getState (GET /state, threshold pace, the endurance exponent b, and critical speed with D'), getHrvTrend (GET /metrics/hrv) and getLoadChart (GET /metrics/load, the fitness, fatigue and form chart) and recomputeSessionResponse (POST /sessions/{session_id}/response/recompute, a running session's steady-stretch response summary) and getResponseMetrics (GET /metrics/response, the weekly heart rate and efficiency at 4:45-5:15/km and per-run decoupling) and getBuildups (GET /metrics/buildups, each training build-up since 2019 with its load, cost of work, resting heart rate, races and how it ended); planned otherwise. Owner: spec/03, spec/04."
   - name: Decisions & Changes
     description: "Decision log (explainability) + apply-and-notify change feed. x-readiness: planned. Owner: spec/09, spec/06 §6.8."
   - name: Coach
@@ -1142,6 +1142,57 @@ paths:
               schema: { $ref: "#/components/schemas/ResponseMetrics" }
         "422":
           description: "A malformed or unreal date, to before from, a from after this week, a range over 260 weeks or a range that runs off the calendar; the detail names the parameter"
+          content: { application/json: { schema: { type: object } } }
+
+  /metrics/buildups:
+    get:
+      tags: [State & Metrics]
+      operationId: getBuildups
+      summary: Each training build-up with its load, cost of work, resting heart rate, races and how it ended
+      description: >
+        F041 reference sections 2 to 6 and 8. A build-up starts at the lowest CTL since the search
+        began and qualifies when CTL is 10.0 or more above it; its peak is the highest CTL after
+        that. A fall of 5.0 from the peak ends it unless CTL regains the peak within 21 days; a
+        build-up with no confirmed fall, or a fall not yet past its 21 days, is ongoing (at most
+        one). An episode whose back-to-normal day falls strictly between a build-up's start and
+        peak, with its rebuild start before the peak, moves the start to that day (cut_by); a
+        build-up lying wholly in a rebuild is not served. Days in the load chart's first 42 days
+        (provisional) are not read. Build-ups are found over the whole history, so a build-up
+        spanning from is served whole: those whose peak is on or after from and whose start is on
+        or before to, oldest first. to defaults to the local today in athlete_timezone and from to
+        the earlier of 2019-01-01 and to. A malformed or unreal date is a 422 on its parameter;
+        from after to is a 422 on from and to after today a 422 on to, each naming the dates. The
+        read is one snapshot: the load chart's rows, the saved response bodies of every running
+        session, the resting heart rate rows, the episodes and the race-tagged runs' stored
+        summaries and saved load bodies. The fixed-band weeks are one weekly reading over the
+        whole history with no threshold (the tied band is never read). A session with no saved
+        load row, or a weekly refusal, is a 500 with its message; a store fault fails the request.
+        A race is dated by its start's local day. The races and the ended_by episodes of a
+        build-up run to the earlier of peak + 28 days and the day before the next served
+        build-up's start. Load counts running only. No session feature is recomputed and no
+        threshold is read. Computed on read; nothing is written, and nothing reads the report.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F041"
+      x-story: [view-state]
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: "YYYY-MM-DD, a local date: build-ups whose peak is on or after it. Defaults to the earlier of 2019-01-01 and to."
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: false
+          description: "YYYY-MM-DD, a local date: build-ups whose start is on or before it. Defaults to the athlete's local today; after today is a 422."
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The build-ups in the window, oldest first, with the store's episode and resting-HR row counts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BuildUps" }
+        "422":
+          description: "A malformed or unreal date, from after to, or to after the local today; the detail names the parameter and the dates"
           content: { application/json: { schema: { type: object } } }
 
   # -------------------------------------------------------- Decisions & Changes
@@ -5041,3 +5092,113 @@ components:
         session_id: { type: string }
         start_time: { type: string, description: "The run's start as stored (UTC)." }
         fade_pct: { type: number, nullable: true, description: "The saved fade in percent, unrounded; null when it is not finite (the entry is then `estimate_not_finite`)." }
+    BuildUps:
+      type: object
+      description: "getBuildups 200 (F041 reference section 8): the build-ups whose peak is on or after `from` and whose start is on or before `to`, oldest first, found over the whole history. Computed on read; nothing is written and nothing reads it."
+      required: [buildups, history_provisional, episodes_recorded, resting_hr_rows]
+      properties:
+        buildups:
+          type: array
+          items: { $ref: "#/components/schemas/BuildUp" }
+        history_provisional: { type: boolean, description: "True when the whole history lies in the load chart's first 42 days (provisional)." }
+        episodes_recorded: { type: integer, description: "The episodes in the store; 0 when none is recorded." }
+        resting_hr_rows: { type: integer, description: "The resting heart rate rows in the store; 0 when none is stored." }
+    BuildUp:
+      type: object
+      description: "getBuildups: one training build-up on the load chart's daily CTL (F041 reference sections 2 and 3). Every field after `start` reads the start as served: the back-to-normal day when a rebuild cut it."
+      required: [start, peak, ongoing, through, ctl_start, ctl_peak, ctl_today, weeks, steepest_week, runs_without_load, cost_of_work, resting_hr, races, cut_by, rebuild_end_not_recorded, during, ended_by]
+      properties:
+        start: { type: string, format: date, description: "The trough's local date, or the cutting episode's back-to-normal day." }
+        peak: { type: string, format: date, description: "The CTL peak's local date (ties: the later day)." }
+        ongoing: { type: boolean, description: "True while no fall is confirmed, or a fall is not yet past its 21-day regain." }
+        through: { type: string, format: date, nullable: true, description: "Today for an ongoing build-up; else null." }
+        ctl_start: { type: number, description: "CTL on `start`, unrounded." }
+        ctl_peak: { type: number, description: "CTL on `peak`, unrounded." }
+        ctl_today: { type: number, nullable: true, description: "Today's CTL for an ongoing build-up; else null." }
+        weeks: { type: number, description: "(peak - start) in days / 7, unrounded." }
+        steepest_week: { type: number, nullable: true, description: "The largest CTL(d) - CTL(d - 7) for d from start + 7 to peak; null under 7 days." }
+        runs_without_load: { type: integer, description: "Running sessions dated start .. peak the chart could not count." }
+        cost_of_work: { $ref: "#/components/schemas/BuildUpCostOfWork" }
+        resting_hr: { $ref: "#/components/schemas/BuildUpRestingHr" }
+        races:
+          type: array
+          items: { $ref: "#/components/schemas/BuildUpRace" }
+        cut_by: { type: integer, nullable: true, description: "The episode whose back-to-normal day moved the start; else null." }
+        rebuild_end_not_recorded: { type: boolean, description: "True on the first build-up whose peak is after a rebuild start with no back-to-normal day." }
+        during:
+          type: array
+          items: { $ref: "#/components/schemas/BuildUpEpisode" }
+        ended_by:
+          type: array
+          items: { $ref: "#/components/schemas/BuildUpEpisode" }
+    BuildUpCostOfWork:
+      type: object
+      description: "getBuildups: heart rate and efficiency at 4:45-5:15/km over the Mondays from the start's to the peak's (F041 reference section 4). A week has a value when both its figures are finite; the tied band is never read."
+      required: [first, last, weeks_with_value, unavailable]
+      properties:
+        first:
+          allOf: [{ $ref: "#/components/schemas/BuildUpCostValue" }]
+          nullable: true
+          description: "Null when fewer than 2 weeks have a value."
+        last:
+          allOf: [{ $ref: "#/components/schemas/BuildUpCostValue" }]
+          nullable: true
+          description: "Null when fewer than 2 weeks have a value."
+        weeks_with_value: { type: integer, description: "n, the weeks counted that have a value." }
+        unavailable:
+          type: string
+          nullable: true
+          enum: [not_saved, no_strap_weeks, too_few_weeks]
+          description: "Null with a value; else `not_saved` when any counted week is `not_saved` (fill not run), `no_strap_weeks` when every counted week is `no_strap_1hz` or `no_running`, else `too_few_weeks`."
+    BuildUpCostValue:
+      type: object
+      description: "getBuildups: one end of a build-up's cost of work, the medians of its first or last valued weeks."
+      required: [hr_bpm, ef, weeks, first_monday, last_monday]
+      properties:
+        hr_bpm: { type: number, description: "The median of the weeks' heart rate at 4:45-5:15/km (each week as getResponseMetrics serves it, to 0.1), not rounded again." }
+        ef: { type: number, description: "The median of the weeks' efficiency factor at the band (each to 0.001)." }
+        weeks: { type: integer, description: "The valued weeks counted: min(4, n // 2) of the n weeks with a value." }
+        first_monday: { type: string, format: date, description: "The Monday of the first week counted." }
+        last_monday: { type: string, format: date, description: "The Monday of the last week counted." }
+    BuildUpRestingHr:
+      type: object
+      description: "getBuildups: resting heart rate over start .. start + 13 and peak - 13 .. peak (F041 reference section 5)."
+      required: [first, last]
+      properties:
+        first: { $ref: "#/components/schemas/BuildUpRestingHrValue" }
+        last: { $ref: "#/components/schemas/BuildUpRestingHrValue" }
+    BuildUpRestingHrValue:
+      type: object
+      description: "getBuildups: one 14-day resting heart rate window, the median of one value per day (the median of the day's settled rows)."
+      required: [bpm, days, unavailable]
+      properties:
+        bpm: { type: number, nullable: true, description: "Null when the window is unavailable." }
+        days: { type: integer, description: "The distinct days with a settled row in the window." }
+        unavailable:
+          type: string
+          nullable: true
+          enum: [too_few_days, no_rows]
+          description: "Null with a value; `too_few_days` under 7 days; `no_rows` when the store holds no resting heart rate row at all."
+    BuildUpRace:
+      type: object
+      description: "getBuildups: a running session tagged race dated from the start to the earlier of peak + 28 days and the day before the next build-up's start, from its stored summary (F041 reference section 6)."
+      required: [date, name, distance_m, duration_s, avg_heart_rate, effort]
+      properties:
+        date: { type: string, format: date, description: "The local date of its start in athlete_timezone." }
+        name: { type: string, nullable: true }
+        distance_m: { type: number, nullable: true, description: "From the stored summary; null when absent or not finite." }
+        duration_s: { type: number, nullable: true, description: "From the stored summary; null when absent or not finite." }
+        avg_heart_rate: { type: number, nullable: true, description: "From the stored summary; null when absent or not finite." }
+        effort:
+          type: string
+          enum: [real, below, unknown]
+          description: "`real` when the run's HR came from a chest strap and 10 x average HR >= 9 x the threshold HR of its saved load body; `below` when under it; `unknown` without chest-strap HR or a saved threshold HR."
+    BuildUpEpisode:
+      type: object
+      description: "getBuildups: an episode `during` a build-up (first day from start to the day before the peak) or in its `ended_by` (from the peak to the earlier of peak + 28 days and the day before the next start). The names are the Episode schema's."
+      required: [episode_id, first_day, cause, body_site]
+      properties:
+        episode_id: { type: integer }
+        first_day: { type: string, format: date }
+        cause: { type: string, enum: [load_injury, existing_condition, illness, accident] }
+        body_site: { type: string, nullable: true, enum: [calf_achilles, plantar_foot, hamstring, knee, hip_pelvis, back_nerve, ankle, other] }

@@ -3236,3 +3236,122 @@ class StateModel(BaseModel):
         description="Always null here: the goal race and its projected finish are served by `GET /goal` and "
         "`POST /goal/preview`, whose `goal_time_gap` holds the gap to the goal time."
     )
+
+
+# ---------------------------------------------------------------------------
+# GET /metrics/buildups (F041 reference sections 3 to 6 and 8)
+#
+# Appended at the end so the lines cited above stay in place. Episode's names
+# (episode_id, first_day, cause, body_site) are reused for the episode entries.
+# ---------------------------------------------------------------------------
+
+
+class BuildUpCostValue(BaseModel):
+    """One end of a build-up's cost of work: the medians of its first or last valued weeks."""
+
+    hr_bpm: float = Field(
+        description="The median of the weeks' heart rate at 4:45-5:15/km (each week as `GET /metrics/response` "
+        "serves it, to 0.1), not rounded again."
+    )
+    ef: float = Field(description="The median of the weeks' efficiency factor at the band (each to 0.001).")
+    weeks: int = Field(description="The valued weeks counted: min(4, n // 2) of the n weeks with a value.")
+    first_monday: datetime.date = Field(description="The Monday of the first week counted.")
+    last_monday: datetime.date = Field(description="The Monday of the last week counted.")
+
+
+class BuildUpCostOfWork(BaseModel):
+    """Heart rate and efficiency at 4:45-5:15/km over the Mondays from the start's to the peak's (F041
+    reference section 4). A week has a value when both its figures are finite; the tied band is never read."""
+
+    first: BuildUpCostValue | None = Field(description="Null when fewer than 2 weeks have a value.")
+    last: BuildUpCostValue | None = Field(description="Null when fewer than 2 weeks have a value.")
+    weeks_with_value: int = Field(description="n, the weeks counted that have a value.")
+    unavailable: Literal["not_saved", "no_strap_weeks", "too_few_weeks"] | None = Field(
+        description="Null with a value; else `not_saved` when any counted week is `not_saved` (fill not run), "
+        "`no_strap_weeks` when every counted week is `no_strap_1hz` or `no_running`, else `too_few_weeks`."
+    )
+
+
+class BuildUpRestingHrValue(BaseModel):
+    """One 14-day resting heart rate window: the median of one value per day (the median of the day's
+    settled rows)."""
+
+    bpm: float | None = Field(description="Null when the window is unavailable.")
+    days: int = Field(description="The distinct days with a settled row in the window.")
+    unavailable: Literal["too_few_days", "no_rows"] | None = Field(
+        description="Null with a value; `too_few_days` under 7 days; `no_rows` when the store holds no "
+        "resting heart rate row at all."
+    )
+
+
+class BuildUpRestingHr(BaseModel):
+    """Resting heart rate over the start .. start + 13 and peak - 13 .. peak (F041 reference section 5)."""
+
+    first: BuildUpRestingHrValue
+    last: BuildUpRestingHrValue
+
+
+class BuildUpRace(BaseModel):
+    """A running session tagged race dated from the start to the earlier of peak + 28 days and the day
+    before the next build-up's start, from its stored summary (F041 reference section 6)."""
+
+    date: datetime.date = Field(description="The local date of its start in `athlete_timezone`.")
+    name: str | None
+    distance_m: float | None = Field(description="From the stored summary; null when absent or not finite.")
+    duration_s: float | None = Field(description="From the stored summary; null when absent or not finite.")
+    avg_heart_rate: float | None = Field(description="From the stored summary; null when absent or not finite.")
+    effort: Literal["real", "below", "unknown"] = Field(
+        description="`real` when the run's HR came from a chest strap and 10 x average HR >= 9 x the threshold "
+        "HR of its saved load body; `below` when under it; `unknown` without chest-strap HR or a saved threshold HR."
+    )
+
+
+class BuildUpEpisode(BaseModel):
+    """An episode `during` a build-up (first day from start to the day before the peak) or in its
+    `ended_by` (from the peak to the earlier of peak + 28 days and the day before the next start)."""
+
+    episode_id: int
+    first_day: datetime.date
+    # The Episode enums' values, served inline as the contract's Episode spells them.
+    cause: Literal[tuple(member.value for member in EpisodeCause)]  # type: ignore[valid-type]
+    body_site: Literal[tuple(member.value for member in EpisodeBodySite)] | None  # type: ignore[valid-type]
+
+
+class BuildUp(BaseModel):
+    """One training build-up on the load chart's daily CTL (F041 reference sections 2 and 3). Every
+    field after `start` reads the start as served: the back-to-normal day when a rebuild cut it."""
+
+    start: datetime.date = Field(description="The trough's local date, or the cutting episode's back-to-normal day.")
+    peak: datetime.date = Field(description="The CTL peak's local date (ties: the later day).")
+    ongoing: bool = Field(description="True while no fall is confirmed, or a fall is not yet past its 21-day regain.")
+    through: datetime.date | None = Field(description="Today for an ongoing build-up; else null.")
+    ctl_start: float = Field(description="CTL on `start`, unrounded.")
+    ctl_peak: float = Field(description="CTL on `peak`, unrounded.")
+    ctl_today: float | None = Field(description="Today's CTL for an ongoing build-up; else null.")
+    weeks: float = Field(description="(peak - start) in days / 7, unrounded.")
+    steepest_week: float | None = Field(
+        description="The largest CTL(d) - CTL(d - 7) for d from start + 7 to peak; null under 7 days."
+    )
+    runs_without_load: int = Field(description="Running sessions dated start .. peak the chart could not count.")
+    cost_of_work: BuildUpCostOfWork
+    resting_hr: BuildUpRestingHr
+    races: list[BuildUpRace]
+    cut_by: int | None = Field(description="The episode whose back-to-normal day moved the start; else null.")
+    rebuild_end_not_recorded: bool = Field(
+        description="True on the first build-up whose peak is after a rebuild start with no back-to-normal day."
+    )
+    during: list[BuildUpEpisode]
+    ended_by: list[BuildUpEpisode]
+
+
+class BuildUps(BaseModel):
+    """`GET /metrics/buildups` 200 (F041 reference section 8): the build-ups whose peak is on or after
+    `from` and whose start is on or before `to`, oldest first, found over the whole history. Computed on
+    read; nothing is written and nothing reads it."""
+
+    buildups: list[BuildUp]
+    history_provisional: bool = Field(
+        description="True when the whole history lies in the load chart's first 42 days (provisional)."
+    )
+    episodes_recorded: int = Field(description="The episodes in the store; 0 when none is recorded.")
+    resting_hr_rows: int = Field(description="The resting heart rate rows in the store; 0 when none is stored.")

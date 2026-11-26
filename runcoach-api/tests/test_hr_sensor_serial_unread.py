@@ -15,7 +15,8 @@ three ways, from the outside in:
    the same run carries a planted ``computed`` response row with 12 band
    minutes, so the ``GET /metrics/response`` walk compares a week holding
    band minutes, medians and a run in every state, not only ``no_runs``
-   weeks).
+   weeks; ``GET /metrics/buildups`` reads the same store over the whole
+   history and is compared the same way).
    One isolated store is seeded
    once through the real ``to_canonical -> classify -> db.persist`` path and
    then **mutated in place** -- never copied, never re-pointed -- through
@@ -110,7 +111,12 @@ SERIAL_POLAR = 785102823
 # app and held equal to this literal; extend the literal *and* the walk when
 # a metric route is added.
 METRIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
-    {("GET", "/metrics/hrv"), ("GET", "/metrics/load"), ("GET", "/metrics/response")}
+    {
+        ("GET", "/metrics/hrv"),
+        ("GET", "/metrics/load"),
+        ("GET", "/metrics/response"),
+        ("GET", "/metrics/buildups"),
+    }
 )
 
 # The one route whose body carries a verdict; the last-day verdict check
@@ -137,6 +143,9 @@ RUN_DEVICE = "fr945-load-run"
 RUN_START = datetime(SERIES_START.year, SERIES_START.month, SERIES_START.day, 12, 0, tzinfo=UTC).isoformat()
 RUN_LOAD = 55.0
 RESPONSE_ROUTE = ("GET", "/metrics/response")
+# The build-up report reads the same store over the whole history; one run finds no build-up, so
+# the walk compares its empty list with the store's counts.
+BUILDUPS_ROUTE = ("GET", "/metrics/buildups")
 RUN_BAND_MINUTES = 12
 RUN_RESPONSE_BODY = {
     # Kept at rules 1: the test compares the served bytes across serial states only.
@@ -310,6 +319,12 @@ def test_every_metric_route_serves_identical_bytes_across_the_three_serial_state
                             assert [week["band_minutes"] for week in with_band] == [RUN_BAND_MINUTES], weekly
                             assert with_band[0]["hr_at_reference_bpm"] is not None, weekly
                             assert [run["session_id"] for run in weekly["runs"]] == [run_id], weekly
+                    if (method, path) == BUILDUPS_ROUTE:
+                        report = response.json()
+                        days = (
+                            f" buildups={len(report['buildups'])} provisional={report['history_provisional']}"
+                            f" episodes={report['episodes_recorded']} resting_hr_rows={report['resting_hr_rows']}"
+                        )
                     print(
                         f"\n[slice compared] state={name} serials={sorted(serials, key=str)} "
                         f"route={method} {path} window={from_.isoformat()}..{to.isoformat()} rows={seeded}{days}"

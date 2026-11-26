@@ -3430,3 +3430,185 @@ def _durability_determinant(
             for run in entry["runs"]
         ],
     )
+
+
+# ---------------------------------------------------------------------------
+# GET /metrics/buildups (F041 reference sections 2 to 6 and 8)
+#
+# Appended below the earlier routes with its own imports, as the routes
+# above are, so the lines cited by number stay in place. Query,
+# RequestValidationError, _query_since, _today_in, load_chart, hrv_trend,
+# _response_weeks, _steady_response and _finite are the blocks' above. The
+# rules are the pure modules' (metrics.buildups, metrics.buildup_rows,
+# metrics.buildup_events); the route reads one snapshot and wires them.
+# Nothing reads the report.
+# ---------------------------------------------------------------------------
+from runcoach_api.metrics import buildup_events as _buildup_events
+from runcoach_api.metrics import buildup_rows as _buildup_rows
+from runcoach_api.metrics import buildups as _buildups
+from runcoach_api.schemas import BuildUps
+
+#: The earliest default ``from``: the build-ups since 2019 (E011 ruling 2026-11-08).
+BUILDUPS_DEFAULT_FROM = datetime.date(2019, 1, 1)
+_EPISODE_DATES = ("first_day", "rebuild_start", "back_to_normal")
+
+
+def _buildups_refusal(name: str, value: str | None, message: str) -> RequestValidationError:
+    return RequestValidationError(
+        [{"type": "value_error", "loc": ("query", name), "msg": f"Value error, {message}", "input": value}]
+    )
+
+
+def _episode_with_dates(episode: dict) -> dict:
+    """A stored episode with its three date fields parsed from ``YYYY-MM-DD`` text to ``date``."""
+    parsed = {
+        key: None if episode[key] is None else datetime.date.fromisoformat(episode[key]) for key in _EPISODE_DATES
+    }
+    return {**episode, **parsed}
+
+
+def _race_with_local_date(row: dict, zone: ZoneInfo) -> dict:
+    """A race row dated by its start's local day in ``zone`` (the stored ``start_time`` is UTC, so a
+    race late in the evening west of Greenwich is the next day in UTC)."""
+    local_date, _instant = hrv_trend.local_day(row["session_id"], row["start_time"], zone)
+    return {**row, "local_date": local_date}
+
+
+def _served_race(race: dict) -> dict:
+    """A listed race with each stored summary number served as a finite number or null."""
+    return {**race, **{key: _finite(race[key]) for key in ("distance_m", "duration_s", "avg_heart_rate")}}
+
+
+@app.get(
+    "/metrics/buildups",
+    response_model=BuildUps,
+    operation_id="getBuildups",
+    tags=["State & Metrics"],
+    responses={
+        422: {
+            "description": "A malformed or unreal date, from after to, or to after the local today; the detail "
+            "names the parameter and the dates"
+        }
+    },
+)
+def get_buildups(
+    from_: str | None = Query(
+        None,
+        alias="from",
+        description="YYYY-MM-DD, a local date: build-ups whose peak is on or after it. Defaults to the "
+        "earlier of 2019-01-01 and to.",
+        json_schema_extra={"format": "date"},
+    ),
+    to: str | None = Query(
+        None,
+        description="YYYY-MM-DD, a local date: build-ups whose start is on or before it. Defaults to the "
+        "athlete's local today; after today is a 422.",
+        json_schema_extra={"format": "date"},
+    ),
+) -> BuildUps:
+    """Each training build-up with how far its load rose, its cost of work at 4:45-5:15/km, its
+    resting heart rate, the races along the way and how it ended (F041 reference sections 2 to 6
+    and 8).
+
+    A build-up starts at the lowest CTL since the search began and qualifies when CTL is 10.0 or
+    more above it; its peak is the highest CTL after that. A fall of 5.0 from the peak ends it unless
+    CTL regains the peak within 21 days; a build-up with no confirmed fall, or a fall not yet past
+    its 21 days, is ongoing (at most one). An episode whose back-to-normal day falls strictly
+    between a build-up's start and peak, with its rebuild start before the peak, moves the start to
+    that day (`cut_by`); a build-up lying wholly in a rebuild is not served. Days in the load chart's
+    first 42 days (provisional) are not read.
+
+    Build-ups are found over the whole history, so a build-up spanning ``from`` is served whole:
+    those whose peak is on or after ``from`` and whose start is on or before ``to``, oldest first.
+    ``to`` defaults to the local today in ``athlete_timezone`` and ``from`` to the earlier of
+    2019-01-01 and ``to``. A malformed or unreal date is a 422 on its parameter; ``from`` after
+    ``to`` is a 422 on ``from`` and ``to`` after today a 422 on ``to``, each naming the dates.
+
+    The read is one snapshot (``db.read_buildup_inputs``): the load chart's rows, the saved
+    response bodies of every running session, the resting heart rate rows, the episodes and the
+    race-tagged runs' stored summaries and saved load bodies. The fixed-band weeks are one weekly
+    reading over the whole history with no threshold (the tied band is never read). A session with
+    no saved load row, or a weekly refusal, is a 500 with its message; a store fault fails the
+    request. A race is dated by its start's local day. The races and the ``ended_by`` episodes of
+    a build-up run to the earlier of peak + 28 days and the day before the next served build-up's
+    start. Load counts running only. No session feature is recomputed and no threshold is read.
+    Computed on read; nothing is written, and nothing reads the report."""
+    from_day = _query_since(from_, "from")
+    to_day = _query_since(to, "to")
+    zone = ZoneInfo(db._load_config_cached().athlete_timezone)
+    today = _today_in(zone)
+    if to_day is None:
+        to_day = today
+    elif to_day > today:
+        raise _buildups_refusal(
+            "to", to, f"'to' ({to_day.isoformat()}) is after today ({today.isoformat()}) in the athlete's timezone"
+        )
+    if from_day is None:
+        from_day = min(BUILDUPS_DEFAULT_FROM, to_day)
+    elif from_day > to_day:
+        raise _buildups_refusal(
+            "from", from_, f"'from' ({from_day.isoformat()}) is after 'to' ({to_day.isoformat()})"
+        )
+
+    conn = db.get_connection()
+    try:
+        inputs = db.read_buildup_inputs(conn)
+    finally:
+        conn.close()
+
+    try:
+        chart = load_chart.build_chart(inputs["load_rows"], zone, today)
+    except ValueError as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+    episodes = [_episode_with_dates(episode) for episode in inputs["episodes"]]
+    settled_days = [(day.date, day.ctl) for day in chart.days if not day.provisional]
+    finding = _buildups.find(settled_days, today, episodes)
+    found = finding.buildups
+
+    weeks: list = []
+    if chart.days:
+        first_monday = _response_weeks.week_monday(chart.days[0].date)
+        last_sunday = _response_weeks.week_monday(today) + datetime.timedelta(days=6)
+        try:
+            weeks = _response_weeks.weekly(
+                inputs["response_sessions"], zone, first_monday, last_sunday, rules_version=_steady_response.RULES_VERSION
+            )["weeks"]
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(500, str(exc)) from exc
+
+    races = [_race_with_local_date(row, zone) for row in inputs["races"]]
+    rows_in_store = len(inputs["resting_hr"])
+    served = []
+    for index, buildup in enumerate(found):
+        if buildup.peak < from_day or buildup.start > to_day:
+            continue
+        # The next served build-up's (cut) start: one dropped as wholly in a rebuild clamps nothing.
+        next_start = found[index + 1].start if index + 1 < len(found) else None
+        end = _buildup_events.window_end(buildup.peak, next_start)
+        served.append(
+            {
+                "start": buildup.start,
+                "peak": buildup.peak,
+                "ongoing": buildup.ongoing,
+                "through": buildup.through,
+                "ctl_start": buildup.ctl_start,
+                "ctl_peak": buildup.ctl_peak,
+                "ctl_today": buildup.ctl_today,
+                **_buildup_rows.load_fields(chart.days, buildup.start, buildup.peak),
+                "cost_of_work": _buildup_rows.cost_of_work(weeks, buildup.start, buildup.peak),
+                "resting_hr": _buildup_rows.resting_hr(inputs["resting_hr"], buildup.start, buildup.peak, rows_in_store),
+                "races": [_served_race(race) for race in _buildup_events.races(races, buildup.start, end)],
+                "cut_by": buildup.cut_by,
+                "rebuild_end_not_recorded": buildup.rebuild_end_not_recorded,
+                "during": _buildup_events.during(episodes, buildup.start, buildup.peak),
+                "ended_by": _buildup_events.ended_by(episodes, buildup.peak, end),
+            }
+        )
+    return BuildUps(
+        buildups=served,
+        # A store with no running day has no provisional span to lie in.
+        history_provisional=bool(chart.days) and finding.history_provisional,
+        episodes_recorded=len(inputs["episodes"]),
+        resting_hr_rows=rows_in_store,
+    )
