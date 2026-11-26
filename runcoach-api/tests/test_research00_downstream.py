@@ -4470,7 +4470,14 @@ def test_the_gate_runs_without_the_data_dir(tmp_path):
     rows, each naming ``IDEA_SKIP_REASON``, plus the strict xfails the checkout's pending files put on
     it (``pending_xfail_case_ids``, each naming its site task; junit records an xfail as a skip). The
     pending half is derived, not listed: with no pending file it is empty, and the expectation is the
-    IDEA rows alone again."""
+    IDEA rows alone again.
+
+    The rerun is this suite's slowest call, so when ``xdist`` is importable in the child's interpreter
+    (the same ``sys.executable``) it runs with ``-n 4``, and serially otherwise. The junit report
+    merges across workers into one ``testcase`` per test with its skip message, so every assertion
+    below reads the same set either way. The outer run's ``PYTEST_XDIST_*`` variables are dropped from
+    the child's environment so the rerun starts as its own controller."""
+    import importlib.util
     import subprocess
     import sys
     import xml.etree.ElementTree as ET
@@ -4479,10 +4486,13 @@ def test_the_gate_runs_without_the_data_dir(tmp_path):
     assert not (repo / ".shipyard").exists()
     (tmp_path / "no-data-dir").mkdir()
     report = tmp_path / "report.xml"
-    env = {**os.environ, "SHIPYARD_DATA_DIR": str(tmp_path / "no-data-dir")}
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_XDIST_")}
+    env["SHIPYARD_DATA_DIR"] = str(tmp_path / "no-data-dir")
+    workers = ["-n", "4"] if importlib.util.find_spec("xdist") is not None else []
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "runcoach-api/tests/test_research00_downstream.py", "-q",
-         "-p", "no:cacheprovider", f"--junitxml={report}", "-k", "not test_the_gate_runs_without_the_data_dir"],
+         "-p", "no:cacheprovider", f"--junitxml={report}", "-k", "not test_the_gate_runs_without_the_data_dir",
+         *workers],
         cwd=repo, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1500)
     cases = ET.parse(report).getroot().iter("testcase")
     outcomes = {}
@@ -4498,7 +4508,8 @@ def test_the_gate_runs_without_the_data_dir(tmp_path):
     idea_rows = {f"test_idea_end_state[{row.idea.replace('-', '_')}]" for row in IDEA_END_STATES}
     pending_rows = pending_xfail_case_ids()
     expected = idea_rows | pending_rows
-    print(f"[slice compared] rc={done.returncode}; {len(outcomes)} cases; failed {failed}; "
+    print(f"[slice compared] rc={done.returncode}; workers {workers or ['serial']}; {len(outcomes)} cases; "
+          f"failed {failed}; "
           f"{len(skipped)} skipped against {len(expected)} expected = {len(idea_rows)} IDEA rows + "
           f"{len(pending_rows)} pending xfails under {sorted(read_pending())} (with no pending file: "
           f"{len(pending_xfail_case_ids(pending={}))}); skipped {skipped}; tail {tail}")
