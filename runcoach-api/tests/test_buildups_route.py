@@ -28,7 +28,8 @@ Adversarial rows (each is a test below or a case inside one):
 | no parameters | peaks from 2019-01-01 on, a build-up that began in 2018 served whole |
 | only ``to`` before 2019 | a 200; ``from`` becomes ``to`` |
 | ``from`` after ``to``; ``to`` after today; a malformed date | 422 naming the dates |
-| a store with no running session | an empty list, ``history_provisional`` false |
+| a store with no running session (a counted cycling row) | an empty list, ``history_provisional`` false |
+| a store whose load chart has no days (no session; an excluded session only) | an empty list, ``history_provisional`` false |
 | 30 days of history (all provisional) | an empty list, ``history_provisional`` true |
 | a running session with no saved load row | 500 naming the session |
 | a weekly refusal (``ValueError``, ``TypeError``) | 500 with its message |
@@ -414,6 +415,27 @@ def test_ac10_an_empty_store_serves_an_empty_list(athlete) -> None:
     reply = _get()
     print(f"  {reply}")
     assert reply == {"buildups": [], "history_provisional": False, "episodes_recorded": 1, "resting_hr_rows": 1}
+
+
+@pytest.mark.parametrize("excluded", [False, True], ids=["no_session", "excluded_session_only"])
+def test_ac10_a_store_with_no_chart_days_is_not_provisional(athlete, excluded: bool) -> None:
+    """A load chart with no days at all is not provisional history: the route serves false, though
+    the pure seam alone calls an empty series provisional. An excluded session (no load, reason
+    ``sport_not_running``) starts no history, so it leaves the chart as empty as no session."""
+    athlete(TWO_TODAY)
+    if excluded:
+        s = _store()
+        try:
+            s.session(_noon_utc(D(2019, 1, 5)), reason="sport_not_running", sport="cycling")
+        finally:
+            s.close()
+    chart = TestClient(app).get("/metrics/load")
+    assert chart.status_code == 200, chart.text
+    print(f"  chart days: {chart.json()['days']}")
+    assert chart.json()["days"] == []
+    reply = _get()
+    print(f"  {reply}")
+    assert reply == {"buildups": [], "history_provisional": False, "episodes_recorded": 0, "resting_hr_rows": 0}
 
 
 def test_ac10_thirty_days_of_history_is_provisional(athlete) -> None:
