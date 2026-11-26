@@ -19,8 +19,10 @@ A review on this project runs its read-only passes first and its full suite last
 4. **The order is written in the review cursor at entry, beside the stop rule**, so the review's
    first step records it and a resumed session reads it before choosing what to run.
 
-The full suite takes about 1.5 hours alone on this machine. Run before the critic, it is spent on a
-head the critic is likely to supersede, and the run that counts has to start again from zero.
+The full suite (9002 tests) takes about 25 minutes alone on this machine with
+`uv run pytest -n 8 -rfE`, and 2 h 7 min to 2 h 35 min run serially. Run before the critic, it is
+spent on a head the critic is likely to supersede, and the run that counts has to start again
+from zero.
 
 ## Why
 
