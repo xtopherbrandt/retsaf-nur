@@ -105,6 +105,16 @@ def test_ac8_153_against_170_is_real_and_152_is_below():
     assert [race["effort"] for race in races] == ["real", "below"]
 
 
+def test_ac8_the_90_percent_line_is_exact_not_float():
+    # 0.9 x 107 in floats is 96.3 exactly as printed, but the float 96.3 sits a hair under the
+    # exact 9/10 x 107 = 96.3: the exact compare says below where a float compare would say real.
+    assert 96.3 >= 0.9 * 107
+    assert effort("chest_strap", 96.3, 107) == "below"
+    assert effort("chest_strap", 91.8, 102) == "below"
+    # The same lines in whole tenths of a beat, as integers, are on the line and real.
+    assert effort("chest_strap", 963, 1070) == "real"
+
+
 def test_ac8_wrist_hr_is_unknown():
     assert effort("wrist_ppg", 160, 170) == "unknown"
     assert effort(None, 160, 170) == "unknown"

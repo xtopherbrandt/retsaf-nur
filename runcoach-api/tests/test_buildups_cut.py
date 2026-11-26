@@ -212,8 +212,9 @@ def test_the_athletes_three_cuts() -> None:
     """The planning re-measure's pattern on a hand-built series with its build-up dates: the 2021
     calf (after the 2021-07-10 peak) cuts the 2021-11-13 build-up to 2022-01-01; the 2023 calf
     (after the 2023-09-23 peak) leaves 2023 whole and cuts the 2023-12-12 build-up to 2024-02-20;
-    the foot cuts the 2025-07-03 build-up to 2025-07-09. The episode rebuild_start days are
-    illustrative (between first day and back-to-normal); the back-to-normal days are the athlete's."""
+    the foot cuts the 2025-07-03 build-up to 2025-07-09. The five episodes carry the athlete's real
+    first day, rebuild start and back-to-normal day (the 2023-07-11 existing condition had no
+    rebuild); the CTL series and its build-up dates are hand-built, not the athlete's."""
     d = date
     anchors = [
         (d(2021, 1, 1), 40.0),
@@ -237,11 +238,11 @@ def test_the_athletes_three_cuts() -> None:
     assert whole == [(a[0], b[0]) for a, b in zip(anchors[1::2], anchors[2::2])]
 
     episodes = [
-        _episode(1, d(2021, 10, 1), d(2022, 1, 1), first_day=d(2021, 9, 21)),
-        _episode(2, None, d(2023, 7, 25), first_day=d(2023, 7, 11)),
-        _episode(3, d(2023, 11, 20), d(2024, 2, 20), first_day=d(2023, 11, 7)),
-        _episode(4, d(2025, 6, 1), d(2025, 7, 9), first_day=d(2025, 5, 20)),
-        _episode(5, d(2025, 10, 20), d(2026, 2, 15), first_day=d(2025, 10, 10)),
+        _episode(1, d(2021, 11, 4), d(2022, 1, 1), first_day=d(2021, 9, 21)),
+        _episode(2, None, d(2023, 7, 18), first_day=d(2023, 7, 11)),
+        _episode(3, d(2023, 12, 1), d(2024, 2, 20), first_day=d(2023, 11, 7)),
+        _episode(4, d(2025, 6, 29), d(2025, 7, 9), first_day=d(2025, 6, 13)),
+        _episode(5, d(2025, 11, 2), d(2025, 11, 17), first_day=d(2025, 10, 10)),
     ]
     found = buildups.find(days, today, episodes).buildups
     rows = [(b.start, b.peak, b.cut_by) for b in found]

@@ -217,6 +217,22 @@ def test_ac6_strapless_weeks_name_no_strap_weeks() -> None:
     assert mixed["unavailable"] == "too_few_weeks"
 
 
+def test_ac6_no_counted_weeks_is_too_few_weeks() -> None:
+    """A build-up with no week inside it at all names too few weeks, not no strap weeks. The
+    reference does not say which reason fits zero weeks; this pins the choice the code makes: with
+    no week to look at, there is no evidence that the weeks were strapless."""
+    reply = buildup_rows.cost_of_work([], _monday(0), _monday(2))
+    print(f"  {reply}")
+    assert reply == {"first": None, "last": None, "weeks_with_value": 0, "unavailable": "too_few_weeks"}
+    # Weeks that all sit outside the build-up count as none.
+    sessions = [_saved("wrist", _monday(0) + timedelta(days=1), "not_chest_strap")]
+    outside = buildup_rows.cost_of_work(
+        _weeks(sessions, _monday(0), _monday(0) + timedelta(days=6)), _monday(3), _monday(5)
+    )
+    print(f"  outside: {outside}")
+    assert outside == {"first": None, "last": None, "weeks_with_value": 0, "unavailable": "too_few_weeks"}
+
+
 def test_ac6_a_nan_week_has_no_value() -> None:
     # Weeks 0..2 valued; week 3's band holds a NaN heart rate, so its weekly HR is NaN while its EF
     # is a number, and week 4's a NaN EF beside a numeric HR. Neither has a value: n is 3, k is 1,
