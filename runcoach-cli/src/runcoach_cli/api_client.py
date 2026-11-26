@@ -499,3 +499,18 @@ def get_response_metrics(base_url: str, since: str | None, until: str | None) ->
         return client.get(f"{base_url}/metrics/response", params=params or None, timeout=LIST_TIMEOUT)
     except httpx.TransportError as exc:
         raise ApiUnreachableError(base_url) from exc
+
+
+def get_buildups(base_url: str, since: str | None, until: str | None) -> httpx.Response:
+    """Call GET {base_url}/metrics/buildups, with ``since`` as ``from`` and ``until`` as ``to`` when
+    given, and return the raw response (200, or 422 on a refused date or range).
+
+    Each value is sent as given; the API validates it. The route reads the whole history into one
+    body, so the call gets the list call's timeout. Only network-layer failures (timeouts included)
+    are translated into ApiUnreachableError.
+    """
+    params = {name: value for name, value in (("from", since), ("to", until)) if value is not None}
+    try:
+        return client.get(f"{base_url}/metrics/buildups", params=params or None, timeout=LIST_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc

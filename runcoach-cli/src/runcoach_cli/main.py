@@ -1,6 +1,7 @@
 import typer
 
 from runcoach_cli.commands import (
+    buildups,
     episodes,
     goal,
     imports,
@@ -33,6 +34,7 @@ app.command(name="state")(state.state)
 app.command(name="ingest")(ingest.ingest)
 app.command(name="sessions")(sessions.sessions)
 app.command(name="resting-hr")(resting_hr.resting_hr)
+app.command(name="buildups")(buildups.buildups)
 app.command(name="import")(imports.import_archive)
 app.command(name="import-status")(imports.import_status)
 profile_app.command(name="show")(profile.show)
