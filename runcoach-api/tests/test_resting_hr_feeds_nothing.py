@@ -27,7 +27,7 @@ load chart and the stored runs; the 404 would compare a constant.
 (no ``since`` and no ``until``: every stored row in one reply, whatever the clock), reads the five
 routes, asks again, and fails when the two counts differ. ``Witness.served`` holds that count for
 every stage and the tests assert it: none on the empty store and before the posts, four after the
-fixtures, four and the hand-built days after those, and the same again after the third run. A read
+fixtures, four and two hand-built rows a day after those, and the same again after the third run. A read
 taken before its rows were stored, or rows stored in another store than the one read, therefore
 fails. ``GET /resting-hr`` is the table's own list route and one of the allowed units of half two;
 it is not one of the five compared reads.
@@ -42,9 +42,12 @@ served no row before the posts and four after.
 The four fixtures' rows sit on days of their own, away from the stored runs, the capture, the
 night and the frozen clock, so a reader that joined the table by day would find no row to join.
 ``test_rows_on_the_days_of_the_stored_sessions_change_no_body_either`` therefore posts hand-built
-files (``support/monitoring_fit.py``; a made-up watch and made-up figures) that store one row on
-every local day a stored session or night starts on and on the day after it, on the frozen
-clock's day and on the day before it, and asks for the same five bodies again.
+files (``support/monitoring_fit.py``) that store one row per watch on every local day a stored
+session or night starts on and on the day after it, on the frozen clock's day and on the day
+before it, and asks for the same five bodies again. The files are two made-up watches on real
+products (``fr945_lte`` and ``fr235``, the FIT profile's own numbers) with made-up figures inside
+35-90 bpm, so a reader with a plausibility gate or a filter on the watch would still see the rows
+(``test_built_rows_are_plausible_on_real_watches``).
 
 ``test_a_changed_body_with_the_same_status_is_reported`` posts a third run (``dev_fields_run``)
 and asserts the comparison names the bodies that moved, so a comparison of status alone fails.
@@ -89,6 +92,26 @@ the first), every marked assignment of a literal to that name is labelled
 ``<name> (assigned again)``, a label ``ALLOWED`` does not hold, so the file fails with the name
 in the finding. Any other marked unit fails
 ``test_only_the_allowed_functions_name_the_table_or_call_its_functions``.
+
+**Statement-level allowances**, as ``test_response_feeds_nothing.py`` has them. An allowance may
+name one statement inside a function, as its third part. Such a function is judged statement by
+statement (``_function_statements``): each simple statement alone, a compound statement's header
+(an ``if``'s test, a ``for``'s target and iterable) as one statement labelled by its kind
+(``<For>``), the signature as ``<signature>``. A statement is labelled by its callee and targets,
+never its arguments or layout (``resting_hr = call list_resting_hr``), and a label two statements
+share is ``<label> (again)`` on both, so a copy of the allowed statement, placed before or after
+it, is never the allowed one. The build-up report's two reads are allowed this way (F041 AC11):
+``db.read_buildup_inputs`` only at the statement that binds ``resting_hr`` from
+``list_resting_hr``, and ``metrics/buildup_rows.py``'s ``_day_values`` only at the statement that
+appends each settled row's ``garmin_day_bpm``. Every other statement a rule marks in them is a
+finding (``test_a_second_reader_beside_the_allowed_statement_is_red``). An allowed statement is not
+allowed whole: ``REFERENCES`` lists each counted reference it holds (a store-function name for the
+call rule, a counted string for the string rule), labelled by the innermost keyword argument and
+call around it, so a second reader written inside the statement is a finding too
+(``test_a_second_reader_inside_the_allowed_statement_is_red``). What the pin does not see is a
+reference changed in place for one with the same label (the day column swapped for the seven-day
+column inside the same ``append``); the reads half does not read the build-ups, so nothing here
+sees that one.
 
 The planted tests copy ``runcoach-api/src`` into ``tmp_path`` and edit the copy only
 (``_write_planted`` refuses a path under the real source). They plant a ``SELECT`` in
@@ -150,6 +173,7 @@ from pathlib import Path
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+import fitdecode.profile
 import pytest
 from fastapi.testclient import TestClient
 from runcoach_api import db
@@ -201,13 +225,27 @@ MONITORING = (
     "monitoring/rhr_two_closings_second.fit",
 )
 ROWS_AFTER = 4
-#: The hand-built rows: a made-up watch (the profile's number for the name ``fr235``, a serial
-#: no watch has) and made-up figures, the same on every day. Nothing here is read from a fixture,
-#: and the walk asserts that no stored fixture row holds the serial or either figure.
-BUILT_SERIAL = 1234567
-BUILT_PRODUCT = 2431
-BUILT_DAY_BPM = 201
-BUILT_WEEK_AVG_BPM = 202
+
+
+class BuiltWatch(NamedTuple):
+    """One hand-built watch: a made-up serial on a real product (the FIT profile's number and its
+    name there), with made-up figures in a plausible range, the same on every day."""
+
+    serial: int
+    product: int
+    name: str
+    day_bpm: int
+    week_avg_bpm: int
+
+
+#: The hand-built rows: two made-up watches on real products (``fr945_lte`` and ``fr235``), each
+#: with a serial no fixture holds and figures inside 35-90 bpm, so a reader with a plausibility gate
+#: or a filter on the watch would still see them. Nothing here is read from a fixture, and the walk
+#: asserts that no stored fixture row holds either serial or any of the four figures.
+BUILT_WATCHES = (
+    BuiltWatch(serial=1234567, product=3652, name="fr945_lte", day_bpm=43, week_avg_bpm=45),
+    BuiltWatch(serial=7654321, product=2431, name="fr235", day_bpm=57, week_avg_bpm=58),
+)
 #: A made-up zone with no daylight saving; not the athlete's.
 ZONE = "Asia/Tokyo"
 #: A made-up goal race: a flat 10 km, 60 days after the frozen clock.
@@ -248,12 +286,13 @@ class Witness(NamedTuple):
     after_third_run: dict[str, _Read]
     served: dict[str, int]
     built_days: int
+    built_stored: set[tuple[int, str, int, int]]
 
     def show(self, *stages: str) -> None:
         for stage in stages:
             print(f"  {stage}: {getattr(self, stage)}")
         print(f"  {TABLE} rows served beside each stage's reads: {self.served}")
-        print(f"  the hand-built files cover {self.built_days} days")
+        print(f"  the hand-built files cover {self.built_days} days for each of {len(BUILT_WATCHES)} watches")
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> None:
@@ -334,22 +373,37 @@ def _stored_starts(client: TestClient) -> list[datetime]:
     return starts
 
 
-def _built_day(day: date) -> bytes:
-    """One settled reading of the made-up watch for the local day ``day``, built as
+def _built_day(watch: BuiltWatch, day: date) -> bytes:
+    """One settled reading of the hand-built ``watch`` for the local day ``day``, built as
     ``test_resting_hr_route.py`` builds its own: the watch's wall clock runs on the config's zone
     and the reading is stamped at the local midnight that closes the day."""
     local_noon = datetime(day.year, day.month, day.day, 12, tzinfo=UTC)  # wall clock, labelled UTC
     local_midnight = local_noon + timedelta(hours=12)
     offset = ZoneInfo(ZONE).utcoffset(local_noon.replace(tzinfo=None))
     return built.monitoring_file(
-        BUILT_SERIAL,
-        BUILT_PRODUCT,
+        watch.serial,
+        watch.product,
         local_midnight - offset + timedelta(hours=8),
         [
             built.MonitoringInfo(local_noon - offset, local_noon),
-            built.Reading(local_midnight - offset, BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM),
+            built.Reading(local_midnight - offset, watch.day_bpm, watch.week_avg_bpm),
         ],
     )
+
+
+def _built_rows_stored(serials: tuple[int, ...]) -> set[tuple[int, str, int, int]]:
+    """The distinct (serial, watch, day figure, seven-day figure) the store holds for the
+    hand-built serials: made-up values only, so a failure may print them."""
+    conn = db.get_connection()
+    try:
+        rows = conn.execute(
+            f"SELECT DISTINCT watch_serial, watch, garmin_day_bpm, garmin_7day_avg_bpm FROM {TABLE}"
+            f" WHERE watch_serial IN ({', '.join('?' * len(serials))})",
+            serials,
+        ).fetchall()
+    finally:
+        conn.close()
+    return {tuple(row) for row in rows}
 
 
 def differing_halves(first: dict[str, _Read], second: dict[str, _Read]) -> list[tuple[str, str]]:
@@ -401,21 +455,29 @@ def _walk_the_scenario(root: Path, monkeypatch: pytest.MonkeyPatch) -> Witness:
             _post_fixture(client, monitoring, 200)
         after, served_after = _read_stage(client)
 
-        made_up = "watch_serial = ? OR garmin_day_bpm IN (?, ?) OR garmin_7day_avg_bpm IN (?, ?)"
-        figures = (BUILT_DAY_BPM, BUILT_WEEK_AVG_BPM)
-        assert _count(made_up, BUILT_SERIAL, *figures, *figures) == 0, (
-            "a made-up value is not made up: choose another serial and other figures"
+        serials = tuple(watch.serial for watch in BUILT_WATCHES)
+        figures = tuple(figure for watch in BUILT_WATCHES for figure in (watch.day_bpm, watch.week_avg_bpm))
+        made_up = (
+            f"watch_serial IN ({', '.join('?' * len(serials))})"
+            f" OR garmin_day_bpm IN ({', '.join('?' * len(figures))})"
+            f" OR garmin_7day_avg_bpm IN ({', '.join('?' * len(figures))})"
         )
-        for day in sorted(days):
-            _post(client, "a hand-built file", _built_day(day), 200)
+        assert _count(made_up, *serials, *figures, *figures) == 0, (
+            "a made-up value is not made up: choose other serials and other figures"
+        )
+        for watch in BUILT_WATCHES:
+            for day in sorted(days):
+                _post(client, "a hand-built file", _built_day(watch, day), 200)
         # Counts only in a failure: the days are worked out from the fixtures' own starts.
         wanted = len(days)
-        on_their_days = _count(
-            f"watch_serial = ? AND day IN ({', '.join('?' * wanted)})",
-            BUILT_SERIAL,
-            *sorted(day.isoformat() for day in days),
-        )
-        assert on_their_days == wanted, "a hand-built row is stored on another day than it was built for"
+        for watch in BUILT_WATCHES:
+            on_their_days = _count(
+                f"watch_serial = ? AND day IN ({', '.join('?' * wanted)})",
+                watch.serial,
+                *sorted(day.isoformat() for day in days),
+            )
+            assert on_their_days == wanted, "a hand-built row is stored on another day than it was built for"
+        built_stored = _built_rows_stored(serials)
         after_built, served_after_built = _read_stage(client)
 
         _post_fixture(client, THIRD_RUN, 201)
@@ -434,6 +496,7 @@ def _walk_the_scenario(root: Path, monkeypatch: pytest.MonkeyPatch) -> Witness:
             "after_third_run": served_after_third_run,
         },
         built_days=len(days),
+        built_stored=built_stored,
     )
 
 
@@ -476,8 +539,8 @@ def test_rows_on_the_days_of_the_stored_sessions_change_no_body_either(witness: 
     join and the four fixtures alone would not show it. The hand-built rows are on those days."""
     witness.show("before", "after_built")
     assert witness.built_days >= 3, "fewer days than a run, a night and today"
-    # These reads were served beside the fixtures' rows and one hand-built row a day.
-    assert witness.served["after_built"] == ROWS_AFTER + witness.built_days
+    # These reads were served beside the fixtures' rows and one hand-built row a day per watch.
+    assert witness.served["after_built"] == ROWS_AFTER + len(BUILT_WATCHES) * witness.built_days
     assert differing_halves(witness.before, witness.after_built) == []
 
 
@@ -504,7 +567,7 @@ class _StoresARowOnTheFirstRead:
 
     def get(self, route: str):
         if route in READS and not self.posted:
-            _post(self.client, "a hand-built file", _built_day(BUILT_ALONE_DAY), 200)
+            _post(self.client, "a hand-built file", _built_day(BUILT_WATCHES[0], BUILT_ALONE_DAY), 200)
             self.posted += 1
         return self.client.get(route)
 
@@ -550,10 +613,11 @@ HRV_TREND = "runcoach_api/metrics/hrv_trend.py"
 BUILDUP_ROWS = "runcoach_api/metrics/buildup_rows.py"
 
 #: Every unit that may name the table or call the store, as (file, unit, statement) -> the rules
-#: that mark it today. ``statement`` is the assigned name for a module unit and empty for a
-#: function. Written from the feature's list of the table's writers and readers and checked
-#: against the tree by the scan; ``_RESTING_HR_COLUMNS`` is the store functions' own column tuple,
-#: and ``persist_resting_hr`` is the one caller of ``_stored_resting_hr``.
+#: that mark it today. ``statement`` is the assigned name for a module unit, the label of one
+#: statement for a function allowed statement by statement, and empty for a function allowed
+#: whole. Written from the feature's list of the table's writers and readers and checked against
+#: the tree by the scan; ``_RESTING_HR_COLUMNS`` is the store functions' own column tuple, and
+#: ``persist_resting_hr`` is the one caller of ``_stored_resting_hr``.
 ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (DB, MODULE, "_SCHEMA_DDL"): frozenset({STRING}),
     (DB, MODULE, "_RESTING_HR_COLUMNS"): frozenset({STRING}),
@@ -565,24 +629,36 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (MAIN, "list_resting_hr", ""): frozenset({CALL}),
     (JOB, "_Job.read_monitoring_file", ""): frozenset({CALL}),
     # The build-up row's resting heart rate (F041 reference section 5): one value per day from the
-    # rows the route hands it. It calls no store function.
-    (BUILDUP_ROWS, "_day_values", ""): frozenset({STRING}),
+    # rows the route hands it, at the one statement that collects the day column. It calls no
+    # store function.
+    (BUILDUP_ROWS, "_day_values", "call append"): frozenset({STRING}),
     # The build-up report's snapshot reader (F041 reference section 8), which reads the rows for
-    # the report's resting-HR windows. Allowed by unit, the scan's only form for a function.
-    (DB, "read_buildup_inputs", ""): frozenset({CALL}),
+    # the report's resting-HR windows at the one statement that binds ``resting_hr``.
+    (DB, "read_buildup_inputs", "resting_hr = call list_resting_hr"): frozenset({CALL}),
+}
+
+#: Every statement-level allowance, with each counted reference in it (a counted name for the call
+#: rule, a counted string for the string rule) labelled by where it sits (``_reference_label``): an
+#: allowed statement may hold these references and no other, so a second reader written inside it
+#: is a finding although the statement keeps its label.
+REFERENCES: dict[tuple[str, str, str], tuple[str, ...]] = {
+    (BUILDUP_ROWS, "_day_values", "call append"): ("call append",),
+    (DB, "read_buildup_inputs", "resting_hr = call list_resting_hr"): ("call list_resting_hr",),
 }
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 class Finding(NamedTuple):
-    """One rule marking one unit: where, which rule, and the first line it fired on."""
+    """One rule marking one unit: where, which rule, and the first line it fired on; in a function
+    judged statement by statement, each counted reference of that rule labelled by where it sits."""
 
     file: str
     unit: str
     statement: str
     how: str
     line: int
+    references: tuple[str, ...] = ()
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -683,32 +759,160 @@ def _split(tree: ast.Module) -> tuple[list[tuple[str, ast.AST]], list[tuple[str,
     return functions, module
 
 
+#: The statements that hold other statements; their own header (an ``if``'s test, a ``with``'s
+#: items, a ``for``'s target and iterable, an ``except``'s type) is one statement of its own.
+_COMPOUND = (
+    ast.If,
+    ast.While,
+    ast.For,
+    ast.AsyncFor,
+    ast.With,
+    ast.AsyncWith,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+    ast.ExceptHandler,
+    ast.match_case,
+)
+
+
+def _value_label(value: ast.AST | None) -> str:
+    """A value by its callee (``call name``) when it is a call, awaited or not, else by its kind."""
+    if isinstance(value, ast.Await):
+        value = value.value
+    if isinstance(value, ast.Call):
+        func = value.func
+        if isinstance(func, ast.Name):
+            return f"call {func.id}"
+        if isinstance(func, ast.Attribute):
+            return f"call {func.attr}"
+        return f"call <{type(func).__name__}>"
+    return f"<{type(value).__name__}>"
+
+
+def _function_statement_label(statement: ast.stmt) -> str:
+    """How a simple statement inside a function is named, stable under formatting: a call by its
+    callee (``call append``), an assignment by its targets and its value's label
+    (``resting_hr = call list_resting_hr``), a ``return`` by its value's label, a nested ``def`` or
+    class by its name, anything else by its kind in angle brackets."""
+    if isinstance(statement, ast.Expr):
+        return _value_label(statement.value)
+    if isinstance(statement, ast.Assign):
+        targets = " = ".join(ast.unparse(target) for target in statement.targets)
+        return f"{targets} = {_value_label(statement.value)}"
+    if isinstance(statement, (ast.AnnAssign, ast.AugAssign)) and statement.value is not None:
+        operator = "=" if isinstance(statement, ast.AnnAssign) else f"<{type(statement.op).__name__}>="
+        return f"{ast.unparse(statement.target)} {operator} {_value_label(statement.value)}"
+    if isinstance(statement, ast.Return):
+        return "return" if statement.value is None else f"return {_value_label(statement.value)}"
+    if isinstance(statement, (*_DEFS, ast.ClassDef)):
+        return f"{'class' if isinstance(statement, ast.ClassDef) else 'def'} {statement.name}"
+    return f"<{type(statement).__name__}>"
+
+
+def _function_statements(function: ast.AST) -> list[tuple[str, list[ast.AST]]]:
+    """A function split into its simple statements as (label, nodes), for a function an allowance
+    names one statement of. A compound statement's header counts as one statement labelled by its
+    kind (``<For>``), and its body's statements are split in turn; a nested ``def`` or lambda stays
+    inside the statement that holds it; the signature (decorators, defaults, annotations) is
+    ``<signature>``. A label borne by more than one statement is ``<label> (again)`` on all of them,
+    so an allowed label covers one statement only and a copy of it, placed before or after, is
+    never allowed."""
+    entries: list[tuple[str, list[ast.AST]]] = []
+
+    def visit(statement: ast.AST) -> None:
+        if isinstance(statement, _COMPOUND):
+            header: list[ast.AST] = []
+            inner: list[ast.AST] = []
+            for child in ast.iter_child_nodes(statement):
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+                    inner.append(child)
+                else:
+                    header.extend(_all_code(child))
+            if header:
+                entries.append((f"<{type(statement).__name__}>", header))
+            for child in inner:
+                visit(child)
+            return
+        entries.append((_function_statement_label(statement), list(_all_code(statement))))
+
+    signature = [
+        node
+        for part in (*function.decorator_list, function.args, function.returns)
+        if part is not None
+        for node in _all_code(part)
+    ]
+    if signature:
+        entries.append(("<signature>", signature))
+    docstring = _docstring_of(function)
+    for statement in function.body:
+        if statement is not docstring:
+            visit(statement)
+    count = Counter(label for label, _ in entries)
+    grouped: dict[str, list[ast.AST]] = {}
+    for label, nodes in entries:
+        grouped.setdefault(f"{label} (again)" if count[label] > 1 else label, []).extend(nodes)
+    return list(grouped.items())
+
+
+def _split_functions() -> set[tuple[str, str]]:
+    """The (file, function) pairs an allowance names one statement of: judged statement by
+    statement."""
+    return {(file, unit) for file, unit, statement in ALLOWED if statement and unit != MODULE}
+
+
+def _rule_of(node: ast.AST) -> str | None:
+    """The rule that marks ``node``, if one does: a string constant holding a counted name, or a
+    reference to a counted store function."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        text = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
+        return STRING if any(word in text.lower() for word in TABLE_WORDS) else None
+    if (
+        (isinstance(node, ast.Name) and node.id in STORE_FUNCTIONS)
+        or (isinstance(node, ast.Attribute) and node.attr in STORE_FUNCTIONS)
+        or (isinstance(node, ast.alias) and node.name.rpartition(".")[2] in STORE_FUNCTIONS)
+    ):
+        return CALL
+    return None
+
+
 def _marks(nodes: Iterator[ast.AST] | list[ast.AST]) -> dict[str, int]:
     """The rules that mark these nodes: rule -> the first line it fired on."""
     marks: dict[str, int] = {}
-
-    def mark(how: str, node: ast.AST) -> None:
-        line = getattr(node, "lineno", 0)
-        marks[how] = min(marks.get(how, line), line)
-
     for node in nodes:
-        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
-            text = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
-            if any(word in text.lower() for word in TABLE_WORDS):
-                mark(STRING, node)
-        elif (
-            (isinstance(node, ast.Name) and node.id in STORE_FUNCTIONS)
-            or (isinstance(node, ast.Attribute) and node.attr in STORE_FUNCTIONS)
-            or (isinstance(node, ast.alias) and node.name.rpartition(".")[2] in STORE_FUNCTIONS)
-        ):
-            mark(CALL, node)
+        how = _rule_of(node)
+        if how is not None:
+            line = getattr(node, "lineno", 0)
+            marks[how] = min(marks.get(how, line), line)
     return marks
+
+
+def _reference_label(node: ast.AST, parents: dict[ast.AST, ast.AST], inside: set[int]) -> str:
+    """Where a counted reference sits in its statement: the innermost keyword argument holding it
+    (``rows=``) and the innermost call holding it (``call list_resting_hr``), each left out when
+    there is none, ``-`` when there is neither. ``inside`` is the statement's nodes."""
+    keyword = call = None
+    current = parents.get(node)
+    while current is not None and id(current) in inside:
+        if keyword is None and isinstance(current, ast.keyword):
+            keyword = f"{current.arg}="
+        if call is None and isinstance(current, ast.Call):
+            call = _value_label(current)
+        current = parents.get(current)
+    return ", ".join(part for part in (keyword, call) if part) or "-"
+
+
+def _references(nodes: list[ast.AST], parents: dict[ast.AST, ast.AST], how: str) -> tuple[str, ...]:
+    """Every reference among a statement's nodes that the rule ``how`` counts, labelled, sorted."""
+    inside = {id(node) for node in nodes}
+    return tuple(sorted(_reference_label(node, parents, inside) for node in nodes if _rule_of(node) == how))
 
 
 def scan(src: Path) -> tuple[dict[str, int], list[Finding]]:
     """Every ``.py`` file under ``src`` as file -> unit count, and every finding in them."""
     report: dict[str, int] = {}
     findings: list[Finding] = []
+    split = _split_functions()
     for path in sorted(src.rglob("*.py")):
         file = path.relative_to(src).as_posix()
         tree = ast.parse(path.read_bytes(), filename=file)
@@ -718,15 +922,51 @@ def scan(src: Path) -> tuple[dict[str, int], list[Finding]]:
             for how, line in sorted(_marks(nodes).items()):
                 findings.append(Finding(file, MODULE, statement, how, line))
         for name, node in functions:
+            if (file, name) in split:
+                parents = {
+                    child: parent for parent in ast.walk(node) for child in ast.iter_child_nodes(parent)
+                }
+                for statement, nodes in _function_statements(node):
+                    for how, line in sorted(_marks(nodes).items()):
+                        findings.append(
+                            Finding(file, name, statement, how, line, _references(nodes, parents, how))
+                        )
+                continue
             for how, line in sorted(_marks(_all_code(node)).items()):
                 findings.append(Finding(file, name, "", how, line))
     return report, findings
 
 
+def _references_differ(finding: Finding) -> bool:
+    """Whether a finding at a statement-level allowance holds other references than
+    ``REFERENCES`` lists for it (an allowance it does not list allows none)."""
+    if finding.key not in ALLOWED or finding.statement == "" or finding.unit == MODULE:
+        return False
+    return finding.references != REFERENCES.get(finding.key, ())
+
+
 def not_allowed(findings: list[Finding]) -> list[Finding]:
-    """The findings ``ALLOWED`` does not cover: a unit off the list, or a listed unit marked by a
-    rule not written beside it."""
-    return [finding for finding in findings if finding.how not in ALLOWED.get(finding.key, frozenset())]
+    """The findings ``ALLOWED`` does not cover: a unit off the list, a listed unit marked by a
+    rule not written beside it, or an allowed statement whose counted references are not the ones
+    ``REFERENCES`` lists."""
+    return [
+        finding
+        for finding in findings
+        if finding.how not in ALLOWED.get(finding.key, frozenset()) or _references_differ(finding)
+    ]
+
+
+def stale(findings: list[Finding]) -> dict[tuple[str, str, str], tuple[list[str], list[str]]]:
+    """The allowances the tree no longer bears out: key -> (rules allowed, rules found), for every
+    key whose found rules differ from the allowed ones."""
+    found: dict[tuple[str, str, str], set[str]] = {}
+    for finding in findings:
+        found.setdefault(finding.key, set()).add(finding.how)
+    return {
+        key: (sorted(hows), sorted(found.get(key, set())))
+        for key, hows in ALLOWED.items()
+        if frozenset(found.get(key, set())) != hows
+    }
 
 
 def _show(findings: list[Finding]) -> None:
@@ -1034,3 +1274,142 @@ def test_a_docstring_naming_the_table_is_not_a_finding(copy: Path) -> None:
         "    return None",
     )
     assert _caught(copy) == []
+
+
+# --- statement-level allowances (the build-up report's two reads) -----------
+
+#: The one statement of ``read_buildup_inputs`` and of ``_day_values`` that may be marked.
+BUILDUP_READ = "resting_hr = call list_resting_hr"
+DAY_VALUES_READ = "call append"
+
+
+@pytest.mark.parametrize(
+    ("file", "function", "statement", "label", "how"),
+    [
+        (DB, "read_buildup_inputs", "resting_hr = list_resting_hr(conn)", f"{BUILDUP_READ} (again)", CALL),
+        (DB, "read_buildup_inputs", "rows = list_resting_hr(conn)", "rows = call list_resting_hr", CALL),
+        (DB, "read_buildup_inputs", "list_resting_hr(conn)", "call list_resting_hr", CALL),
+        (
+            DB,
+            "read_buildup_inputs",
+            'rows = _stored_resting_hr(conn, "", 0)',
+            "rows = call _stored_resting_hr",
+            CALL,
+        ),
+        (
+            DB,
+            "read_buildup_inputs",
+            f'rows = conn.execute("SELECT day FROM {TABLE}").fetchall()',
+            "rows = call fetchall",
+            STRING,
+        ),
+        (
+            BUILDUP_ROWS,
+            "_day_values",
+            'seven = {row["day"]: row["garmin_7day_avg_bpm"] for row in rows}',
+            "seven = <DictComp>",
+            STRING,
+        ),
+        (
+            BUILDUP_ROWS,
+            "_day_values",
+            'by_day.setdefault(row["day"], []).append(row["garmin_day_bpm"])',
+            f"{DAY_VALUES_READ} (again)",
+            STRING,
+        ),
+    ],
+    ids=[
+        "same-label-in-the-reader",
+        "other-target-in-the-reader",
+        "bare-call-in-the-reader",
+        "private-row-read-in-the-reader",
+        "sql-in-the-reader",
+        "seven-day-column-in-the-row-builder",
+        "same-label-in-the-row-builder",
+    ],
+)
+def test_a_second_reader_beside_the_allowed_statement_is_red(
+    copy: Path, file: str, function: str, statement: str, label: str, how: str
+) -> None:
+    """``read_buildup_inputs`` may read the rows at one statement and ``_day_values`` may name the
+    day column at one statement. A second reader planted beside the allowed statement is a finding
+    under its own label, and a copy of the allowed statement makes both ``(again)``, which is not
+    the allowed label."""
+    _plant_in_function(copy, file, function, statement)
+    assert _caught(copy) == [(file, function, label, how)]
+
+
+@pytest.mark.parametrize(
+    ("file", "function", "allowed", "second", "label", "how"),
+    [
+        (
+            DB,
+            "read_buildup_inputs",
+            "resting_hr = list_resting_hr(conn)",
+            'resting_hr = list_resting_hr(conn, *_stored_resting_hr(conn, "", 0))',
+            BUILDUP_READ,
+            CALL,
+        ),
+        (
+            BUILDUP_ROWS,
+            "_day_values",
+            '.append(row["garmin_day_bpm"])',
+            '.append(row["garmin_day_bpm"] - row["garmin_7day_avg_bpm"])',
+            DAY_VALUES_READ,
+            STRING,
+        ),
+    ],
+    ids=["private-row-read-inside-the-reader", "seven-day-column-inside-the-row-builder"],
+)
+def test_a_second_reader_inside_the_allowed_statement_is_red(
+    copy: Path, file: str, function: str, allowed: str, second: str, label: str, how: str
+) -> None:
+    """An allowed statement is not allowed whole: ``REFERENCES`` pins each counted reference it
+    holds, so a second one written inside it is a finding although the statement keeps its label."""
+    path = copy / file
+    text = path.read_text(encoding="utf-8")
+    assert text.count(allowed) == 1, f"the allowed statement of {function} is not where this test plants"
+    _write_planted(path, text.replace(allowed, second))
+    assert _caught(copy) == [(file, function, label, how)]
+
+
+def test_the_build_up_read_is_allowed_by_statement(copy: Path) -> None:
+    """In the real tree the two build-up units are marked at exactly their allowed statement, each
+    with the one counted reference ``REFERENCES`` pins, and neither unit is allowed whole. The read
+    moved to another statement is a finding, and the allowance then reads stale."""
+    _report, findings = scan(SRC)
+    units = {(DB, "read_buildup_inputs"), (BUILDUP_ROWS, "_day_values")}
+    marked = [
+        (finding.place, finding.references) for finding in findings if (finding.file, finding.unit) in units
+    ]
+    print(f"  the build-up units are marked at: {marked}")
+    assert marked == [
+        ((DB, "read_buildup_inputs", BUILDUP_READ, CALL), ("call list_resting_hr",)),
+        ((BUILDUP_ROWS, "_day_values", DAY_VALUES_READ, STRING), ("call append",)),
+    ]
+    assert [key for key in ALLOWED if (key[0], key[1]) in units] == [
+        (BUILDUP_ROWS, "_day_values", DAY_VALUES_READ),
+        (DB, "read_buildup_inputs", BUILDUP_READ),
+    ]
+    # Every statement-level allowance pins its references, and REFERENCES pins nothing else.
+    assert sorted(REFERENCES) == sorted(key for key in ALLOWED if key[2] and key[1] != MODULE)
+
+    path = copy / DB
+    text = path.read_text(encoding="utf-8")
+    _write_planted(path, text.replace("resting_hr = list_resting_hr(conn)", "stored = list_resting_hr(conn)"))
+    assert _caught(copy) == [(DB, "read_buildup_inputs", "stored = call list_resting_hr", CALL)]
+    assert stale(scan(copy)[1]) == {(DB, "read_buildup_inputs", BUILDUP_READ): (["call"], [])}
+
+
+def test_built_rows_are_plausible_on_real_watches(witness: Witness) -> None:
+    """The hand-built rows sit in a plausible range on two real watch products, named by the FIT
+    profile itself, so a reader with a plausibility gate or a filter on the watch would still see
+    them. The store holds them as built: each serial under its product's name, with its figures."""
+    for watch in BUILT_WATCHES:
+        assert 35 <= watch.day_bpm <= 90 and 35 <= watch.week_avg_bpm <= 90, watch
+        assert fitdecode.profile.FIELD_TYPES["garmin_product"].enum[watch.product] == watch.name, watch
+    assert sorted(watch.name for watch in BUILT_WATCHES) == ["fr235", "fr945_lte"]
+    print(f"  the hand-built rows as stored: {sorted(witness.built_stored)}")
+    assert witness.built_stored == {
+        (watch.serial, watch.name, watch.day_bpm, watch.week_avg_bpm) for watch in BUILT_WATCHES
+    }
