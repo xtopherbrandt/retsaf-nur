@@ -4039,3 +4039,100 @@ def _state_response_rows_in(conn: sqlite3.Connection, first_utc: str, as_of_utc:
             }
         )
     return response_rows
+
+
+# ---------------------------------------------------------------------------
+# F041: the build-up report's reads (reference section 8, "Reads")
+#
+# Appended at the end so the lines cited above stay in place. One snapshot of
+# the load chart's rows, the saved response bodies, the stored resting-HR
+# rows, the episodes and the race rows. The race rows come from the stored
+# summary and the saved load body only: nothing here computes a session
+# feature or runs a threshold reader.
+# ---------------------------------------------------------------------------
+
+# The whole history as the UTC window ``list_session_response_inputs`` takes: its bounds are
+# compared as stored text, and every stored ``start_time`` (four-digit year first) sorts between.
+_BUILDUP_FIRST_UTC = "0000-01-01T00:00:00+00:00"
+_BUILDUP_LAST_UTC = "9999-12-31T23:59:59.999999+00:00"
+
+
+def _saved_threshold_hr(body_text: str | None):
+    """The saved load body's ``inputs.threshold_hr_bpm.value`` as stored, or None when no load row
+    is saved, the body does not decode to an object, or any step of that path is missing."""
+    body = _decoded(body_text)
+    inputs = body.get("inputs") if isinstance(body, dict) else None
+    block = inputs.get("threshold_hr_bpm") if isinstance(inputs, dict) else None
+    return block.get("value") if isinstance(block, dict) else None
+
+
+def _buildup_race_rows(conn: sqlite3.Connection) -> list[dict]:
+    """Every running session tagged ``race``, by ``start_time`` then ``session_id``, as
+    ``session_id``, ``start_time``, ``name`` and ``hr_source`` (the stored columns), the stored
+    summary's ``avg_heart_rate``, ``distance_m`` and ``duration_s`` (each None when the summary
+    does not decode to an object or lacks it) and ``threshold_hr_bpm`` (``_saved_threshold_hr``
+    of the saved load body; a LEFT JOIN, so a race with no saved load is read with None). One
+    SELECT; opens no transaction."""
+    rows = conn.execute(
+        f"""
+        SELECT s.session_id, s.start_time, s.name, s.hr_source, s.summary, l.body
+        FROM sessions s LEFT JOIN {SESSION_LOADS_TABLE} l USING (session_id)
+        WHERE s.sport = ? AND s.activity_tag = ?
+        ORDER BY s.start_time, s.session_id
+        """,
+        (_threshold_pace.RUNNING, _threshold_pace.RACE),
+    ).fetchall()
+    races: list[dict] = []
+    for row in rows:
+        summary = _decoded(row["summary"])
+        summary = summary if isinstance(summary, dict) else {}
+        races.append(
+            {
+                "session_id": row["session_id"],
+                "start_time": row["start_time"],
+                "name": row["name"],
+                "hr_source": row["hr_source"],
+                "avg_heart_rate": summary.get("avg_heart_rate"),
+                "distance_m": summary.get("distance_m"),
+                "duration_s": summary.get("duration_s"),
+                "threshold_hr_bpm": _saved_threshold_hr(row["body"]),
+            }
+        )
+    return races
+
+
+def read_buildup_inputs(conn: sqlite3.Connection) -> dict:
+    """What the build-up report reads, as one snapshot of the store (F041 reference section 8).
+
+    A dict of ``load_rows`` (``read_session_load_rows``, for the load chart),
+    ``response_sessions`` (``list_session_response_inputs`` over the whole history; on a store
+    last opened before the ``session_response`` table existed, every running session with
+    ``body`` None, as ``read_response_inputs`` reads them, and no table is made), ``resting_hr``
+    (``list_resting_hr`` with no bounds), ``episodes`` (``list_episodes``) and ``races``
+    (``_buildup_race_rows``).
+
+    One deferred ``BEGIN``, always rolled back, so nothing is written and the caller holds no
+    open transaction after a return or a raise; a failing SELECT does not end a deferred
+    transaction, so the reads are one snapshot. Any error other than the missing response table,
+    a fault of the store itself included, propagates. No session feature is computed."""
+    conn.execute("BEGIN")
+    try:
+        load_rows = read_session_load_rows(conn)
+        try:
+            response_sessions = list_session_response_inputs(conn, _BUILDUP_FIRST_UTC, _BUILDUP_LAST_UTC)
+        except sqlite3.OperationalError as exc:
+            if _NO_SESSION_RESPONSE_TABLE not in str(exc):
+                raise
+            response_sessions = _response_sessions_without_table(conn, _BUILDUP_FIRST_UTC, _BUILDUP_LAST_UTC)
+        resting_hr = list_resting_hr(conn)
+        episodes = list_episodes(conn)
+        races = _buildup_race_rows(conn)
+    finally:
+        conn.rollback()
+    return {
+        "load_rows": load_rows,
+        "response_sessions": response_sessions,
+        "resting_hr": resting_hr,
+        "episodes": episodes,
+        "races": races,
+    }

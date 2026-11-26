@@ -567,6 +567,9 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     # The build-up row's resting heart rate (F041 reference section 5): one value per day from the
     # rows the route hands it. It calls no store function.
     (BUILDUP_ROWS, "_day_values", ""): frozenset({STRING}),
+    # The build-up report's snapshot reader (F041 reference section 8), which reads the rows for
+    # the report's resting-HR windows. Allowed by unit, the scan's only form for a function.
+    (DB, "read_buildup_inputs", ""): frozenset({CALL}),
 }
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)

@@ -82,7 +82,9 @@ at the statement that calls the ``/state`` response rows reader, the window's ``
 ``return``; ``get_state`` only at its ``_riegel_at`` call and its ``return``; and ``_riegel_at`` only
 at the window's ``if``, the line that passes the window on and its ``return``; and
 ``metrics/buildup_rows.py``'s ``_week_value`` only at the statement that reads a week's fixed-band
-``hr_at_reference_bpm`` (the build-up row's cost of work, F041). Every other statement
+``hr_at_reference_bpm`` (the build-up row's cost of work, F041); and
+``read_buildup_inputs`` (the build-up report's snapshot, F041) only at its
+``list_session_response_inputs`` call over the whole history. Every other statement
 a rule marks in them is a finding. An allowed statement is not allowed whole: ``REFERENCES``
 lists each counted-name reference it holds, labelled by the innermost keyword argument and call
 around it (``determinants=, call _economy_determinant`` in ``get_state``'s return), so a second
@@ -700,6 +702,9 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     (DB, MODULE, "_NO_SESSION_RESPONSE_TABLE (computed)"): frozenset({NAME}),
     (DB, "read_response_inputs", ""): frozenset({NAME}),
     (DB, "_state_response_rows_in", ""): frozenset({NAME}),
+    # db.py: the build-up report's snapshot reader (F041), allowed only its read of the saved
+    # bodies over the whole history.
+    (DB, "read_buildup_inputs", "response_sessions = call list_session_response_inputs"): frozenset({NAME}),
     # main.py: the GET /state economy and durability builders (F039, F040), which name their entry.
     (MAIN, "_economy_determinant", ""): frozenset({STRING}),
     (MAIN, "_durability_determinant", ""): frozenset({STRING}),
@@ -737,6 +742,9 @@ REFERENCES: dict[tuple[str, str, str], tuple[str, ...]] = {
     (MAIN, "_riegel_at", "<If>"): ("-",),
     (MAIN, "_riegel_at", "cs['response_window'] = <Name>"): ("-",),
     (MAIN, "_riegel_at", "return call RiegelAt"): ("response_rows=, call RiegelAt",),
+    (DB, "read_buildup_inputs", "response_sessions = call list_session_response_inputs"): (
+        "call list_session_response_inputs",
+    ),
 }
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
