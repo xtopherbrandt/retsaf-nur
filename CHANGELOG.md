@@ -28,7 +28,7 @@ the weekly fixed-band values of `runcoach response` over the weeks from the star
 peak's: it compares the median of the first 4 weeks that have a value with the median of the last 4
 (the first and last half, rounded down, when fewer than 8 weeks have one), served as `hr_bpm` and
 `ef` with the weeks counted and their first and last Monday. With fewer than 2 such weeks it reads
-`unavailable` and says why: `not saved: run runcoach response fill`, `no chest-strap weeks` or `too
+`unavailable` and says why: `not saved: run runcoach response fill`, `none with a chest strap at 1 s` or `too
 few weeks`. **Resting HR** is the median over the build-up's first 14 days and over the 14 days up
 to its peak, one value per day from the settled rows, each end needing 7 days or more (`too few days
 (N days)` otherwise). The command prints each cost-of-work end's Mondays under its line (`first:

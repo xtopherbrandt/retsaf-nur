@@ -59,10 +59,11 @@ PROVISIONAL_LINE = "The whole history lies in the load chart's first 42 days, wh
 NO_ROUTE = "the API does not serve build-ups: update it and restart the API"
 NULL = "-"
 
-#: The cost-of-work reasons the route serves, in words.
+#: The cost-of-work reasons the route serves, in words; ``no_strap_weeks`` in ``runcoach response``'s
+#: words for a week with no 1 s chest-strap run (the athlete's ruling of 2026-11-20).
 COST_REASONS = {
     "not_saved": "not saved: run runcoach response fill",
-    "no_strap_weeks": "no chest-strap weeks",
+    "no_strap_weeks": "none with a chest strap at 1 s",
     "too_few_weeks": "too few weeks",
 }
 RESTING_HR_REASONS = ("too_few_days", "no_rows")

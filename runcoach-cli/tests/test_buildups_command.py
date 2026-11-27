@@ -328,6 +328,14 @@ def test_an_ongoing_build_ups_last_windows_say_they_end_at_the_peak(serve) -> No
     assert not any("to the peak" in line for line in finished)
 
 
+def test_the_no_strap_reason_uses_the_response_commands_words() -> None:
+    """The athlete ruled the words for a week with no 1 s chest-strap run on 2026-11-20, for
+    ``runcoach response``; the build-up report says the same."""
+    from runcoach_cli.commands import response
+
+    assert response.reason_note("no_strap_1hz", 2).endswith(", " + buildups.COST_REASONS["no_strap_weeks"])
+
+
 @pytest.mark.parametrize(
     ("reason", "n", "text"),
     [
@@ -335,7 +343,9 @@ def test_an_ongoing_build_ups_last_windows_say_they_end_at_the_peak(serve) -> No
         pytest.param(
             "not_saved", 0, "unavailable, not saved: run runcoach response fill (0 weeks with a value)", id="not-saved"
         ),
-        pytest.param("no_strap_weeks", 0, "unavailable, no chest-strap weeks (0 weeks with a value)", id="no-strap"),
+        pytest.param(
+            "no_strap_weeks", 0, "unavailable, none with a chest strap at 1 s (0 weeks with a value)", id="no-strap"
+        ),
     ],
 )
 def test_unavailable_cost_of_work_prints_its_reason(serve, reason: str, n: int, text: str) -> None:
