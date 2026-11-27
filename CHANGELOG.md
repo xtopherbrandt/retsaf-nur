@@ -31,7 +31,10 @@ peak's: it compares the median of the first 4 weeks that have a value with the m
 `unavailable` and says why: `not saved: run runcoach response fill`, `no chest-strap weeks` or `too
 few weeks`. **Resting HR** is the median over the build-up's first 14 days and over the 14 days up
 to its peak, one value per day from the settled rows, each end needing 7 days or more (`too few days
-(N days)` otherwise). **Races** are the runs tagged race from the start to 28 days after the peak,
+(N days)` otherwise). The command prints each cost-of-work end's Mondays under its line (`first:
+weeks of <Monday>..<Monday>` and `last: weeks of ...`). An ongoing build-up's last weeks and last
+resting window end at its peak, not today, and say so: `last, to the peak <peak>: weeks of ...` and
+`, last to the peak <peak>` after the resting HR. **Races** are the runs tagged race from the start to 28 days after the peak,
 or to the day before the next build-up starts when that is sooner (while a build-up is ongoing they
 run to today instead, so a race more than 28 days after its peak is listed), each served with
 `date`, `name`, `distance_m`, `duration_s`, `avg_heart_rate` and `effort`: `real` when the run's heart rate came

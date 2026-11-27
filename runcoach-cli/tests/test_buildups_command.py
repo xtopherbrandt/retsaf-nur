@@ -16,6 +16,8 @@ first, a blank line before each:
       steepest week: +6.2
       runs without load: 2
       cost of work at 4:45-5:15/km: HR 146.1 -> 144.7, EF 1.387 -> 1.391 (8 weeks with a value, 4 at each end)
+        first: weeks of 2031-01-05..2031-01-26
+        last: weeks of 2031-02-02..2031-02-23
       resting HR: 48.0 -> 46.5
       races:
         2031-02-20  City Half  21.10 km  1:35:12  avg HR 160  effort real
@@ -24,8 +26,10 @@ first, a blank line before each:
       during: none
       ended by: episode 4 (2031-03-01, load injury, calf achilles)
 
-An ongoing build-up's header ends ``ongoing through <today>`` and its CTL line gives today's CTL; an
-empty ``ended_by`` prints ``no episode``, or ``ongoing`` for an ongoing build-up.
+An ongoing build-up's header ends ``ongoing through <today>`` and its CTL line gives today's CTL; its
+last cost-of-work weeks read ``last, to the peak <peak>: weeks of ...`` and its resting HR line ends
+``, last to the peak <peak>``, since both end windows stop at the CTL peak, not today. An empty
+``ended_by`` prints ``no episode``, or ``ongoing`` for an ongoing build-up.
 
 **Adversarial probe table** (rule adversarial-input-probes-are-a-task-deliverable):
 
@@ -36,6 +40,7 @@ empty ``ended_by`` prints ``no episode``, or ``ongoing`` for an ongoing build-up
 | one, two and no build-ups | the running-only line exactly once | ``test_the_running_only_line_is_printed_once`` |
 | episodes_recorded 0, resting_hr_rows 0, each alone and both | the line for each 0, none for a count | ``test_no_episodes_and_no_resting_hr_lines`` |
 | an ongoing build-up with empty ``ended_by`` | ``ongoing through`` today, today's CTL, ``ended by: ongoing`` | ``test_an_ongoing_build_up_prints_through_today`` |
+| an ongoing build-up's end windows | the last weeks and resting window say they end at the peak | ``test_an_ongoing_build_ups_last_windows_say_they_end_at_the_peak`` |
 | each cost-of-work reason; a too-few-days and a no-rows resting HR; steepest week null | the reason in words with the count | ``test_unavailable_cost_of_work_prints_its_reason`` |
 | ``--since``/``--until`` alone, both, as typed | sent as ``from``/``to`` unchanged | ``test_since_and_until_are_passed`` |
 | 422 | the API's detail, exit 1, no block | ``test_a_422_prints_the_api_detail`` |
@@ -154,6 +159,8 @@ FIRST_BLOCK = [
     "  steepest week: +6.2",
     "  runs without load: 2",
     "  cost of work at 4:45-5:15/km: HR 146.1 -> 144.7, EF 1.387 -> 1.391 (8 weeks with a value, 4 at each end)",
+    "    first: weeks of 2031-01-05..2031-01-26",
+    "    last: weeks of 2031-02-02..2031-02-23",
     "  resting HR: 48.0 -> 46.5",
     "  races:",
     "    2031-02-20  City Half  21.10 km  1:35:12  avg HR 160  effort real",
@@ -210,6 +217,8 @@ SECOND_BLOCK = [
     "  steepest week: -0.3",
     "  runs without load: 0",
     "  cost of work at 4:45-5:15/km: HR 146.1 -> 144.7, EF 1.387 -> 1.391 (8 weeks with a value, 4 at each end)",
+    "    first: weeks of 2031-01-05..2031-01-26",
+    "    last: weeks of 2031-02-02..2031-02-23",
     "  resting HR: 48.0 -> 46.5",
     "  races: none",
     "  during: none",
@@ -291,6 +300,32 @@ def test_an_ongoing_build_up_prints_through_today(serve) -> None:
     ongoing["ended_by"] = [_episode(9, "2032-11-01")]
     serve(_body([ongoing]))
     assert _lines()[-1] == "  ended by: episode 9 (2032-11-01, load injury, calf achilles)"
+
+
+def test_an_ongoing_build_ups_last_windows_say_they_end_at_the_peak(serve) -> None:
+    """An ongoing build-up's last cost-of-work weeks and last resting window end at its CTL peak,
+    not at today, so both say so; a finished build-up's print no peak."""
+    ongoing = _buildup(
+        start="2032-03-19",
+        peak="2032-10-25",
+        weeks=220 / 7,
+        ongoing=True,
+        through="2032-11-21",
+        ctl_today=52.37,
+        resting_hr={"first": _rhr(51.5, 14), "last": _rhr(None, 3, "too_few_days")},
+    )
+    serve(_body([_second(), ongoing]))
+
+    lines = _lines()
+
+    block = lines[lines.index("Build-up 2032-03-19 to peak 2032-10-25, ongoing through 2032-11-21: 31.4 weeks") :]
+    assert block[5:8] == [
+        "    first: weeks of 2031-01-05..2031-01-26",
+        "    last, to the peak 2032-10-25: weeks of 2031-02-02..2031-02-23",
+        "  resting HR: 51.5 -> too few days (3 days), last to the peak 2032-10-25",
+    ]
+    finished = lines[lines.index(SECOND_BLOCK[0]) : lines.index(block[0])]
+    assert not any("to the peak" in line for line in finished)
 
 
 @pytest.mark.parametrize(

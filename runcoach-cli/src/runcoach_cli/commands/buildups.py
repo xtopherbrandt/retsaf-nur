@@ -14,9 +14,14 @@ as typed (the API owns their validation), and prints what the route serves; it c
   - ``steepest week: +6.2`` (the largest 7-day CTL rise), or ``none (under 7 days)``.
   - ``runs without load: N``.
   - ``cost of work at 4:45-5:15/km: HR a -> b, EF c -> d (N weeks with a value, K at each end)``,
-    HR to 0.1 and EF to 0.001; or ``unavailable, <reason> (N weeks with a value)``.
+    HR to 0.1 and EF to 0.001, then ``first: weeks of <Monday>..<Monday>`` and ``last: weeks of
+    <Monday>..<Monday>``, each end's first and last Monday as served; or ``unavailable, <reason> (N
+    weeks with a value)``.
   - ``resting HR: a -> b`` to 0.1, each end ``too few days (N days)`` when unavailable, or
     ``resting HR: no rows`` when the store holds none.
+  - An ongoing build-up's last windows end at its CTL peak, not today: its last weeks print as
+    ``last, to the peak <peak>: weeks of ...`` and its resting HR line ends ``, last to the peak
+    <peak>``.
   - ``races: none``, or ``races:`` then one line per race: date, name, distance in km, time,
     average HR and effort, ``-`` for a value the store does not hold.
   - ``cut at episode N`` when a rebuild moved the start; ``rebuild end not recorded`` when a
@@ -121,7 +126,15 @@ def _episodes(value: Any, what: str) -> list[str]:
     return [_episode(item) for item in _list(value, what)]
 
 
-def _cost_line(value: Any) -> str:
+def _weeks_of(end: dict[str, Any], what: str) -> str:
+    first = _day(end["first_monday"], f"{what}.first_monday")
+    last = _day(end["last_monday"], f"{what}.last_monday")
+    return f"weeks of {first}..{last}"
+
+
+def _cost_lines(value: Any, at_peak: str | None) -> list[str]:
+    """The cost-of-work line, then each end's Mondays when it has a value; ``at_peak`` is an ongoing
+    build-up's peak, where its last weeks end."""
     cost = _object(value, "cost_of_work")
     n = _whole(cost["weeks_with_value"], "weeks_with_value")
     reason = cost["unavailable"]
@@ -130,15 +143,20 @@ def _cost_line(value: Any) -> str:
         if reason not in COST_REASONS:
             raise ValueError(f"cost_of_work.unavailable {reason!r} is not a known reason")
         plural = "week" if n == 1 else "weeks"
-        return f"unavailable, {COST_REASONS[reason]} ({n} {plural} with a value)"
+        return [f"unavailable, {COST_REASONS[reason]} ({n} {plural} with a value)"]
     first, last = _object(first, "cost_of_work.first"), _object(last, "cost_of_work.last")
     hr = (_number(first["hr_bpm"], "hr_bpm"), _number(last["hr_bpm"], "hr_bpm"))
     ef = (_number(first["ef"], "ef"), _number(last["ef"], "ef"))
     counted = _whole(first["weeks"], "weeks")
-    return (
-        f"HR {hr[0]:.1f} -> {hr[1]:.1f}, EF {ef[0]:.3f} -> {ef[1]:.3f} "
-        f"({n} weeks with a value, {counted} at each end)"
-    )
+    last_label = "last" if at_peak is None else f"last, to the peak {at_peak}"
+    return [
+        (
+            f"HR {hr[0]:.1f} -> {hr[1]:.1f}, EF {ef[0]:.3f} -> {ef[1]:.3f} "
+            f"({n} weeks with a value, {counted} at each end)"
+        ),
+        f"  first: {_weeks_of(first, 'cost_of_work.first')}",
+        f"  {last_label}: {_weeks_of(last, 'cost_of_work.last')}",
+    ]
 
 
 def _resting_end(value: Any, what: str) -> str | None:
@@ -155,13 +173,14 @@ def _resting_end(value: Any, what: str) -> str | None:
     return f"too few days ({days} {'day' if days == 1 else 'days'})"
 
 
-def _resting_line(value: Any) -> str:
+def _resting_line(value: Any, at_peak: str | None) -> str:
+    """``at_peak`` is an ongoing build-up's peak, where its last window ends."""
     resting = _object(value, "resting_hr")
     first = _resting_end(resting["first"], "resting_hr.first")
     last = _resting_end(resting["last"], "resting_hr.last")
     if first is None or last is None:
         return "no rows"
-    return f"{first} -> {last}"
+    return f"{first} -> {last}" + ("" if at_peak is None else f", last to the peak {at_peak}")
 
 
 def _duration(seconds: float) -> str:
@@ -207,13 +226,16 @@ def _block(value: Any) -> tuple[tuple[str, str], list[str]]:
         header += f", ongoing through {_day(row['through'], 'through')}"
         ctl += f" (today {_number(row['ctl_today'], 'ctl_today'):.1f})"
     steepest = _optional_number(row["steepest_week"], "steepest_week")
+    at_peak = peak if ongoing else None
+    cost, *cost_ends = _cost_lines(row["cost_of_work"], at_peak)
     lines = [
         f"{header}: {weeks:.1f} weeks",
         f"  {ctl}",
         "  steepest week: " + ("none (under 7 days)" if steepest is None else f"{steepest:+.1f}"),
         f"  runs without load: {_whole(row['runs_without_load'], 'runs_without_load')}",
-        f"  cost of work at 4:45-5:15/km: {_cost_line(row['cost_of_work'])}",
-        f"  resting HR: {_resting_line(row['resting_hr'])}",
+        f"  cost of work at 4:45-5:15/km: {cost}",
+        *(f"  {line}" for line in cost_ends),
+        f"  resting HR: {_resting_line(row['resting_hr'], at_peak)}",
     ]
     races = [_race_line(race) for race in _list(row["races"], "races")]
     lines.extend(["  races:", *races] if races else ["  races: none"])
