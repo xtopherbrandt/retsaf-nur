@@ -364,6 +364,17 @@ def test_ac7_an_empty_store_is_no_rows() -> None:
     assert elsewhere["first"] == {"bpm": None, "days": 0, "unavailable": "too_few_days"}
 
 
+def test_a_resting_bpm_that_is_not_a_finite_number_is_no_value() -> None:
+    """None, a bool, text, NaN and infinity in ``garmin_day_bpm`` are each no value for their day
+    (the ``finite`` screen); seven days at 50 remain."""
+    odd = [None, True, "50", float("nan"), float("inf")]
+    rows = [_row(START + timedelta(days=n), bpm) for n, bpm in enumerate(odd)]
+    rows += [_row(START + timedelta(days=len(odd) + n), 50) for n in range(7)]
+    reply = buildup_rows.resting_hr(rows, START, PEAK, rows_in_store=len(rows))
+    print(f"  {reply['first']}")
+    assert reply["first"] == {"bpm": 50, "days": 7, "unavailable": None}
+
+
 def test_the_end_medians_carry_no_float_noise_and_keep_a_midpoint() -> None:
     """The median of two 0.1 HR values (or two 0.001 EF values) is a float sum halved: 145.7 and
     146.1 give 145.89999999999998, and 1.301 and 1.302 give 1.3014999999999999. Each end's

@@ -707,6 +707,33 @@ def test_a_race_late_evening_is_dated_by_the_local_day(athlete) -> None:
     assert [(r["date"], r["name"]) for r in b["races"]] == [("2023-06-11", "Midsummer night 10k")]
 
 
+def test_a_null_or_non_numeric_resting_bpm_is_no_value_for_its_day(athlete) -> None:
+    """``daily_resting_hr.garmin_day_bpm`` is a nullable INTEGER column, so a settled row may hold
+    NULL, and a write from outside the app may hold text or a non-finite real. Each is no value for
+    its day: the reply is a 200, and a day whose other watch holds a number keeps that number."""
+    peak = D(2024, 4, 14)
+    athlete(D(2024, 6, 1))
+    s = _store()
+    try:
+        s.uncounted(D(2024, 1, 1))
+        s.block(D(2024, 3, 4), peak)
+        odd = {0: None, 1: "abc", 2: float("inf")}
+        for n in range(14):
+            day = peak - datetime.timedelta(days=n)
+            s.resting(day, odd.get(n, 50))
+        s.resting(peak - datetime.timedelta(days=4), None, serial=2)
+        s.resting(peak, 52, serial=2)
+    finally:
+        s.close()
+    response = TestClient(app, raise_server_exceptions=False).get(PATH, params={"from": "2024-01-01"})
+    print(f"  {response.status_code} {response.text[:400]}")
+    assert response.status_code == 200
+    (b,) = response.json()["buildups"]
+    # The peak is 52 (its NULL row gives no value), peak - 4 is 50 (likewise), the text and the
+    # infinity days drop: 12 days, median 50.
+    assert b["resting_hr"]["last"] == {"bpm": 50, "days": 12, "unavailable": None}
+
+
 def test_ac7_ac9_build_ups_with_no_resting_hr_and_no_episodes(athlete) -> None:
     athlete(TWO_TODAY)
     _two_build_ups()

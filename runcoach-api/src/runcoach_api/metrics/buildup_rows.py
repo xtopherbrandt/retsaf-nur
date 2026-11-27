@@ -30,7 +30,9 @@ every counted week is ``no_strap_1hz`` or ``no_running`` (and there is at least 
 **Resting heart rate** (``resting_hr``) reads the stored daily rows as ``db.list_resting_hr``
 returns them (``day`` as ``YYYY-MM-DD`` text, the watch's local day as F036 stores it). Only
 ``settled`` rows count. One value per distinct day: the median of that day's settled
-``garmin_day_bpm`` (two watches on one day give one value). ``first`` is the median of the day
+``garmin_day_bpm`` (two watches on one day give one value). A ``garmin_day_bpm`` that is not a
+finite number (``finite``: None, a bool, text, NaN or infinity, which the nullable column or a
+write from outside the app can hold) is no value for its day. ``first`` is the median of the day
 values over start..start + 13 and ``last`` over peak - 13..peak, each with ``days``, the number of
 distinct days it holds; under 7 days a window is ``too_few_days`` with its count and no ``bpm``.
 With ``rows_in_store`` 0 (no row in the store at all) both windows are ``no_rows``. A window is
@@ -131,12 +133,17 @@ def cost_of_work(weeks: Iterable[Mapping[str, Any]], start: date, peak: date) ->
 
 
 def _day_values(rows: Iterable[Mapping[str, Any]]) -> dict[date, float]:
-    """One value per day: the median of the day's settled rows."""
-    by_day: dict[date, list[float]] = {}
+    """One value per day: the median of the day's settled rows whose bpm is a finite number."""
+    by_day: dict[date, list[Any]] = {}
     for row in rows:
         if row["state"] == SETTLED:
             by_day.setdefault(date.fromisoformat(row["day"]), []).append(row["garmin_day_bpm"])
-    return {day: statistics.median(values) for day, values in by_day.items()}
+    values: dict[date, float] = {}
+    for day, readings in by_day.items():
+        numbers = [bpm for reading in readings if (bpm := finite(reading)) is not None]
+        if numbers:
+            values[day] = statistics.median(numbers)
+    return values
 
 
 def _window(values: Mapping[date, float], first: date, last: date) -> dict[str, Any]:
