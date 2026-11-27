@@ -51,7 +51,11 @@ jobs:
         # members' own `dev` groups, and a sync that skipped them would fail
         # loudly at `pytest` rather than quietly -- but stating it beats
         # relying on which groups uv includes by default.
-        run: uv sync --all-packages --all-groups
+        # --extra garmin: runcoach-cli's Garmin tests (test_garmin_adapter.py,
+        # test_sync_hostile.py) import garminconnect and requests at module
+        # level, which only the `garmin` extra installs; without it collection
+        # stops on two import errors and the floor guard sees 2 cases.
+        run: uv sync --all-packages --all-groups --extra garmin
 
       - name: Full test suite
         # Invoked from the synced environment rather than through `uv run`,
