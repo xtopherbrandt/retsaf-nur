@@ -3532,8 +3532,9 @@ def get_buildups(
     request. A race is dated by its start's local day. The races and the ``ended_by`` episodes of
     an ongoing build-up run to today (its ``through``); once it has ended, to the earlier of peak +
     28 days and the day before the next served build-up's start. Load counts running only. No
-    session feature is recomputed and no threshold is read. Computed on read; nothing is written,
-    and nothing reads the report."""
+    session feature is recomputed and no threshold reader runs: the effort label reads the threshold
+    HR saved with each race's load. Computed on read; nothing is written, and nothing reads the
+    report."""
     from_day = _query_since(from_, "from")
     to_day = _query_since(to, "to")
     zone = ZoneInfo(db._load_config_cached().athlete_timezone)
