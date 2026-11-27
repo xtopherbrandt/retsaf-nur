@@ -55,10 +55,12 @@ ago, say), no build-up is listed, `history_provisional` is true and the command 
 history lies in the load chart's first 42 days, which are provisional`. A store with no running at
 all is not provisional: it serves an empty list with `history_provisional` false.
 
-**Options.** `--since DATE` lists the build-ups whose peak is on or after it (2019-01-01 by default)
-and `--until DATE` those whose start is on or before it (today by default); the route's `from` and
-`to` do the same. A build-up that began before `--since` is listed whole. A `--since` after
-`--until`, or an `--until` after today, is refused with the dates named.
+**Options.** `--since DATE` lists the build-ups whose peak is on or after it (by default the earlier
+of 2019-01-01 and `--until`) and `--until DATE` those whose start is on or before it (today by
+default); the route's `from` and `to` do the same. A build-up that began before `--since` is listed
+whole. `--since` picks build-ups by their peak, so an ongoing build-up whose peak is before
+`--since` is not listed. A `--since` after `--until`, or an `--until` after today, is refused with
+the dates named.
 
 **What it cannot see.** Build-ups before 2023 have no cost of work, since the fixed-band values need
 1 Hz chest-strap runs. An ending that is not recorded as an episode (travel, an illness) shows `no

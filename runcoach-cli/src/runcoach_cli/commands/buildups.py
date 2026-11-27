@@ -281,7 +281,11 @@ def _report(body: Any) -> list[str]:
 
 def buildups(
     since: str | None = typer.Option(
-        None, "--since", metavar="DATE", help="YYYY-MM-DD: build-ups whose peak is on or after it (API default 2019-01-01)."
+        None,
+        "--since",
+        metavar="DATE",
+        help="YYYY-MM-DD: build-ups whose peak is on or after it (API default: the earlier of 2019-01-01 "
+        "and --until).",
     ),
     until: str | None = typer.Option(
         None, "--until", metavar="DATE", help="YYYY-MM-DD: build-ups whose start is on or before it (default today)."

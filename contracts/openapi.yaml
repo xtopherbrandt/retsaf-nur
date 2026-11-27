@@ -1168,9 +1168,9 @@ paths:
         whole history with no threshold (the tied band is never read). A session with no saved
         load row, or a weekly refusal, is a 500 with its message; a store fault fails the request.
         A race is dated by its start's local day. The races and the ended_by episodes of an ongoing build-up run to
-        today (its through); once it has ended, to the earlier of peak + 28 days and the day before the next served
-        build-up's start. Load counts running only. No session feature is recomputed and no threshold reader runs:
-        the effort label reads the threshold HR saved with each race's load. Computed on read; nothing is written, and nothing reads the report.
+        today (its through); once it has ended, to the earlier of peak + 28 days and the day before the next
+        build-up's start, whether or not the reply lists it. No session feature is recomputed and no threshold reader
+        runs: the effort label reads the threshold HR saved with each race's load. Load counts running only. Computed on read; nothing is written, and nothing reads the report.
       x-readiness: implemented
       x-owner-spec: "runcoach-api F041"
       x-story: [view-state]
