@@ -3530,9 +3530,10 @@ def get_buildups(
     reading over the whole history with no threshold (the tied band is never read). A session with
     no saved load row, or a weekly refusal, is a 500 with its message; a store fault fails the
     request. A race is dated by its start's local day. The races and the ``ended_by`` episodes of
-    a build-up run to the earlier of peak + 28 days and the day before the next served build-up's
-    start. Load counts running only. No session feature is recomputed and no threshold is read.
-    Computed on read; nothing is written, and nothing reads the report."""
+    an ongoing build-up run to today (its ``through``); once it has ended, to the earlier of peak +
+    28 days and the day before the next served build-up's start. Load counts running only. No
+    session feature is recomputed and no threshold is read. Computed on read; nothing is written,
+    and nothing reads the report."""
     from_day = _query_since(from_, "from")
     to_day = _query_since(to, "to")
     zone = ZoneInfo(db._load_config_cached().athlete_timezone)
@@ -3585,7 +3586,8 @@ def get_buildups(
             continue
         # The next served build-up's (cut) start: one dropped as wholly in a rebuild clamps nothing.
         next_start = found[index + 1].start if index + 1 < len(found) else None
-        end = _buildup_events.window_end(buildup.peak, next_start)
+        # Ongoing: up to today (the athlete's ruling of 2026-11-26); ended: the 28-day window.
+        end = buildup.through if buildup.ongoing else _buildup_events.window_end(buildup.peak, next_start)
         served.append(
             {
                 "start": buildup.start,

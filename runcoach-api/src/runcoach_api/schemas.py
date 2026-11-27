@@ -3292,8 +3292,8 @@ class BuildUpRestingHr(BaseModel):
 
 
 class BuildUpRace(BaseModel):
-    """A running session tagged race dated from the start to the earlier of peak + 28 days and the day
-    before the next build-up's start, from its stored summary (F041 reference section 6)."""
+    """A running session tagged race dated from the start to today while the build-up is ongoing, else to the earlier
+    of peak + 28 days and the day before the next build-up's start, from its stored summary (F041 section 6)."""
 
     date: datetime.date = Field(description="The local date of its start in `athlete_timezone`.")
     name: str | None
@@ -3307,8 +3307,8 @@ class BuildUpRace(BaseModel):
 
 
 class BuildUpEpisode(BaseModel):
-    """An episode `during` a build-up (first day from start to the day before the peak) or in its
-    `ended_by` (from the peak to the earlier of peak + 28 days and the day before the next start)."""
+    """An episode `during` a build-up (first day from start to the day before the peak) or in its `ended_by`
+    (from the peak to today while ongoing, else to the earlier of peak + 28 days and the day before the next start)."""
 
     episode_id: int
     first_day: datetime.date

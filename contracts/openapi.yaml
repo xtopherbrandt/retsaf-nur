@@ -1167,10 +1167,10 @@ paths:
         summaries and saved load bodies. The fixed-band weeks are one weekly reading over the
         whole history with no threshold (the tied band is never read). A session with no saved
         load row, or a weekly refusal, is a 500 with its message; a store fault fails the request.
-        A race is dated by its start's local day. The races and the ended_by episodes of a
-        build-up run to the earlier of peak + 28 days and the day before the next served
-        build-up's start. Load counts running only. No session feature is recomputed and no
-        threshold is read. Computed on read; nothing is written, and nothing reads the report.
+        A race is dated by its start's local day. The races and the ended_by episodes of an ongoing build-up run to
+        today (its through); once it has ended, to the earlier of peak + 28 days and the day before the next served
+        build-up's start. Load counts running only. No session feature is recomputed and no threshold is read.
+        Computed on read; nothing is written, and nothing reads the report.
       x-readiness: implemented
       x-owner-spec: "runcoach-api F041"
       x-story: [view-state]
@@ -5181,7 +5181,7 @@ components:
           description: "Null with a value; `too_few_days` under 7 days; `no_rows` when the store holds no resting heart rate row at all."
     BuildUpRace:
       type: object
-      description: "getBuildups: a running session tagged race dated from the start to the earlier of peak + 28 days and the day before the next build-up's start, from its stored summary (F041 reference section 6)."
+      description: "getBuildups: a running session tagged race dated from the start to today while the build-up is ongoing, else to the earlier of peak + 28 days and the day before the next build-up's start, from its stored summary (F041 reference section 6)."
       required: [date, name, distance_m, duration_s, avg_heart_rate, effort]
       properties:
         date: { type: string, format: date, description: "The local date of its start in athlete_timezone." }
@@ -5195,7 +5195,7 @@ components:
           description: "`real` when the run's HR came from a chest strap and 10 x average HR >= 9 x the threshold HR of its saved load body; `below` when under it; `unknown` without chest-strap HR or a saved threshold HR."
     BuildUpEpisode:
       type: object
-      description: "getBuildups: an episode `during` a build-up (first day from start to the day before the peak) or in its `ended_by` (from the peak to the earlier of peak + 28 days and the day before the next start). The names are the Episode schema's."
+      description: "getBuildups: an episode `during` a build-up (first day from start to the day before the peak) or in its `ended_by` (from the peak to today while the build-up is ongoing, else to the earlier of peak + 28 days and the day before the next start). The names are the Episode schema's."
       required: [episode_id, first_day, cause, body_site]
       properties:
         episode_id: { type: integer }

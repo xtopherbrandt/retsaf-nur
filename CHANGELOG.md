@@ -32,13 +32,15 @@ peak's: it compares the median of the first 4 weeks that have a value with the m
 few weeks`. **Resting HR** is the median over the build-up's first 14 days and over the 14 days up
 to its peak, one value per day from the settled rows, each end needing 7 days or more (`too few days
 (N days)` otherwise). **Races** are the runs tagged race from the start to 28 days after the peak,
-or to the day before the next build-up starts when that is sooner, each served with `date`, `name`,
-`distance_m`, `duration_s`, `avg_heart_rate` and `effort`: `real` when the run's heart rate came
+or to the day before the next build-up starts when that is sooner (while a build-up is ongoing they
+run to today instead, so a race more than 28 days after its peak is listed), each served with
+`date`, `name`, `distance_m`, `duration_s`, `avg_heart_rate` and `effort`: `real` when the run's heart rate came
 from a chest strap and its average is at least 90 % of the threshold heart rate saved with the run's
 load, `below` when it is under, and `unknown` without a chest strap or a saved threshold heart rate.
 **Episodes:** `during` names those that began from the start to the day before the peak, and `ended
-by` those that began from the peak to 28 days after it, with the same next-build-up limit; with none
-it prints `no episode`, or `ongoing` for an ongoing build-up.
+by` those that began from the peak to 28 days after it, with the same next-build-up limit, or to
+today while the build-up is ongoing; with none it prints `no episode`, or `ongoing` for an ongoing
+build-up.
 
 **Once at the top** the command prints `Load counts running only: rides, swims and other sports are
 not in these numbers`: a multi-sport build reads as a lower running build and a cycling block as

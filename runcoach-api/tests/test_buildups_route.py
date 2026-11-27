@@ -36,6 +36,7 @@ Adversarial rows (each is a test below or a case inside one):
 | a store fault in the snapshot | the request fails (500) |
 | a build-up dropped as wholly in a rebuild | clamps nothing: the earlier build-up keeps its 28 days |
 | a race at 23:30 local, the next day in UTC | dated by the local day |
+| an ongoing build-up with a race and an episode at peak + 29 and peak + 35 | listed up to today; once ended, dropped at peak + 29 |
 | no resting-HR rows, no episodes | every row ``no_rows``; ``episodes_recorded`` 0 |
 """
 
@@ -524,6 +525,55 @@ def test_ac3_an_ongoing_build_up_through_the_route(athlete) -> None:
     assert (b["peak"], b["ongoing"], b["through"]) == ("2024-04-14", True, "2024-04-24")
     assert b["ctl_peak"] == ctl["2024-04-14"] and b["ctl_today"] == ctl["2024-04-24"]
     assert [e["episode_id"] for e in b["ended_by"]] == [ended]
+
+
+def test_an_ongoing_build_up_lists_races_and_endings_up_to_today(athlete) -> None:
+    """The athlete's ruling of 2026-11-26, "Up to today": while a build-up is ongoing its races and
+    ``ended_by`` episodes run from their usual start to today (its ``through``); once it has ended,
+    the earlier of peak + 28 and the day before the next build-up's start applies. A plateau held
+    2 below the peak's CTL keeps the build-up ongoing at peak + 40, with a race and an episode at
+    peak + 29 and at peak + 35; the same store read once the fall is confirmed drops all four, and
+    keeps the race at peak + 28."""
+    peak = D(2024, 4, 14)
+    athlete(peak)
+    s = _store()
+    try:
+        s.uncounted(D(2024, 1, 1))
+        s.block(D(2024, 3, 4), peak)
+    finally:
+        s.close()
+    ctl_peak = _ctl()[peak.isoformat()]
+    hold = float(int(ctl_peak) - 2)
+    days = datetime.timedelta
+    s = _store()
+    try:
+        s.block(peak + days(1), peak + days(40), load=hold)
+        s.race(_noon_utc(peak + days(28)), "Peak plus 28", avg_hr=160)
+        s.race(_noon_utc(peak + days(29)), "Peak plus 29", avg_hr=160)
+        s.race(_noon_utc(peak + days(35)), "Peak plus 35", avg_hr=160)
+        e29 = s.episode(peak + days(29), "load_injury", "calf_achilles")
+        e35 = s.episode(peak + days(35), "load_injury", "knee")
+    finally:
+        s.close()
+
+    athlete(peak + days(40))
+    ctl = _ctl()
+    (b,) = _get()["buildups"]
+    print(f"  today=peak+40: peak={b['peak']} ongoing={b['ongoing']} through={b['through']}")
+    print(f"    races={[r['date'] for r in b['races']]} ended_by={[e['first_day'] for e in b['ended_by']]}")
+    assert min(ctl[d] for d in ctl if d > peak.isoformat()) > ctl_peak - 5.0
+    assert (b["peak"], b["ongoing"], b["through"]) == (peak.isoformat(), True, (peak + days(40)).isoformat())
+    assert [r["name"] for r in b["races"]] == ["Peak plus 28", "Peak plus 29", "Peak plus 35"]
+    assert [e["episode_id"] for e in b["ended_by"]] == [e29, e35]
+
+    # No run after peak + 40: the fall is confirmed and the build-up has ended.
+    athlete(peak + days(100))
+    (b,) = _get()["buildups"]
+    print(f"  today=peak+100: peak={b['peak']} ongoing={b['ongoing']} through={b['through']}")
+    print(f"    races={[r['date'] for r in b['races']]} ended_by={[e['first_day'] for e in b['ended_by']]}")
+    assert (b["peak"], b["ongoing"], b["through"]) == (peak.isoformat(), False, None)
+    assert [r["name"] for r in b["races"]] == ["Peak plus 28"]
+    assert b["ended_by"] == []
 
 
 # --- AC5-AC9: one build-up end to end -------------------------------------------------------------

@@ -4,8 +4,9 @@ Pure: imports neither the store nor the configuration nor the web layer. Rows ar
 a ``sqlite3.Row`` and a plain dict are interchangeable; a date field may be a ``datetime.date`` or
 its ``YYYY-MM-DD`` text.
 
-- ``window_end(peak, next_start)``: the last day the build-up's races and endings are read, the
+- ``window_end(peak, next_start)``: the last day an ended build-up's races and endings are read, the
   earlier of peak + 28 days and the day before the next build-up's start (no next start: peak + 28).
+  The route reads an ongoing build-up's to today (its ``through``) instead.
 - ``races(rows, start, end)``: race-tagged running sessions whose local date is in start..end, each
   with its date, name, distance, duration, average HR and ``effort`` (``metrics.real_effort``).
 - ``ended_by(episodes, peak, end)``: every episode whose ``first_day`` is in peak..end (two body
