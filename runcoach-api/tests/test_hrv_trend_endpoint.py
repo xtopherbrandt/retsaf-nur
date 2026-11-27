@@ -1819,16 +1819,14 @@ def _all_scanned_files() -> tuple[Path, ...]:
 #: walk silently matches nothing. What an anchor has to be is asserted rather
 #: than described:
 #: ``test_the_withdrawn_reset_reason_phrasings_are_gone_from_every_live_copy``
-#: fails if an anchor is absent from its file, if it occurs more than once
-#: there, or if it starts before the 98% mark of that file's flattened text
-#: (T115, gap G-C7-17). Measured 2026-09-15 on the layout of that date, the
-#: seven anchors start past 99% of their files and each occurs exactly once --
-#: that is a measurement of one layout on one date and not an invariant, which
-#: is why the two assertions exist. The invariant is the 98% floor with the
-#: uniqueness, and what trips it is a second occurrence of an anchor phrase
-#: earlier in its file, or a truncation dropping the tail past an anchor. An
-#: edit confined to the last two percent after an anchor is not something
-#: these controls can see.
+#: fails if an anchor is absent from its file or occurs more than once there:
+#: the hand-picked anchor says the file still holds this live sentence, and
+#: fails when the file is gutted. That the file was read to its tail is a
+#: separate check, made against a tail derived at test time: the scanned text
+#: ends with the file's last non-blank line (or, when that line is under 20
+#: characters, the last 200 characters of the file), and the scanned text is
+#: the file's whole text flattened, read a second way. A truncating or excising
+#: reader goes red on both, and an append moves the tail with the file.
 #:
 #: Every row is required to exist and to be reached, on every machine. The
 #: last two used to carry a ``committed: False`` flag -- they lived under the
@@ -1857,6 +1855,12 @@ def _all_scanned_files() -> tuple[Path, ...]:
 #: which gained the session features response and its ``SessionFeatures``
 #: component by append-only edits; their old anchors then sat at 83.4% and
 #: 92.3%, and each was moved to the last live sentence of its file's new tail.
+#: A fourth re-anchor followed the build-up report's appends, and a full-suite
+#: gate run was lost to it. The anchors then held a position floor, past 98% of
+#: the flattened text, which every append to these append-only files broke
+#: while no reader was left that could truncate (``_scannable`` excises nothing
+#: since T114). The floor was replaced by the derived tail and the reader pin
+#: described above, so an append no longer reddens an anchor.
 WITHDRAWN_SCAN_ANCHORS = _DECLARATIONS.WITHDRAWN_SCAN_ANCHORS
 
 
@@ -2049,6 +2053,15 @@ def _scannable(path: Path) -> str:
     return _flat(path.read_text(encoding="utf-8"))
 
 
+def _derived_tail(raw: str) -> str:
+    """The file's tail, derived at test time so it moves with every append: its last non-blank
+    line flattened, or its last 200 flattened characters when that line is under 20 characters
+    (a closing bracket, say)."""
+    last_line = next((line for line in reversed(raw.splitlines()) if line.strip()), "")
+    tail = _flat(last_line)
+    return tail if len(tail) >= 20 else _flat(raw)[-200:]
+
+
 def test_the_withdrawn_phrasings_are_gone_from_every_file_the_walk_reaches() -> None:
     """T111 (review cycle 7, gap G-C7-1) read ``RESET_REASON_WITHDRAWN``
     against the two description strings only, so the four sites that actually
@@ -2091,13 +2104,18 @@ def test_the_withdrawn_reset_reason_phrasings_are_gone_from_every_live_copy(path
         f"would be a report over text nothing read: {anchor}"
     )
     assert text.count(flat_anchor) == 1, (
-        f"{path.name}: the anchor occurs {text.count(flat_anchor)} times, so a truncation "
-        f"dropping the tail past the last one still finds an earlier copy: {anchor}"
+        f"{path.name}: the anchor occurs {text.count(flat_anchor)} times, so it no longer names "
+        f"one live sentence: {anchor}"
     )
-    assert text.find(flat_anchor) / len(text) > 0.98, (
-        f"{path.name}: the anchor starts at "
-        f"{text.find(flat_anchor) / len(text):.1%} of the flattened text, not past 98%, so "
-        f"a truncation of the tail can drop live prose and still leave the anchor: {anchor}"
+    raw = path.read_bytes().decode("utf-8")
+    assert text == _flat(raw), (
+        f"{path.name}: the scanned text is not the file's whole text flattened, so the scan "
+        f"reads less than the file holds"
+    )
+    tail = _derived_tail(raw)
+    assert len(tail) >= 20 and text.endswith(tail), (
+        f"{path.name}: the scanned text does not end with the file's own tail, so the scan "
+        f"stopped short of it: {tail[-80:]!r}"
     )
     for withdrawn in WITHDRAWN_SWEPT:
         assert _flat(withdrawn) not in text, (
