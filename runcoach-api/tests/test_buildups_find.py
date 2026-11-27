@@ -192,7 +192,15 @@ def test_days_after_today_are_ignored() -> None:
     assert buildups.find(_series([25.0, 30.0]), D0 - timedelta(days=1)).history_provisional is True
 
 
-def test_episodes_are_accepted() -> None:
-    days = _series([20.0, 25.0, 30.0] + [24.0] * 30)
-    with_episodes = buildups.find(days, _day(32), episodes=())
-    assert _spans(with_episodes) == [(_day(0), _day(2))]
+def test_the_episodes_passed_to_find_cut_its_build_ups() -> None:
+    """``find`` hands its episodes to the rebuild cut: with none the build-up starts at its trough
+    (day 0); an episode rebuilding from before the start and back to normal on day 5 moves the start
+    there (``cut_by``), and the same episode left out moves nothing. The cut rules themselves are
+    ``test_buildups_cut.py``'s."""
+    days = _series([20.0 + i for i in range(21)] + [30.0] * 40)
+    episode = {"episode_id": 7, "first_day": _day(-10), "rebuild_start": _day(-10), "back_to_normal": _day(5)}
+    (plain,) = buildups.find(days, days[-1][0], episodes=()).buildups
+    (cut,) = buildups.find(days, days[-1][0], episodes=[episode]).buildups
+    print(f"  without: {plain.start} cut_by={plain.cut_by}; with: {cut.start} cut_by={cut.cut_by}")
+    assert (plain.start, plain.cut_by) == (_day(0), None)
+    assert (cut.start, cut.peak, cut.cut_by) == (_day(5), _day(20), 7)

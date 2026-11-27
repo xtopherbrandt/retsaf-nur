@@ -390,3 +390,52 @@ def test_the_end_medians_carry_no_float_noise_and_keep_a_midpoint() -> None:
     assert (first["weeks"], last["weeks"]) == (2, 2)
     assert repr(first["hr_bpm"]) == "145.9" and repr(first["ef"]) == "1.3015"
     assert repr(last["hr_bpm"]) == "145.25" and repr(last["ef"]) == "1.3895"
+
+# --- each window edge alone ------------------------------------------------------------------------
+#
+# The edge tests above put a decoy one day outside a window and the edge day inside it in one case,
+# so a window shifted by one day trades the one for the other and the count is unchanged; and their
+# two-watch day sits where its median and its larger reading give the same window median. These
+# cases put each edge alone.
+
+
+def test_the_last_window_ends_on_the_peak() -> None:
+    """Seven days peak - 6 .. peak are seven days in the last window; shifted to peak - 14 ..
+    peak - 1 it would hold six."""
+    rows = [_row(PEAK - timedelta(days=n), 50) for n in range(7)]
+    reply = buildup_rows.resting_hr(rows, START, PEAK, rows_in_store=len(rows))
+    print(f"  {reply['last']}")
+    assert reply["last"] == {"bpm": 50, "days": 7, "unavailable": None}
+
+
+def test_a_two_watch_day_is_the_median_of_its_readings() -> None:
+    """The two-watch day (48 and 52) is the middle of seven day values, so the window's median is
+    that day's value: 50 as the median of its readings, 52 as the larger, 48 as the first."""
+    values = [40, 41, 42, None, 60, 61, 62]
+    rows = []
+    for n, bpm in enumerate(values):
+        day = START + timedelta(days=n)
+        if bpm is None:
+            rows += [_row(day, 48, serial=1), _row(day, 52, serial=2)]
+        else:
+            rows.append(_row(day, bpm))
+    reply = buildup_rows.resting_hr(rows, START, PEAK, rows_in_store=len(rows))
+    print(f"  {reply['first']}")
+    assert reply["first"] == {"bpm": 50, "days": 7, "unavailable": None}
+
+
+def test_a_run_without_load_on_the_start_day_is_counted() -> None:
+    """The window is start .. peak inclusive at both ends; one uncounted run on the start day and
+    one on the peak are two."""
+    days = [_day(START + timedelta(days=n), 20.0 + n, 1 if n in (0, 10) else 0) for n in range(15)]
+    fields = buildup_rows.load_fields(days, START, START + timedelta(days=10))
+    print(f"  {fields}")
+    assert fields["runs_without_load"] == 2
+
+
+def test_an_even_window_serves_its_unrounded_median() -> None:
+    """Eight day values 40 .. 47 have the median 43.5, served as it is."""
+    rows = [_row(START + timedelta(days=n), 40 + n) for n in range(8)]
+    reply = buildup_rows.resting_hr(rows, START, PEAK, rows_in_store=len(rows))
+    print(f"  {reply['first']}")
+    assert reply["first"] == {"bpm": 43.5, "days": 8, "unavailable": None}

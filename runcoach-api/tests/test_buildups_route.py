@@ -862,3 +862,192 @@ def test_nothing_is_written(athlete, isolated_data_dir: Path) -> None:
     after = _fingerprint(isolated_data_dir)
     print(f"  before {before}\n  after  {after}")
     assert after == before
+
+# --- the local day, the ongoing build-up's rows, and the race wiring --------------------------------
+#
+# The runs above all start at 20:00 UTC, 12:00 or 13:00 local, so none of them tells the local day
+# from the UTC day; the first three cases put a run where the two differ. Each case below goes red
+# when the route passes UTC (the chart, the weekly view, today), stops the weekly view before
+# today's week, reads an ongoing build-up's rows past its peak, compares ``from`` with ``through``,
+# lets ``to`` move a window end, or judges every race by one threshold.
+
+
+def _at(day: datetime.date, hour: int) -> datetime.datetime:
+    return datetime.datetime(day.year, day.month, day.day, hour, 0, tzinfo=datetime.UTC)
+
+
+def test_the_load_chart_is_dated_by_the_athletes_local_day(athlete) -> None:
+    """Runs at 06:00 UTC are 22:00/23:00 the evening before in Vancouver, so the trough and peak
+    are the local days, one day before the UTC days."""
+    athlete(D(2024, 6, 1))
+    s = _store()
+    try:
+        s.uncounted(D(2024, 1, 1))
+        day = D(2024, 3, 5)
+        while day <= D(2024, 4, 15):
+            s.session(_at(day, 6), value=LOAD)
+            day += datetime.timedelta(days=1)
+    finally:
+        s.close()
+    (b,) = _get(**{"from": "2024-01-01"})["buildups"]
+    print(f"  served {b['start']}..{b['peak']} ongoing={b['ongoing']}")
+    assert (b["start"], b["peak"]) == ("2024-03-03", "2024-04-14")
+
+
+def test_the_cost_of_work_weeks_are_local_weeks(athlete) -> None:
+    """A valued run at 06:00 UTC on Monday 2024-04-15 is Sunday 2024-04-14 in Vancouver, the peak's
+    own week (Monday 2024-04-08), so it is counted; by UTC it would fall in the week after the peak."""
+    athlete(D(2024, 6, 1))
+    s = _store()
+    try:
+        s.uncounted(D(2024, 1, 1))
+        carriers = s.block(D(2024, 3, 4), D(2024, 4, 14))
+        s.response(carriers[D(2024, 3, 12)], 140.0, 1.30)
+        s.response(carriers[D(2024, 3, 26)], 144.0, 1.34)
+        late = s.session(_at(D(2024, 4, 15), 6), value=0.0)
+        s.response(late, 150.0, 1.40)
+    finally:
+        s.close()
+    (b,) = _get(**{"from": "2024-01-01"})["buildups"]
+    cost = b["cost_of_work"]
+    print(f"  {b['start']}..{b['peak']}: {cost}")
+    assert (b["start"], b["peak"]) == ("2024-03-03", "2024-04-14")
+    assert cost["weeks_with_value"] == 3
+    assert (cost["last"]["hr_bpm"], cost["last"]["first_monday"]) == (150.0, "2024-04-08")
+
+
+def test_today_is_the_athletes_local_today(athlete, monkeypatch) -> None:
+    """At 03:00 UTC on 2019-06-02 it is still 2019-06-01 in Vancouver, so ``to`` = 2019-06-02 is
+    after today and refused."""
+    athlete(D(2019, 6, 1))
+    monkeypatch.setattr(main, "_utcnow", lambda: datetime.datetime(2019, 6, 2, 3, 0, tzinfo=datetime.UTC))
+    response = _status(to="2019-06-02")
+    assert response.status_code == 422
+    assert "2019-06-01" in response.text
+
+
+def test_an_ongoing_build_up_counts_the_current_week(athlete) -> None:
+    """Today is Wednesday 2024-04-17 and the build-up peaks today; a valued run on Tuesday
+    2024-04-16 is in the peak's week, which is today's week, and is counted."""
+    today = D(2024, 4, 17)
+    athlete(today)
+    s = _store()
+    try:
+        s.uncounted(D(2024, 1, 1))
+        carriers = s.block(D(2024, 3, 4), today)
+        s.response(carriers[D(2024, 3, 12)], 140.0, 1.30)
+        s.response(carriers[D(2024, 3, 26)], 144.0, 1.34)
+        s.response(carriers[D(2024, 4, 16)], 150.0, 1.40)
+    finally:
+        s.close()
+    (b,) = _get()["buildups"]
+    cost = b["cost_of_work"]
+    print(f"  {b['start']}..{b['peak']} ongoing={b['ongoing']}: {cost}")
+    assert (b["peak"], b["ongoing"]) == ("2024-04-17", True)
+    assert cost["weeks_with_value"] == 3
+    assert (cost["last"]["hr_bpm"], cost["last"]["first_monday"]) == (150.0, "2024-04-15")
+
+
+def test_an_ongoing_build_up_past_its_peak_reads_its_rows_to_the_peak(athlete) -> None:
+    """An ongoing build-up whose fall is not yet past its 21 days (peak 2024-04-14, today
+    2024-04-24) reads its cost-of-work weeks to the peak's Monday and its last resting window over
+    peak - 13 .. peak, not to ``through``. A valued run on Monday 2024-04-22 and ten resting days
+    after the peak at 60 bpm are outside both."""
+    peak, today = D(2024, 4, 14), D(2024, 4, 24)
+    athlete(today)
+    s = _store()
+    try:
+        s.uncounted(D(2024, 1, 1))
+        carriers = s.block(D(2024, 3, 4), peak)
+        s.response(carriers[D(2024, 3, 12)], 140.0, 1.30)
+        s.response(carriers[D(2024, 3, 26)], 144.0, 1.34)
+        after = s.session(_noon_utc(D(2024, 4, 22)), value=0.0)
+        s.response(after, 160.0, 1.50)
+        for n in range(14):
+            s.resting(D(2024, 4, 1) + datetime.timedelta(days=n), 50)
+        for n in range(10):
+            s.resting(D(2024, 4, 15) + datetime.timedelta(days=n), 60)
+    finally:
+        s.close()
+    (b,) = _get()["buildups"]
+    print(f"  {b['peak']} ongoing={b['ongoing']} through={b['through']}: {b['cost_of_work']} {b['resting_hr']}")
+    assert (b["peak"], b["ongoing"], b["through"]) == ("2024-04-14", True, "2024-04-24")
+    assert b["cost_of_work"]["weeks_with_value"] == 2
+    assert b["cost_of_work"]["last"]["hr_bpm"] == 144.0
+    assert b["resting_hr"]["last"] == {"bpm": 50, "days": 14, "unavailable": None}
+
+
+def test_from_reads_the_peak_of_an_ongoing_build_up(athlete) -> None:
+    """An ongoing build-up (peak 2024-04-14, today 2024-04-24) has its peak before ``from`` =
+    2024-04-20, so it is not served, though its ``through`` is after ``from``."""
+    athlete(D(2024, 4, 24))
+    s = _store()
+    try:
+        s.uncounted(D(2024, 1, 1))
+        s.block(D(2024, 3, 4), D(2024, 4, 14))
+    finally:
+        s.close()
+    (b,) = _get()["buildups"]
+    assert (b["peak"], b["ongoing"], b["through"]) == ("2024-04-14", True, "2024-04-24")
+    assert _get(**{"from": "2024-04-20"})["buildups"] == []
+
+
+def test_the_window_end_does_not_depend_on_to(athlete) -> None:
+    """Two build-ups, the second starting eight days after the first's peak (2022-06-30), and a race
+    on 2022-07-12, after the second's start and inside the first's peak + 28. With ``to`` before the
+    second's start only the first is served, and its race window still ends the day before the
+    second's start: the race is not the first's."""
+    athlete(D(2022, 12, 1))
+    p1 = D(2022, 6, 30)
+    s = _store()
+    try:
+        s.uncounted(D(2022, 1, 3))
+        s.block(D(2022, 6, 1), p1)
+        s.block(p1 + datetime.timedelta(days=9), p1 + datetime.timedelta(days=16), load=130.0)
+        s.race(_noon_utc(p1 + datetime.timedelta(days=12)), "After the next start", avg_hr=160)
+    finally:
+        s.close()
+    every = _get(**{"from": "2022-01-01"})
+    assert _spans(every) == [("2022-05-31", "2022-06-30"), ("2022-07-08", "2022-07-16")]
+    (b1,) = _get(**{"from": "2022-01-01", "to": "2022-07-01"})["buildups"]
+    print(f"  to=2022-07-01: {b1['start']}..{b1['peak']} races={b1['races']}")
+    assert b1["races"] == []
+
+
+def test_each_race_is_judged_by_its_own_saved_threshold(athlete) -> None:
+    """Two races with different saved threshold HRs: 153 against 170 is real and 160 against 180 is
+    below. Judged by the latest race's threshold (180), the first would be below."""
+    athlete(D(2023, 8, 1))
+    s = _store()
+    try:
+        s.uncounted(D(2023, 1, 2))
+        s.block(D(2023, 3, 6), D(2023, 5, 14))
+        s.race(_noon_utc(D(2023, 4, 10)), "Early 10k", avg_hr=153, threshold=170)
+        s.race(_noon_utc(D(2023, 5, 1)), "Later 10k", avg_hr=160, threshold=180)
+    finally:
+        s.close()
+    (b,) = _get(**{"from": "2023-01-01"})["buildups"]
+    print(f"  {[(r['name'], r['avg_heart_rate'], r['effort']) for r in b['races']]}")
+    assert [(r["name"], r["effort"]) for r in b["races"]] == [("Early 10k", "real"), ("Later 10k", "below")]
+
+
+def test_a_non_finite_race_summary_is_served_null(athlete) -> None:
+    """A race whose stored summary holds NaN and infinity is served with nulls, not a 500."""
+    athlete(D(2023, 8, 1))
+    s = _store()
+    try:
+        s.uncounted(D(2023, 1, 2))
+        s.block(D(2023, 3, 6), D(2023, 5, 14))
+        race = s.race(_noon_utc(D(2023, 4, 10)), "Odd 10k", avg_hr=153)
+        with s.conn:
+            s.conn.execute(
+                "UPDATE sessions SET summary = ? WHERE session_id = ?",
+                ('{"distance_m": Infinity, "duration_s": 2400.0, "avg_heart_rate": NaN}', race),
+            )
+    finally:
+        s.close()
+    response = _status(**{"from": "2023-01-01"})
+    assert response.status_code == 200
+    (b,) = response.json()["buildups"]
+    (r,) = b["races"]
+    assert (r["distance_m"], r["duration_s"], r["avg_heart_rate"]) == (None, 2400.0, None)
