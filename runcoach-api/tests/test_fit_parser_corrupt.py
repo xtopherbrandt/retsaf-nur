@@ -153,15 +153,18 @@ def test_a_date_time_past_year_9999_says_date_time_on_linux(monkeypatch) -> None
     assert "year 36832 is out of range" in response.text
 
 
+@pytest.mark.parametrize("wording", ["year {} is out of range", "year must be in 1..9999, not {}"],
+                         ids=["to-py3.13", "py3.14-on"])
 @pytest.mark.parametrize("year", ["36832", "-32873", "0", "10000"])
-def test_every_year_range_message_says_date_time(monkeypatch, year) -> None:
-    """CPython on Linux names a year either side of 1..9999, a negative one included."""
+def test_every_year_range_message_says_date_time(monkeypatch, year, wording) -> None:
+    """CPython on Linux names a year either side of 1..9999, a negative one included, in the
+    wording of Python 3.13 and earlier or of 3.14 on (both printed by a Linux run)."""
 
     class _Refuses(datetime.datetime):
         @classmethod
         def fromtimestamp(cls, t, tz=None):  # type: ignore[override]
             if t > 253402300799:
-                raise ValueError(f"year {year} is out of range")
+                raise ValueError(wording.format(year))
             return datetime.datetime.fromtimestamp(t, tz)
 
     monkeypatch.setattr(

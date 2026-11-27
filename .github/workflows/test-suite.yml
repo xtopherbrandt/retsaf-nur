@@ -60,7 +60,18 @@ jobs:
       - name: Full test suite
         # Invoked from the synced environment rather than through `uv run`,
         # which would re-resolve the venv to a single package.
-        run: .venv/bin/pytest -q -p no:cacheprovider --junitxml=pytest-report.xml
+        # Deselected here, by name: the tests that read the Shipyard data dir, which is
+        # machine-local and never on a runner. They fail rather than skip without it, by design, so
+        # a laptop missing it is told; on a runner that failure says nothing about the code, and
+        # every local full run still runs them.
+        run: >-
+          .venv/bin/pytest -q -p no:cacheprovider --junitxml=pytest-report.xml
+          --deselect runcoach-api/tests/test_research00_citations_resolve.py::test_every_matching_file_is_classified_live_or_record
+          --deselect runcoach-api/tests/test_research00_citations_resolve.py::test_root_citations_are_listed_migrated_and_resolve
+          --deselect runcoach-api/tests/test_research00_citations_resolve.py::test_every_citation_row_is_valid
+          --deselect runcoach-api/tests/test_research00_citations_resolve.py::test_the_sites_directory_is_a_citation_record_and_no_csv_is_live
+          --deselect runcoach-api/tests/test_hrv25_population.py::test_hrv_25_population_is_counted_and_does_not_grow
+          --deselect runcoach-api/tests/test_hrv25_population.py::test_the_rowdir_was_measured_against_the_module_the_provenance_pins
 
       - name: Walk-verdict checker
         # T134 -- T127's AST check (each of F005's three long walks asserts a

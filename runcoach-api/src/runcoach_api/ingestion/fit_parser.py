@@ -41,8 +41,9 @@ from runcoach_api.ingestion.exceptions import (
 _FIT_MAGIC = b".FIT"
 _MAGIC_OFFSET = 8
 
-# datetime's refusal of a year outside 1..9999, e.g. 'year 36832 is out of range'.
-_YEAR_OUT_OF_RANGE = re.compile(r"year -?\d+ is out of range")
+# datetime's refusal of a year outside 1..9999: 'year 36832 is out of range' up to Python 3.13,
+# 'year must be in 1..9999, not 36832' from Python 3.14 on.
+_YEAR_OUT_OF_RANGE = re.compile(r"year -?\d+ is out of range|year must be in 1\.\.9999, not -?\d+")
 
 # Ceiling on ``record`` messages accepted from a single FIT file.
 #
