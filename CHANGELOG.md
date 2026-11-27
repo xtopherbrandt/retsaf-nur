@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-11-26 through 2026-11-27 — Sprint 031: Build-up report, and the full suite in parallel
+
 ### Build-up report: `runcoach buildups` and `GET /metrics/buildups`
 
 F041: `runcoach buildups` prints each training build-up since 2019, oldest first: how far the load

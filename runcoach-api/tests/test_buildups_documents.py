@@ -74,6 +74,18 @@ def _section() -> str:
     return text[start : min(ends) if ends else len(text)]
 
 
+#: The ``## `` heading a release entry may sit under: Unreleased, or the dated heading the release
+#: gives it ("## 2026-11-26 through 2026-11-27 — Sprint 031: ...").
+RELEASE_HEADING = re.compile(r"## (Unreleased|\d{4}-\d{2}-\d{2}( through \d{4}-\d{2}-\d{2})? — Sprint \d{3}: .+)")
+
+
+def _release_heading() -> str:
+    """The ``## `` heading that holds the feature's section: the last one before its ``### ``."""
+    text = CHANGELOG.read_text(encoding="utf-8")
+    before = text[: text.index(HEADING)]
+    return before[before.rindex("\n## ") + 1 :].splitlines()[0]
+
+
 def _unreleased() -> str:
     text = CHANGELOG.read_text(encoding="utf-8")
     start = text.index("## Unreleased")
@@ -96,7 +108,9 @@ def _note_line(path: Path, heading: str, next_heading: str) -> tuple[str, str]:
 
 
 def test_the_changelog_names_the_route_and_the_command():
-    assert HEADING in _unreleased()
+    heading = _release_heading()
+    print(f"  under: {heading}")
+    assert RELEASE_HEADING.fullmatch(heading), heading
     section = _flat(_section())
     print(f"  section: {len(section)} characters")
     assert "`runcoach buildups` prints each training build-up since 2019, oldest first" in section
