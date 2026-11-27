@@ -3351,7 +3351,8 @@ class BuildUps(BaseModel):
 
     buildups: list[BuildUp]
     history_provisional: bool = Field(
-        description="True when the whole history lies in the load chart's first 42 days (provisional)."
+        description="True when the load chart holds 1 to 42 days, all of them provisional (its first 42 days); "
+        "false for a store with no chart days, and when the chart holds more than 42 days."
     )
     episodes_recorded: int = Field(description="The episodes in the store; 0 when none is recorded.")
     resting_hr_rows: int = Field(description="The resting heart rate rows in the store; 0 when none is stored.")

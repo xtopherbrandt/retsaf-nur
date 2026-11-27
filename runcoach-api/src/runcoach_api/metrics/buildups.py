@@ -7,7 +7,8 @@ suites drive it with hand-built series.
 
 **Input.** ``days`` is a sequence of ``(date, ctl)`` pairs, oldest first, one per local day, from
 the first day after the chart's provisional span. Days after ``today`` are ignored. With no day
-left, nothing is found and ``history_provisional`` is true.
+left, nothing is found and ``history_provisional`` is true (the route serves false when the chart
+holds no day at all).
 
 **The rules** (every edge an exact compare on the stored floats, no rounding):
 
