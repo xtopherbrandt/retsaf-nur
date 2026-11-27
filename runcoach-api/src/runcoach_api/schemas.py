@@ -3251,9 +3251,9 @@ class BuildUpCostValue(BaseModel):
 
     hr_bpm: float = Field(
         description="The median of the weeks' heart rate at 4:45-5:15/km (each week as `GET /metrics/response` "
-        "serves it, to 0.1), not rounded again."
+        "serves it, to 0.1), to 2 decimals: a midpoint such as 145.25 is kept, float noise is not."
     )
-    ef: float = Field(description="The median of the weeks' efficiency factor at the band (each to 0.001).")
+    ef: float = Field(description="The median of the weeks' efficiency factor at the band (each to 0.001), to 4 decimals.")
     weeks: int = Field(description="The valued weeks counted: min(4, n // 2) of the n weeks with a value.")
     first_monday: datetime.date = Field(description="The Monday of the first week counted.")
     last_monday: datetime.date = Field(description="The Monday of the last week counted.")

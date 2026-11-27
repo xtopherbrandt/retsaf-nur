@@ -20,8 +20,9 @@ weeks counted are those whose ``week_start`` is from the Monday of ``start`` to 
 numbers (``finite``), so a null or a NaN week has none. With n valued weeks and n >= 2, k is
 min(4, n // 2): ``first`` holds the medians of the first k valued weeks' two figures (``hr_bpm``
 and ``ef``) and ``last`` those of the last k, each with ``weeks`` (k) and its ``first_monday`` and ``last_monday`` as ISO
-text; the medians are of the values as ``weekly`` serves them (HR to 0.1, EF to 0.001) and are not
-rounded again. With n < 2 both are None and ``unavailable`` is the reason, from the counted weeks'
+text; the medians are of the values as ``weekly`` serves them (HR to 0.1, EF to 0.001), served to
+2 and 4 decimals: a median of two weeks keeps its true midpoint (145.25) and loses the float noise of
+the sum (145.89999999999998 is 145.9). With n < 2 both are None and ``unavailable`` is the reason, from the counted weeks'
 own ``reason.kind``: ``not_saved`` when any counted week is ``not_saved``; ``no_strap_weeks`` when
 every counted week is ``no_strap_1hz`` or ``no_running`` (and there is at least one); otherwise
 ``too_few_weeks``. ``weeks_with_value`` is n either way.
@@ -54,6 +55,10 @@ STEEPEST_SPAN_DAYS = 7
 MAX_END_WEEKS = 4
 #: Fewer valued weeks than this and the cost of work is unavailable.
 MIN_VALUED_WEEKS = 2
+#: The decimals an end's medians are served to: one more than the weekly figures (HR to 0.1, EF to
+#: 0.001), so a median of two weeks keeps its true midpoint and loses only the float noise of the sum.
+HR_DECIMALS = 2
+EF_DECIMALS = 4
 #: The weekly reasons a strapless build-up's weeks carry (``response_weeks`` "The reason").
 STRAPLESS_KINDS = ("no_strap_1hz", "no_running")
 #: Each resting heart rate window covers this many days, and needs this many distinct days.
@@ -87,8 +92,8 @@ def _week_value(week: Mapping[str, Any]) -> tuple[float, float] | None:
 
 def _end(valued: Sequence[tuple[str, tuple[float, float]]]) -> dict[str, Any]:
     return {
-        "hr_bpm": statistics.median(value[0] for _, value in valued),
-        "ef": statistics.median(value[1] for _, value in valued),
+        "hr_bpm": round(statistics.median(value[0] for _, value in valued), HR_DECIMALS),
+        "ef": round(statistics.median(value[1] for _, value in valued), EF_DECIMALS),
         "weeks": len(valued),
         "first_monday": valued[0][0],
         "last_monday": valued[-1][0],

@@ -362,3 +362,20 @@ def test_ac7_an_empty_store_is_no_rows() -> None:
     # Rows in the store but none in a window: too few days, with 0.
     elsewhere = buildup_rows.resting_hr([_row(date(2020, 1, 1), 50)], START, PEAK, rows_in_store=1)
     assert elsewhere["first"] == {"bpm": None, "days": 0, "unavailable": "too_few_days"}
+
+
+def test_the_end_medians_carry_no_float_noise_and_keep_a_midpoint() -> None:
+    """The median of two 0.1 HR values (or two 0.001 EF values) is a float sum halved: 145.7 and
+    146.1 give 145.89999999999998, and 1.301 and 1.302 give 1.3014999999999999. Each end's
+    ``hr_bpm`` is served to 2 decimals and its ``ef`` to 4, so the noise goes and a true midpoint
+    (145.25 from 145.2 and 145.3, 1.3015, 1.3895) stays."""
+    figures = [(145.7, 1.301), (146.1, 1.302), (145.2, 1.389), (145.3, 1.390)]
+    sessions = [_valued(f"m{n}", _monday(n) + timedelta(days=1), hr, ef) for n, (hr, ef) in enumerate(figures)]
+    weeks = _weeks(sessions, _monday(0), _monday(3) + timedelta(days=6))
+    assert [w["hr_at_reference_bpm"] for w in weeks] == [145.7, 146.1, 145.2, 145.3]
+    cost = buildup_rows.cost_of_work(weeks, _monday(0), _monday(3) + timedelta(days=2))
+    first, last = cost["first"], cost["last"]
+    print(f"  first {first['hr_bpm']!r} {first['ef']!r}  last {last['hr_bpm']!r} {last['ef']!r}")
+    assert (first["weeks"], last["weeks"]) == (2, 2)
+    assert repr(first["hr_bpm"]) == "145.9" and repr(first["ef"]) == "1.3015"
+    assert repr(last["hr_bpm"]) == "145.25" and repr(last["ef"]) == "1.3895"
