@@ -15,6 +15,7 @@ dependencies = [
     # without this, `zoneinfo.available_timezones()` is empty and every
     # `athlete_timezone` is unresolvable.
     "tzdata>=2026.3",
+    "defusedxml>=0.7.1",
 ]
 
 [project.scripts]
