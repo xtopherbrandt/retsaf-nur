@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-11-29 through 2026-11-30 — Sprint 032: A goal race's course, the response-rules pin, and the build-up report's leftovers
+
 `runcoach buildups`: a resting-HR window with no stored reading at all now prints
 `no resting HR stored for these days` instead of `too few days (0 days)`; a window with 1 to 6 days
 keeps `too few days (N days)`. Days synced before the API read resting HR stay empty, because `sync`
