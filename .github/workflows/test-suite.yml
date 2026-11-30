@@ -64,8 +64,11 @@ jobs:
         # machine-local and never on a runner. They fail rather than skip without it, by design, so
         # a laptop missing it is told; on a runner that failure says nothing about the code, and
         # every local full run still runs them.
+        # -n auto -rfE: xdist spreads the suite over the runner's cores (the serial run took
+        # about 34 minutes), and -rfE names every failure and error in the summary. The merged
+        # junit report keeps the counts and classnames the floor guard below reads.
         run: >-
-          .venv/bin/pytest -q -p no:cacheprovider --junitxml=pytest-report.xml
+          .venv/bin/pytest -n auto -rfE -q -p no:cacheprovider --junitxml=pytest-report.xml
           --deselect runcoach-api/tests/test_research00_citations_resolve.py::test_every_matching_file_is_classified_live_or_record
           --deselect runcoach-api/tests/test_research00_citations_resolve.py::test_root_citations_are_listed_migrated_and_resolve
           --deselect runcoach-api/tests/test_research00_citations_resolve.py::test_every_citation_row_is_valid
