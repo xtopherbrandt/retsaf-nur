@@ -2605,8 +2605,9 @@ Determinant = Annotated[
 # ---------------------------------------------------------------------------
 
 GOAL_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
-GOAL_NOT_MODELLED = "course profile and conditions are not modelled yet"
-"""The 422 message for a `course_elevation` or `environment` that is not null (F032 reference section 2)."""
+GOAL_NOT_MODELLED = "a course is attached with PUT /goal/course; conditions are not modelled yet"
+"""The 422 message for a `course_elevation` or `environment` that is not null (F032 reference section 2;
+F042 reference section 5)."""
 
 
 def _goal_not_modelled(value: object) -> None:
@@ -2688,6 +2689,21 @@ class GoalPreviewInput(BaseModel):
     target_time_s: float | None = Field(
         None, strict=True, allow_inf_nan=False, gt=0, description="The athlete's goal finish time in seconds, or null."
     )
+    course_id: str | None = Field(
+        None,
+        strict=True,
+        min_length=1,
+        description="A stored course to project on (F042); an unknown id is a 404 `course_not_found`, a course "
+        "more than 5 % off the race distance a 422 `course_length_mismatch`. Nothing is written.",
+    )
+
+
+class GoalCourseInput(BaseModel):
+    """The body of `PUT /goal/course`: the stored course to attach to the active goal (F042)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    course_id: str = Field(strict=True, min_length=1, description="A course's id, as `GET /courses` serves it.")
 
 
 class GoalRace(BaseModel):
@@ -2829,6 +2845,32 @@ class PaceTargetParameters(BaseModel):
     tie_slack: float
 
 
+class PaceTargetCourse(BaseModel):
+    """The course a projection was read on (F042 reference sections 3 and 5): the stored course's
+    figures, how it was fitted to the race distance `D` (`stretch = D / length_m - 1`, `d_eq_m =
+    hill_ratio * D`, the distance the line was read at) and what its hills add against the
+    projection at `D` with no course."""
+
+    course_id: str
+    name: str
+    source: Literal["gpx", "run"]
+    length_m: float = Field(description="The course's own length, `L`.")
+    stretch: float = Field(description="`D / L - 1`: how far the course was stretched (negative: shortened) to the race distance.")
+    climb_m: float
+    descent_m: float
+    net_elevation_m: float
+    hill_ratio: float = Field(description="`r`, the GAP-equivalent distance per metre of course.")
+    d_eq_m: float = Field(description="`r * D`, the distance the fitted line and its interval were read at.")
+    interpolated_fraction: float
+    clamped_fraction: float
+    hills_add_s: float | None = Field(
+        description="The course time minus the projection at `D` with no course; null when either is unavailable."
+    )
+    hills_add_fraction: float | None = Field(
+        description="`hills_add_s` over the projection with no course, a fraction; null when either is unavailable."
+    )
+
+
 class PaceTarget(BaseModel):
     """`POST /goal/preview` 200 and `GoalContract.target`: the projected finish over the goal
     distance from the races F029 used at the instant, by the fitted line when they clear F029's bar
@@ -2855,11 +2897,15 @@ class PaceTarget(BaseModel):
     provenance: GoalProvenance
     leave_one_out: GoalLeaveOneOutSet | None = Field(description="Null on route `closest_race` and when unavailable.")
     effort_note: None = Field(description="Always null: no effort note is composed.")
-    assumptions: list[str] = Field(description="The defaults the projection assumes, in the reference's order.")
+    assumptions: list[str] = Field(
+        description="The defaults the projection assumes, in the reference's order; with a course, "
+        "`hills_by_grade_only` replaces `flat_course` in first place."
+    )
     parameters: PaceTargetParameters
     gap_to_goal: None = Field(
         description="Always null: the determinant breakdown is not modelled; the goal time's gap is `goal_time_gap`."
     )
+    course: PaceTargetCourse | None = Field(description="The course the projection was read on; null without one (flat).")
 
 
 class GoalContract(BaseModel):
@@ -2874,6 +2920,10 @@ class GoalContract(BaseModel):
     status: Literal["active", "completed"]
     created_at: datetime.datetime = Field(description="The UTC instant the goal was set.")
     target: PaceTarget = Field(description="The projection at the instant used (`as_of`, else now); not stored.")
+    course_carried: bool | None = Field(
+        description="On a `PUT /goal` re-set: true when the old goal's course was kept (the same race date and "
+        "distance), false when it was dropped; null when the old goal had no course, and on every other route."
+    )
 
 
 # ---------------------------------------------------------------------------

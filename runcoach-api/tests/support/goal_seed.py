@@ -246,7 +246,7 @@ def _install_zone(isolated_data_dir: Path, monkeypatch, name: str) -> None:
 # ---------------------------------------------------------------------------
 
 _LONG_NAME = "x" * 201
-_NOT_MODELLED = "course profile and conditions are not modelled yet"
+_NOT_MODELLED = "a course is attached with PUT /goal/course; conditions are not modelled yet"
 BAD_INPUTS = [
     ("distance_zero", '{"race": {"distance_m": 0}}', "distance_m", None),
     ("distance_negative", '{"race": {"distance_m": -21097.5}}', "distance_m", None),

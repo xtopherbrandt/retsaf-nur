@@ -2325,6 +2325,7 @@ from runcoach_api.schemas import (
     GoalConfidence,
     GoalContract,
     GoalContractInput,
+    GoalCourseInput,
     GoalLeaveOneOut,
     GoalLeaveOneOutSet,
     GoalNewestRace,
@@ -2334,6 +2335,7 @@ from runcoach_api.schemas import (
     GoalRaceUsed,
     GoalTimeGap,
     PaceTarget,
+    PaceTargetCourse,
     PaceTargetInterval,
     PaceTargetParameters,
     PaceTargetValue,
@@ -2404,14 +2406,23 @@ def _pace_target(
     target_time_s: float | None,
     names: Mapping[str, str | None],
     fitness_now: float | None,
+    course: Mapping | None = None,
 ) -> PaceTarget:
     """The response for one request: ``pace_target.project`` over the races behind F029's efforts
     (re-fitted there, so the bar is decided on them), then the label, the fitness context and the
     goal-time gap beside it. The goal time goes into ``project`` so a gap that is not finite is
-    ``projection_not_finite``; ``goal_time_gap`` itself screens nothing."""
+    ``projection_not_finite``; ``goal_time_gap`` itself screens nothing.
+
+    With a stored ``course`` (F042 reference section 3) the line is read at ``D_eq = r * D`` and the
+    pace stays over ``D``; a second projection at ``D`` with no course gives what the hills add, and
+    the assumptions lead with ``hills_by_grade_only``. The caller has checked the course's length."""
     estimate = at.estimate
     races = [pace_target.Race.from_effort(effort) for effort in estimate.efforts]
-    projection = pace_target.project(races, estimate, race.distance_m, target_time_s=target_time_s)
+    line_distance_m = None if course is None else course["hill_ratio"] * race.distance_m
+    projection = pace_target.project(
+        races, estimate, race.distance_m, target_time_s=target_time_s, line_distance_m=line_distance_m
+    )
+    served_course = None if course is None else _course_on_target(course, race.distance_m, projection, races, estimate)
     fitness = pace_target.fitness_context(races, fitness_now)
     confidence = pace_target.label(projection, races, below_one=estimate.below_one, fitness=fitness)
     gap = pace_target.goal_time_gap(projection, target_time_s)
@@ -2479,13 +2490,79 @@ def _pace_target(
         ),
         leave_one_out=leave_one_out,
         effort_note=None,
-        assumptions=list(pace_target.assumptions()),
+        assumptions=list(pace_target.assumptions(course=course is not None)),
         parameters=PaceTargetParameters(**dict(projection.parameters)),
         gap_to_goal=None,
+        course=served_course,
     )
 
 
-@app.post("/goal/preview", response_model=PaceTarget, operation_id="previewGoal", tags=["Goal"])
+def _course_on_target(
+    course: Mapping,
+    distance_m: float,
+    projection: pace_target.Projection,
+    races: list[pace_target.Race],
+    estimate: riegel_b.RiegelEstimate,
+) -> PaceTargetCourse:
+    """``PaceTarget.course`` (F042 reference section 5): the stored figures, the stretch ``D / L -
+    1``, ``d_eq_m = r * D``, and the course time against the projection at ``D`` with no course
+    (null when either is unavailable)."""
+    flat = pace_target.project(races, estimate, distance_m)
+    hills_add_s = hills_add_fraction = None
+    if projection.time_s is not None and flat.time_s is not None:
+        hills_add_s = projection.time_s - flat.time_s
+        hills_add_fraction = hills_add_s / flat.time_s
+    return PaceTargetCourse(
+        course_id=course["id"],
+        name=course["name"],
+        source=course["source"],
+        length_m=course["length_m"],
+        stretch=distance_m / course["length_m"] - 1,
+        climb_m=course["climb_m"],
+        descent_m=course["descent_m"],
+        net_elevation_m=course["net_elevation_m"],
+        hill_ratio=course["hill_ratio"],
+        d_eq_m=course["hill_ratio"] * distance_m,
+        interpolated_fraction=course["interpolated_fraction"],
+        clamped_fraction=course["clamped_fraction"],
+        hills_add_s=hills_add_s,
+        hills_add_fraction=hills_add_fraction,
+    )
+
+
+MAX_LENGTH_MISMATCH = 0.05
+"""F042 reference section 1's ``max_length_mismatch``: a course more than 5 % off the goal distance is
+refused (``abs(L / D - 1) > 0.05 * (1 + 1e-9)``)."""
+
+
+def _goal_course(conn: sqlite3.Connection, course_id: str, distance_m: float) -> dict:
+    """The stored course ``course_id`` checked against the race distance: 404 ``course_not_found``
+    for an unknown id, 422 ``course_length_mismatch`` naming both lengths when it is more than 5 %
+    off (F042 reference section 3)."""
+    course = db.read_course(conn, course_id)
+    if course is None:
+        raise HTTPException(404, "course_not_found")
+    length_m = course["length_m"]
+    if abs(length_m / distance_m - 1) > MAX_LENGTH_MISMATCH * (1 + 1e-9):
+        raise HTTPException(
+            422,
+            {
+                "code": "course_length_mismatch",
+                "message": f"the course is {length_m:.1f} m against the race's {distance_m:.1f} m, more than 5 % off",
+                "length_m": length_m,
+                "distance_m": distance_m,
+            },
+        )
+    return course
+
+
+@app.post(
+    "/goal/preview",
+    response_model=PaceTarget,
+    operation_id="previewGoal",
+    tags=["Goal"],
+    responses={404: {"description": 'An unknown `course_id`: `{"detail": "course_not_found"}`.'}},
+)
 def preview_goal(body: GoalPreviewInput, as_of: str | None = Query(None)) -> PaceTarget:
     """The projection for a proposed goal, nothing stored (F032 reference sections 2, 5 and 6).
 
@@ -2516,7 +2593,10 @@ def preview_goal(body: GoalPreviewInput, as_of: str | None = Query(None)) -> Pac
     race = GoalRace(date=race_date.isoformat(), distance_m=body.race.distance_m, name=body.race.name)
     conn = db.get_connection()
     try:
-        return _projection(conn, instant, zone, today, race, body.target_time_s, reference_date=reference_date)
+        course = None if body.course_id is None else _goal_course(conn, body.course_id, race.distance_m)
+        return _projection(
+            conn, instant, zone, today, race, body.target_time_s, reference_date=reference_date, course=course
+        )
     finally:
         conn.close()
 
@@ -2530,6 +2610,7 @@ def _projection(
     target_time_s: float | None,
     *,
     reference_date: datetime.date,
+    course: Mapping | None = None,
 ) -> PaceTarget:
     """The projection every goal route serves: b and the chart at ``instant`` through
     ``_riegel_at`` (its 500 when the chart cannot be built stands), the race names joined by id,
@@ -2537,10 +2618,13 @@ def _projection(
     ``_pace_target``. ``reference_date`` is the caller's: the local date ``_as_of_local_date``
     gave the instant (preview and ``GET /goal``) or today (``PUT /goal``), so the instant's local
     date is never recomputed here. Nothing is written; the caller owns ``conn``, which is left
-    outside any transaction (the state reader rolls its own back)."""
+    outside any transaction (the state reader rolls its own back). ``course`` is a stored course
+    the caller has checked against the race distance, or None."""
     at = _riegel_at(conn, instant, zone, today)
     names = db.read_session_names(conn, [effort.session_id for effort in at.estimate.efforts])
-    return _pace_target(at, instant, zone, race, target_time_s, names, _fitness_now(at.chart, reference_date))
+    return _pace_target(
+        at, instant, zone, race, target_time_s, names, _fitness_now(at.chart, reference_date), course
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2555,9 +2639,16 @@ def _projection(
 # ---------------------------------------------------------------------------
 
 
-def _goal_contract(row: dict, race: GoalRace, target: PaceTarget, reference_date: datetime.date) -> GoalContract:
+def _goal_contract(
+    row: dict,
+    race: GoalRace,
+    target: PaceTarget,
+    reference_date: datetime.date,
+    course_carried: bool | None = None,
+) -> GoalContract:
     """The served goal: the row's id as a string, ``completed`` when the race date is before
-    ``reference_date`` (the local date of the instant the projection is for), else ``active``."""
+    ``reference_date`` (the local date of the instant the projection is for), else ``active``;
+    ``course_carried`` as ``PUT /goal`` decided it, null on every other route."""
     completed = datetime.date.fromisoformat(row["race_date"]) < reference_date
     return GoalContract(
         id=str(row["id"]),
@@ -2566,10 +2657,14 @@ def _goal_contract(row: dict, race: GoalRace, target: PaceTarget, reference_date
         status="completed" if completed else "active",
         created_at=row["created_at"],
         target=target,
+        course_carried=course_carried,
     )
 
 
-@app.put("/goal", response_model=GoalContract, operation_id="setGoal", tags=["Goal"])
+_GOAL_CHANGED = {409: {"description": 'The active goal changed meanwhile: `{"detail": "goal_changed"}`; nothing is stored.'}}
+
+
+@app.put("/goal", response_model=GoalContract, operation_id="setGoal", tags=["Goal"], responses=_GOAL_CHANGED)
 def set_goal(body: GoalContractInput) -> GoalContract:
     """Store the goal race as the active one and serve it with its projection (F032 AC1 and AC2,
     reference sections 2 and 6).
@@ -2581,6 +2676,12 @@ def set_goal(body: GoalContractInput) -> GoalContract:
     short ``BEGIN IMMEDIATE`` with ``created_at`` the same instant. A projection that raises (the
     chart's 500 for a running session with no saved load row) never reaches the write. The stored
     row never carries the projection or the status: both are recomputed on every read.
+
+    The course (F042 reference section 5): the snapshot reads the active goal and its course; the
+    course carries over when ``race.date`` and ``race.distance_m`` both equal the active goal's
+    (``course_carried`` true, the projection on the course), else it is dropped (false); null when
+    the old goal had none. The write re-reads the active row; when it is no longer the row the
+    snapshot read, 409 ``goal_changed`` and nothing is stored.
     """
     config = db._load_config_cached()
     zone = ZoneInfo(config.athlete_timezone)
@@ -2596,18 +2697,30 @@ def set_goal(body: GoalContractInput) -> GoalContract:
     race = GoalRace(date=race_date.isoformat(), distance_m=body.race.distance_m, name=body.race.name)
     conn = db.get_connection()
     try:
-        target = _projection(conn, now, zone, today, race, body.target_time_s, reference_date=today)
-        row = db.write_goal(
-            conn,
-            name=body.race.name,
-            race_date=race.date,
-            distance_m=body.race.distance_m,
-            target_time_s=body.target_time_s,
-            now=now.isoformat(),
-        )
+        active = db.read_active_goal(conn)
+        old_course_id = None if active is None else active["course_id"]
+        course_carried = None
+        course = None
+        if old_course_id is not None:
+            course_carried = active["race_date"] == race.date and active["distance_m"] == race.distance_m
+            course = db.read_course(conn, old_course_id) if course_carried else None
+        target = _projection(conn, now, zone, today, race, body.target_time_s, reference_date=today, course=course)
+        try:
+            row = db.write_goal(
+                conn,
+                name=body.race.name,
+                race_date=race.date,
+                distance_m=body.race.distance_m,
+                target_time_s=body.target_time_s,
+                now=now.isoformat(),
+                expected_active_id=None if active is None else active["id"],
+                course_id=old_course_id if course_carried else None,
+            )
+        except db.GoalChanged:
+            raise HTTPException(409, "goal_changed") from None
     finally:
         conn.close()
-    return _goal_contract(row, race, target, today)
+    return _goal_contract(row, race, target, today, course_carried)
 
 
 @app.get(
@@ -2626,7 +2739,8 @@ def get_goal(as_of: str | None = Query(None)) -> GoalContract:
     projection only. ``status`` is
     ``completed`` when the race date is before the local date of that instant in
     ``athlete_timezone``, derived here and never written; a completed goal still serves its
-    projection. No active row: 404 ``{"detail": "no_goal"}``. Nothing is written.
+    projection. No active row: 404 ``{"detail": "no_goal"}``. With a course attached (F042), the
+    projection is read on it and ``target.course`` serves it. Nothing is written.
     """
     config = db._load_config_cached()
     zone = ZoneInfo(config.athlete_timezone)
@@ -2640,7 +2754,10 @@ def get_goal(as_of: str | None = Query(None)) -> GoalContract:
         if row is None:
             raise HTTPException(404, "no_goal")
         race = GoalRace(date=row["race_date"], distance_m=row["distance_m"], name=row["name"])
-        target = _projection(conn, instant, zone, today, race, row["target_time_s"], reference_date=reference_date)
+        course = None if row["course_id"] is None else db.read_course(conn, row["course_id"])
+        target = _projection(
+            conn, instant, zone, today, race, row["target_time_s"], reference_date=reference_date, course=course
+        )
     finally:
         conn.close()
     return _goal_contract(row, race, target, reference_date)
@@ -2874,6 +2991,77 @@ def get_course(course_id: str) -> Course:
     if row is None:
         raise HTTPException(404, "course_not_found")
     return _served_course(row)
+
+
+# ---------------------------------------------------------------------------
+# PUT and DELETE /goal/course (F042)
+#
+# Both update the active goal row's course_id in place through db.set_goal_course, whose
+# BEGIN IMMEDIATE re-reads the active row: a row superseded since this route's snapshot is a 409
+# goal_changed and nothing is stored. The projection is computed before the write, as PUT /goal's
+# is, so a projection that raises stores nothing. The goal is served as GET /goal serves it now.
+# ---------------------------------------------------------------------------
+
+
+def _set_course(course_id: str | None) -> GoalContract:
+    config = db._load_config_cached()
+    zone = ZoneInfo(config.athlete_timezone)
+    now = _utcnow()
+    today = now.astimezone(zone).date()
+    conn = db.get_connection()
+    try:
+        row = db.read_active_goal(conn)
+        if row is None:
+            raise HTTPException(404, "no_goal")
+        race = GoalRace(date=row["race_date"], distance_m=row["distance_m"], name=row["name"])
+        course = None if course_id is None else _goal_course(conn, course_id, race.distance_m)
+        target = _projection(conn, now, zone, today, race, row["target_time_s"], reference_date=today, course=course)
+        try:
+            stored = db.set_goal_course(conn, row["id"], course_id)
+        except db.GoalChanged:
+            raise HTTPException(409, "goal_changed") from None
+    finally:
+        conn.close()
+    return _goal_contract(stored, race, target, today)
+
+
+@app.put(
+    "/goal/course",
+    response_model=GoalContract,
+    operation_id="attachGoalCourse",
+    tags=["Goal"],
+    responses={
+        404: {"description": 'No active goal: `{"detail": "no_goal"}`; an unknown course: `{"detail": "course_not_found"}`.'},
+        **_GOAL_CHANGED,
+        422: {
+            "description": 'A course more than 5 % off the race distance: `{"detail": {"code": '
+            '"course_length_mismatch", "message", "length_m", "distance_m"}}`, or a request validation error.'
+        },
+    },
+)
+def attach_goal_course(body: GoalCourseInput) -> GoalContract:
+    """Attach a stored course to the active goal, a completed one included, and serve the goal with
+    its projection read on the course (F042 AC6, reference sections 3 and 5).
+
+    No active goal is 404 ``no_goal``; an unknown course 404 ``course_not_found``; a course whose
+    length is more than 5 % off the goal distance 422 ``course_length_mismatch`` naming both. The
+    active row's ``course_id`` is updated in place; a row superseded since the snapshot is 409
+    ``goal_changed`` and nothing is stored.
+    """
+    return _set_course(body.course_id)
+
+
+@app.delete(
+    "/goal/course",
+    response_model=GoalContract,
+    operation_id="detachGoalCourse",
+    tags=["Goal"],
+    responses={404: {"description": 'No active goal: `{"detail": "no_goal"}`.'}, **_GOAL_CHANGED},
+)
+def detach_goal_course() -> GoalContract:
+    """Detach the active goal's course and serve the goal with its flat projection (F042 AC6). No
+    active goal is 404 ``no_goal``; a row superseded since the snapshot is 409 ``goal_changed``."""
+    return _set_course(None)
 
 
 # ---------------------------------------------------------------------------

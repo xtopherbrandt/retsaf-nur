@@ -65,7 +65,7 @@ tags:
   - name: Connections & Sync
     description: "Garmin OAuth + sync controls. x-readiness: planned. Owner: spec/02; Garmin API per research/07 §10. `runcoach sync` (F022) implements none of these operations: it is a CLI client of ingestSession."
   - name: Goal
-    description: "Goal contract + pace target + system-proposed goal changes. x-readiness: implemented for GET /goal, PUT /goal and POST /goal/preview (the goal race, its stored goal time and the projected finish from the tagged races; F032), and for POST /courses, POST /courses/from-run, GET /courses and GET /courses/{course_id} (a goal race's course from a GPX file or a recorded run; F042); planned for the proposals; each operation's own x-readiness is authoritative. Owner: spec/01, spec/08 section 8.5.2."
+    description: "Goal contract + pace target + system-proposed goal changes. x-readiness: implemented for GET /goal, PUT /goal and POST /goal/preview (the goal race, its stored goal time and the projected finish from the tagged races; F032), and for POST /courses, POST /courses/from-run, GET /courses and GET /courses/{course_id} (a goal race's course from a GPX file or a recorded run; F042), and PUT and DELETE /goal/course (the goal's projection read on its course; F042); planned for the proposals; each operation's own x-readiness is authoritative. Owner: spec/01, spec/08 section 8.5.2."
   - name: Plan & Calendar
     description: "Planned+completed calendar, load series, constraint-driven modify. x-readiness: planned. Owner: spec/05, spec/06."
   - name: Sessions
@@ -433,7 +433,7 @@ paths:
         it and the label. No plan is built from it. The race date is judged against the athlete's
         local today (a date before it is a 422 on `race.date` and nothing is stored); the
         projection is computed before the row is written, so a projection that raises stores
-        nothing; one served unavailable (`projection_not_finite` among them) is stored and served with its reason. Takes no `as_of`. A course profile or conditions are refused (422), not modelled.
+        nothing; one served unavailable (`projection_not_finite` among them) is stored and served with its reason. Takes no `as_of`. The active goal's course (F042) is kept when `race.date` and `race.distance_m` both equal the active goal's (`course_carried` true, the projection read on it), else dropped (false), null when the old goal had none; a course is attached with attachGoalCourse, and `course_elevation` and conditions are refused (422), not modelled. When the active goal changes between the read and the write, 409 `{"detail": "goal_changed"}` and nothing is stored.
       x-readiness: implemented
       x-owner-spec: "spec/01; spec/08 §8.5.2; research/00 GOAL-02"
       x-story: [initialize-race-goal, discuss-race-goal]
@@ -448,6 +448,15 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GoalContract" }
+        "409":
+          description: 'The active goal changed between the read and the write: `{"detail": "goal_changed"}`; nothing is stored'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail: { type: string, enum: [goal_changed] }
         "422": { $ref: "#/components/responses/RequestValidationError" }
         "500":
           description: "The load chart could not be built (a session with no saved load row, or a naive or unparseable stored start time); the detail is the chart's message, and nothing is stored"
@@ -462,7 +471,10 @@ paths:
         The projection a proposed race would get, nothing stored (F032 reference sections 2, 5 and
         6). The body is `setGoal`'s with the race's `date` optional: absent, the race is dated on
         the local date of the instant used (`as_of`, else now), and a date before that is a 422 on
-        `race.date`, so a past race can be backtested through `as_of`. Nothing is written.
+        `race.date`, so a past race can be backtested through `as_of`. An optional `course_id`
+        (F042 reference sections 3 and 5) reads the projection on that stored course: 404
+        `{"detail": "course_not_found"}` for an unknown id, 422 `course_length_mismatch` for a
+        course more than 5 % off the race distance. Nothing is written.
       x-readiness: implemented
       x-owner-spec: "spec/01 (race→pace/effort target); runcoach-api F032 (2026-10-29)"
       x-story: [initialize-race-goal]
@@ -483,9 +495,109 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PaceTarget" }
+        "404":
+          description: 'An unknown `course_id`: `{"detail": "course_not_found"}`'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail: { type: string, enum: [course_not_found] }
         "422": { $ref: "#/components/responses/RequestValidationError" }
         "500":
           description: "The load chart could not be built (a session with no saved load row, or a naive or unparseable stored start time); the detail is the chart's message"
+          content: { application/json: { schema: { type: object } } }
+
+  /goal/course:
+    put:
+      tags: [Goal]
+      operationId: attachGoalCourse
+      summary: Attach a stored course to the active goal
+      description: >
+        F042 reference sections 3 and 5. Attaches a course from `/courses` to the active goal, a
+        completed one included, and serves the goal as getGoal serves it now, its projection read
+        on the course (`target.course`). The active row's course is updated in place. 404
+        `{"detail": "no_goal"}` with no active goal; 404 `{"detail": "course_not_found"}` for an
+        unknown course; 422 `{"detail": {"code": "course_length_mismatch", "message",
+        "length_m", "distance_m"}}` when the course's length is more than 5 % off the goal
+        distance; 409 `{"detail": "goal_changed"}` when the active goal changed between the read
+        and the write, nothing stored.
+      x-readiness: implemented
+      x-owner-spec: "spec/01 section 1.2.1; runcoach-api F042"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalCourseInput" }
+      responses:
+        "200":
+          description: The goal, its projection read on the course
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalContract" }
+        "404":
+          description: 'No active goal: `{"detail": "no_goal"}`; an unknown course: `{"detail": "course_not_found"}`'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail: { type: string, enum: [no_goal, course_not_found] }
+        "409":
+          description: 'The active goal changed between the read and the write: `{"detail": "goal_changed"}`; nothing is stored'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail: { type: string, enum: [goal_changed] }
+        "422":
+          description: "A course more than 5 % off the race distance, `{\"detail\": {\"code\": \"course_length_mismatch\", \"message\", \"length_m\", \"distance_m\"}}`, or a request validation error"
+          content: { application/json: { schema: { type: object } } }
+        "500":
+          description: "The load chart could not be built; the detail is the chart's message, and nothing is stored"
+          content: { application/json: { schema: { type: object } } }
+    delete:
+      tags: [Goal]
+      operationId: detachGoalCourse
+      summary: Detach the active goal's course
+      description: >
+        F042 reference section 5. Clears the active goal's course in place and serves the goal
+        as getGoal serves it now, its projection flat again (`target.course` null, `flat_course`
+        back in `assumptions`). 404 `{"detail": "no_goal"}` with no active goal; 409
+        `{"detail": "goal_changed"}` when the active goal changed between the read and the
+        write, nothing stored.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F042"
+      responses:
+        "200":
+          description: The goal, its projection flat
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalContract" }
+        "404":
+          description: 'No active goal: `{"detail": "no_goal"}`'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail: { type: string, enum: [no_goal] }
+        "409":
+          description: 'The active goal changed between the read and the write: `{"detail": "goal_changed"}`; nothing is stored'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail: { type: string, enum: [goal_changed] }
+        "500":
+          description: "The load chart could not be built; the detail is the chart's message, and nothing is stored"
           content: { application/json: { schema: { type: object } } }
 
   /goal/proposals:
@@ -2438,7 +2550,7 @@ components:
         every read (F032 reference sections 2 and 6). `status` is derived on read and never stored:
         `completed` when the race date is before the local date of the instant the projection is
         for, else `active`; a goal replaced by a later setGoal is never served.
-      required: [id, race, target_time_s, status, created_at, target]
+      required: [id, race, target_time_s, status, created_at, target, course_carried]
       properties:
         id: { type: string, description: "The stored row's id, as a string." }
         race: { $ref: "#/components/schemas/GoalRace" }
@@ -2448,6 +2560,7 @@ components:
         target:
           allOf: [{ $ref: "#/components/schemas/PaceTarget" }]
           description: "The projection at the instant used (`as_of`, else now); not stored."
+        course_carried: { type: boolean, nullable: true, description: "On a setGoal re-set: true when the old goal's course was kept (the same race date and distance), false when it was dropped; null when the old goal had no course, and on every other operation." }
 
     GoalContractInput:
       type: object
@@ -2466,6 +2579,15 @@ components:
       properties:
         race: { $ref: "#/components/schemas/GoalPreviewRaceInput" }
         target_time_s: { type: number, nullable: true, exclusiveMinimum: 0, description: "The athlete's goal finish time in seconds, a finite number above 0, or null." }
+        course_id: { type: string, nullable: true, minLength: 1, description: "A stored course to project on (F042); an unknown id is a 404 `course_not_found`, a course more than 5 % off the race distance a 422 `course_length_mismatch`. Nothing is written." }
+
+    GoalCourseInput:
+      type: object
+      description: "The body of attachGoalCourse: the stored course to attach to the active goal. Any other key is a 422."
+      required: [course_id]
+      additionalProperties: false
+      properties:
+        course_id: { type: string, minLength: 1, description: "A course's id, as listCourses serves it." }
 
     GoalRaceInput:
       type: object
@@ -2474,8 +2596,8 @@ components:
         `YYYY-MM-DD` string naming a real day (a timestamp or a date-time is a 422), not before the
         athlete's local today; `distance_m` a finite number above 0 (a boolean or a string is a
         422); `name` at most 200 characters or null; `course_elevation` and `environment` are
-        accepted only as null (a course profile and conditions are not modelled; the projection
-        assumes a flat course in cool, still conditions and lists that in `assumptions`); any other
+        accepted only as null (a course is attached with attachGoalCourse; conditions are not
+        modelled, so the projection assumes cool, still conditions and lists that in `assumptions`); any other
         key is a 422.
       required: [date, distance_m]
       additionalProperties: false
@@ -2483,7 +2605,7 @@ components:
         date: { type: string, format: date, description: "The race day as `YYYY-MM-DD`, not before the reference date." }
         distance_m: { type: number, exclusiveMinimum: 0, description: "The race distance in metres, a finite number above 0." }
         name: { type: string, nullable: true, maxLength: 200, description: "The race's name, at most 200 characters, or null." }
-        course_elevation: { type: "null", description: "Accepted only as null: a course profile is not modelled." }
+        course_elevation: { type: "null", description: "Accepted only as null: a course is attached with attachGoalCourse (or previewGoal's `course_id`), not sent with the race." }
         environment: { type: "null", description: "Accepted only as null: conditions are not modelled." }
 
     GoalPreviewRaceInput:
@@ -2495,7 +2617,7 @@ components:
         date: { type: string, format: date, nullable: true, description: "The race day as `YYYY-MM-DD`, not before the local date of the instant used; null or absent means that date." }
         distance_m: { type: number, exclusiveMinimum: 0, description: "The race distance in metres, a finite number above 0." }
         name: { type: string, nullable: true, maxLength: 200, description: "The race's name, at most 200 characters, or null." }
-        course_elevation: { type: "null", description: "Accepted only as null: a course profile is not modelled." }
+        course_elevation: { type: "null", description: "Accepted only as null: a course is attached with attachGoalCourse (or previewGoal's `course_id`), not sent with the race." }
         environment: { type: "null", description: "Accepted only as null: conditions are not modelled." }
 
     GoalRace:
@@ -2517,7 +2639,7 @@ components:
         goal time's gap, the provenance and the assumptions (F032 reference sections 3, 4 and 6).
         When `unavailable` is set every figure is null and the assumptions and parameters are still
         served. Nothing is stored.
-      required: [as_of, timezone, race, target_time_s, unavailable, route, projected_time_s, avg_pace_s_per_km, halfwidth, confidence, goal_time_gap, provenance, leave_one_out, effort_note, assumptions, parameters, gap_to_goal]
+      required: [as_of, timezone, race, target_time_s, unavailable, route, projected_time_s, avg_pace_s_per_km, halfwidth, confidence, goal_time_gap, provenance, leave_one_out, effort_note, assumptions, parameters, gap_to_goal, course]
       properties:
         as_of: { type: string, format: date-time, description: "The instant the projection is for." }
         timezone: { type: string, description: "The configured `athlete_timezone`, which the reference date was read in." }
@@ -2555,9 +2677,38 @@ components:
         assumptions:
           type: array
           items: { type: string }
-          description: "The defaults the projection assumes, in this order: `flat_course`, `still_air`, `cool_conditions`, `no_economy_adjustment`, `no_durability_adjustment`, `projected_for_today_not_race_day`, `watch_timer_time` (the races' times are watch timer times, which an auto-pause shortens; chip time may differ)."
+          description: "The defaults the projection assumes, in this order (with a course, `hills_by_grade_only` replaces `flat_course` in first place, the rest unchanged): `flat_course`, `still_air`, `cool_conditions`, `no_economy_adjustment`, `no_durability_adjustment`, `projected_for_today_not_race_day`, `watch_timer_time` (the races' times are watch timer times, which an auto-pause shortens; chip time may differ)."
         parameters: { $ref: "#/components/schemas/PaceTargetParameters" }
         gap_to_goal: { type: "null", description: "Always null: the determinant breakdown (`GapToGoal`) is not modelled, so a non-null value is refused; the goal time's gap is `goal_time_gap`." }
+        course:
+          allOf: [{ $ref: "#/components/schemas/PaceTargetCourse" }]
+          nullable: true
+          description: "The course the projection was read on (F042 reference sections 3 and 5); null without one, the projection flat."
+
+    PaceTargetCourse:
+      type: object
+      description: >
+        The course a projection was read on (F042 reference sections 3 and 5): the stored course's
+        figures, how it was fitted to the race distance `D` (`stretch = D / length_m - 1`;
+        `d_eq_m = hill_ratio * D`, the distance the fitted line, its interval and the closest race
+        were read at, while the pace stays over `D`) and what its hills add against the projection
+        at `D` with no course. No width is added for a course.
+      required: [course_id, name, source, length_m, stretch, climb_m, descent_m, net_elevation_m, hill_ratio, d_eq_m, interpolated_fraction, clamped_fraction, hills_add_s, hills_add_fraction]
+      properties:
+        course_id: { type: string }
+        name: { type: string }
+        source: { type: string, enum: [gpx, run] }
+        length_m: { type: number, description: "The course's own length, `L`." }
+        stretch: { type: number, description: "`D / L - 1`: how far the course was stretched (negative: shortened) to the race distance." }
+        climb_m: { type: number }
+        descent_m: { type: number }
+        net_elevation_m: { type: number }
+        hill_ratio: { type: number, description: "`r`, the GAP-equivalent distance per metre of course." }
+        d_eq_m: { type: number, description: "`r * D`, the distance the fitted line and its interval were read at." }
+        interpolated_fraction: { type: number }
+        clamped_fraction: { type: number }
+        hills_add_s: { type: number, nullable: true, description: "The course time minus the projection at `D` with no course; null when either is unavailable." }
+        hills_add_fraction: { type: number, nullable: true, description: "`hills_add_s` over the projection with no course, a fraction; null when either is unavailable." }
 
     GoalConfidence:
       type: object

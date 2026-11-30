@@ -301,6 +301,7 @@ def _fitted_line() -> dict:
         "assumptions": ASSUMPTIONS,
         "parameters": PARAMETERS,
         "gap_to_goal": None,
+        "course": None,
     }
 
 
@@ -355,6 +356,7 @@ def _goal_contract(target: dict, status: str = "active") -> dict:
         "status": status,
         "created_at": "2026-10-14T12:00:00Z",
         "target": target,
+        "course_carried": None,
     }
 
 
