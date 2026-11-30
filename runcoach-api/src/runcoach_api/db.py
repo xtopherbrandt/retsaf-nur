@@ -337,11 +337,34 @@ _SCHEMA_DDL = """
       -- previous active row's superseded_at as it inserts the new one, in one
       -- transaction. created_at and superseded_at are UTC ISO-8601 text the
       -- route passes in. The projection is never stored: it is recomputed on
-      -- every read. Nothing deletes a row. No session_id, so _child_tables
-      -- does not list it and delete_session leaves it alone.
+      -- every read. Nothing deletes a row. course_id (F042) names the
+      -- attached course or is NULL; PUT and DELETE /goal/course update it in
+      -- place on the active row (set_goal_course), the one column changed
+      -- after insert. No session_id, so _child_tables does not list it and
+      -- delete_session leaves it alone.
       id INTEGER PRIMARY KEY, name TEXT, race_date TEXT, distance_m REAL,
-      target_time_s REAL, created_at TEXT, superseded_at TEXT
+      target_time_s REAL, created_at TEXT, superseded_at TEXT,
+      course_id TEXT NULL
     );
+    CREATE TABLE IF NOT EXISTS courses (
+      -- F042: a goal race's course, a snapshot stored at add (insert_course).
+      -- source is gpx or run. A run course names its run in
+      -- source_session_id, never session_id, so _child_tables does not list
+      -- this table and deleting the run leaves the course. sha256 is the GPX
+      -- file's bytes' hash (NULL for a run). profile is the smoothed 5 m grid
+      -- as JSON; created_at UTC ISO-8601 text the route passes in. Nothing
+      -- deletes a row.
+      id TEXT PRIMARY KEY, name TEXT, source TEXT, source_session_id TEXT,
+      sha256 TEXT, length_m REAL, climb_m REAL, descent_m REAL,
+      net_elevation_m REAL, hill_ratio REAL, interpolated_fraction REAL,
+      clamped_fraction REAL, profile TEXT, created_at TEXT
+    );
+    -- One course per GPX file's bytes and one per run: unique over the
+    -- non-null keys only.
+    CREATE UNIQUE INDEX IF NOT EXISTS courses_one_per_sha256
+      ON courses(sha256) WHERE sha256 IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS courses_one_per_run
+      ON courses(source_session_id) WHERE source_session_id IS NOT NULL;
     -- One active goal at a time. A plain UNIQUE index on superseded_at would
     -- admit two NULLs (SQLite treats NULLs as distinct), so the index is over
     -- the expression (superseded_at IS NULL), filtered to the active rows.
@@ -3048,11 +3071,54 @@ def _cs_block(conn: sqlite3.Connection, session_id: str, features_by_session: di
 
 GOALS_TABLE = "goals"
 
-_GOAL_COLUMNS = ("id", "name", "race_date", "distance_m", "target_time_s", "created_at", "superseded_at")
+_GOAL_COLUMNS = (
+    "id",
+    "name",
+    "race_date",
+    "distance_m",
+    "target_time_s",
+    "created_at",
+    "superseded_at",
+    "course_id",
+)
+
+
+class _Unchecked:
+    """The type of ``UNCHECKED``: no expectation about the active goal row."""
+
+    def __repr__(self) -> str:
+        return "UNCHECKED"
+
+
+# ``write_goal``'s default ``expected_active_id``: the caller states no expectation about the active
+# row, and the write supersedes whatever is active (F032's behaviour). ``None`` instead means "expect
+# no active row".
+UNCHECKED = _Unchecked()
+
+
+class GoalChanged(RuntimeError):
+    """The active goal row is not the one the caller read (F042 reference section 5): another write
+    superseded it, or made one active, between the caller's snapshot and its write. Raised inside the
+    write's ``BEGIN IMMEDIATE`` before anything is written; the transaction is rolled back."""
+
+    def __init__(self, expected_active_id: object, actual_active_id: int | None) -> None:
+        super().__init__(f"the active goal is {actual_active_id!r}, not the expected {expected_active_id!r}")
+        self.expected_active_id = expected_active_id
+        self.actual_active_id = actual_active_id
 
 
 def _goal_row(row: sqlite3.Row) -> dict:
     return {column: row[column] for column in _GOAL_COLUMNS}
+
+
+def _check_active_goal(conn: sqlite3.Connection, expected_active_id: object) -> int | None:
+    """Re-read the active row's id inside the caller's open transaction and raise ``GoalChanged``
+    unless it is ``expected_active_id`` (``None`` expecting no active row). Returns the id."""
+    found = conn.execute(f"SELECT id FROM {GOALS_TABLE} WHERE superseded_at IS NULL").fetchone()
+    actual = None if found is None else found[0]
+    if actual != expected_active_id:
+        raise GoalChanged(expected_active_id, actual)
+    return actual
 
 
 def write_goal(
@@ -3063,25 +3129,37 @@ def write_goal(
     distance_m: float,
     target_time_s: float | None,
     now: str,
+    expected_active_id: int | None | _Unchecked = UNCHECKED,
+    course_id: str | None = None,
 ) -> dict:
-    """Store a new goal as the active one and return its row (F032 AC1, reference section 2).
+    """Store a new goal as the active one and return its row (F032 AC1, reference section 2; F042
+    reference section 5).
 
     One ``BEGIN IMMEDIATE`` transaction takes the write lock, sets ``superseded_at = now`` on the
     active row (the one whose ``superseded_at`` is null, if any), inserts the new row with
-    ``created_at = now`` and ``superseded_at`` null, and commits: all or nothing. Any exception rolls
-    the transaction back and propagates unchanged, so a refused insert leaves the previous goal
-    active. ``now`` is the caller's UTC instant as ISO-8601 text (the route's ``_utcnow``); this
-    module never reads the clock. Values are not validated here: the route screens them. The row is
-    ``id``, ``name``, ``race_date``, ``distance_m``, ``target_time_s``, ``created_at`` and
-    ``superseded_at`` (null). The caller has run ``init_schema`` and holds no open transaction.
+    ``created_at = now``, ``superseded_at`` null and ``course_id``, and commits: all or nothing. Any
+    exception rolls the transaction back and propagates unchanged, so a refused insert leaves the
+    previous goal active. ``now`` is the caller's UTC instant as ISO-8601 text (the route's
+    ``_utcnow``); this module never reads the clock. Values are not validated here: the route screens
+    them, and ``course_id`` is not checked against ``courses``. The row is ``id``, ``name``,
+    ``race_date``, ``distance_m``, ``target_time_s``, ``created_at``, ``superseded_at`` (null) and
+    ``course_id``. The caller has run ``init_schema`` and holds no open transaction.
+
+    ``expected_active_id`` is the id of the active row the caller's snapshot read, ``None`` when it
+    read none. Inside the transaction, before any write, the active row is re-read; when its id is not
+    that value, ``GoalChanged`` is raised and nothing is written. The default ``UNCHECKED`` skips the
+    check.
     """
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if expected_active_id is not UNCHECKED:
+            _check_active_goal(conn, expected_active_id)
         conn.execute(f"UPDATE {GOALS_TABLE} SET superseded_at = ? WHERE superseded_at IS NULL", (now,))
         goal_id = conn.execute(
-            f"INSERT INTO {GOALS_TABLE} (name, race_date, distance_m, target_time_s, created_at, superseded_at)"
-            " VALUES (?, ?, ?, ?, ?, NULL)",
-            (name, race_date, distance_m, target_time_s, now),
+            f"INSERT INTO {GOALS_TABLE}"
+            " (name, race_date, distance_m, target_time_s, created_at, superseded_at, course_id)"
+            " VALUES (?, ?, ?, ?, ?, NULL, ?)",
+            (name, race_date, distance_m, target_time_s, now, course_id),
         ).lastrowid
         row = conn.execute(f"SELECT * FROM {GOALS_TABLE} WHERE id = ?", (goal_id,)).fetchone()
     except BaseException:
@@ -3096,6 +3174,134 @@ def read_active_goal(conn: sqlite3.Connection) -> dict | None:
     None when the store holds no active goal. Read-only."""
     row = conn.execute(f"SELECT * FROM {GOALS_TABLE} WHERE superseded_at IS NULL").fetchone()
     return None if row is None else _goal_row(row)
+
+
+def set_goal_course(conn: sqlite3.Connection, expected_active_id: int | None, course_id: str | None) -> dict:
+    """Attach ``course_id`` to the active goal, or detach with ``None``, and return the updated row
+    as ``write_goal`` returns it (F042 reference section 5, ``PUT`` and ``DELETE /goal/course``).
+
+    One ``BEGIN IMMEDIATE`` transaction re-reads the active row and updates its ``course_id`` in
+    place: no row is inserted or superseded, and every other column is kept. When the active row's id
+    is not ``expected_active_id`` (the row the caller's snapshot read), or there is no active row,
+    ``GoalChanged`` is raised and nothing is written. ``course_id`` is not checked against
+    ``courses``: the route does. The caller has run ``init_schema`` and holds no open transaction.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        active_id = _check_active_goal(conn, expected_active_id)
+        if active_id is None:
+            raise GoalChanged(expected_active_id, None)
+        conn.execute(f"UPDATE {GOALS_TABLE} SET course_id = ? WHERE id = ?", (course_id, active_id))
+        row = conn.execute(f"SELECT * FROM {GOALS_TABLE} WHERE id = ?", (active_id,)).fetchone()
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return _goal_row(row)
+
+
+# ---------------------------------------------------------------------------
+# F042: goal race courses (the courses table)
+#
+# A course is a snapshot stored at add. The same GPX bytes (sha256) and the same run
+# (source_session_id) each have a partial unique index; insert_course answers a conflict with the
+# stored winner.
+# ---------------------------------------------------------------------------
+
+COURSES_TABLE = "courses"
+
+_COURSE_COLUMNS = (
+    "id",
+    "name",
+    "source",
+    "source_session_id",
+    "sha256",
+    "length_m",
+    "climb_m",
+    "descent_m",
+    "net_elevation_m",
+    "hill_ratio",
+    "interpolated_fraction",
+    "clamped_fraction",
+    "profile",
+    "created_at",
+)
+
+
+def _course_row(row: sqlite3.Row) -> dict:
+    course = {column: row[column] for column in _COURSE_COLUMNS}
+    if course["profile"] is not None:
+        course["profile"] = json.loads(course["profile"])
+    return course
+
+
+def read_course(conn: sqlite3.Connection, course_id: str) -> dict | None:
+    """One course by id, every column with ``profile`` decoded from JSON, or None. Read-only."""
+    row = conn.execute(f"SELECT * FROM {COURSES_TABLE} WHERE id = ?", (course_id,)).fetchone()
+    return None if row is None else _course_row(row)
+
+
+def read_course_by_source(
+    conn: sqlite3.Connection, *, sha256: str | None = None, source_session_id: str | None = None
+) -> dict | None:
+    """The course stored for one GPX file's bytes (``sha256``) or one run (``source_session_id``),
+    exactly one of the two given, as ``read_course`` returns it, or None. Read-only."""
+    if (sha256 is None) == (source_session_id is None):
+        raise ValueError("give exactly one of sha256 and source_session_id")
+    column, value = ("sha256", sha256) if sha256 is not None else ("source_session_id", source_session_id)
+    row = conn.execute(f"SELECT * FROM {COURSES_TABLE} WHERE {column} = ?", (value,)).fetchone()
+    return None if row is None else _course_row(row)
+
+
+def list_courses(conn: sqlite3.Connection) -> list[dict]:
+    """Every course, newest ``created_at`` first (ties by id), as ``read_course`` returns them.
+    Read-only."""
+    rows = conn.execute(f"SELECT * FROM {COURSES_TABLE} ORDER BY created_at DESC, id DESC")
+    return [_course_row(row) for row in rows]
+
+
+def insert_course(conn: sqlite3.Connection, row: Mapping) -> tuple[dict, bool]:
+    """Store one course and return ``(course, True)``; when its ``sha256`` or ``source_session_id``
+    is already stored, return ``(stored course, False)`` and write nothing (F042 reference sections
+    2.1 and 2.2: the first name is kept).
+
+    ``row`` holds the columns of ``_COURSE_COLUMNS``; ``id`` is optional (a new uuid4 hex when
+    absent), ``profile`` any JSON-serialisable value, stored as JSON text. ``created_at`` is the
+    caller's UTC instant as ISO-8601 text; this module never reads the clock. Values are not
+    validated here. One ``BEGIN IMMEDIATE`` transaction inserts without a prior lookup, so a duplicate
+    meets the unique index whether it raced or not: the ``IntegrityError`` is rolled back and the
+    winner re-read by its key. An integrity error with no stored winner (another constraint)
+    propagates. The caller has run ``init_schema`` and holds no open transaction.
+    """
+    values = {column: row.get(column) for column in _COURSE_COLUMNS}
+    if values["id"] is None:
+        values["id"] = uuid.uuid4().hex
+    if values["profile"] is not None:
+        values["profile"] = json.dumps(values["profile"], allow_nan=False)
+    columns = ", ".join(_COURSE_COLUMNS)
+    placeholders = ", ".join("?" for _ in _COURSE_COLUMNS)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            f"INSERT INTO {COURSES_TABLE} ({columns}) VALUES ({placeholders})",
+            tuple(values[column] for column in _COURSE_COLUMNS),
+        )
+        stored = conn.execute(f"SELECT * FROM {COURSES_TABLE} WHERE id = ?", (values["id"],)).fetchone()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        winner = None
+        if values["sha256"] is not None:
+            winner = read_course_by_source(conn, sha256=values["sha256"])
+        if winner is None and values["source_session_id"] is not None:
+            winner = read_course_by_source(conn, source_session_id=values["source_session_id"])
+        if winner is None:
+            raise
+        return winner, False
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return _course_row(stored), True
 
 
 def read_session_names(conn: sqlite3.Connection, session_ids: Sequence[str]) -> dict[str, str | None]:
