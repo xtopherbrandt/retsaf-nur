@@ -85,7 +85,8 @@ FITNESS_GAP = 0.30
 """Lowered one step when ``fitness_now < (1 - FITNESS_GAP) * fitness_at_races`` (section 5)."""
 MAX_EXTRAPOLATION = 1.5
 """``beyond_longest_race`` when ``D > MAX_EXTRAPOLATION * D_max * (1 + 1e-9)``, ``D_max`` the
-largest ``D_eq`` among the races used."""
+largest ``D_eq`` among the races used and ``D`` the line distance (the goal's ``D_eq`` on a course,
+F042 reference section 4)."""
 CALIBRATED_MIN_M = 5000
 CALIBRATED_MAX_M = 42195
 """The calibrated range of goal distances, bounds inclusive; outside it ``outside_calibrated_range``."""
@@ -135,6 +136,11 @@ ASSUMPTIONS: tuple[str, ...] = (
     "watch_timer_time",
 )
 """The response's ``assumptions`` (reference section 6), in its order."""
+HILLS_BY_GRADE_ONLY = "hills_by_grade_only"
+"""With a course (F042 reference section 5), this replaces ``flat_course`` in first place: the
+course's hills are priced by grade alone, not by footing."""
+ASSUMPTIONS_WITH_COURSE: tuple[str, ...] = (HILLS_BY_GRADE_ONLY, *ASSUMPTIONS[1:])
+"""``ASSUMPTIONS`` with a course attached: ``hills_by_grade_only`` first, the rest in order."""
 
 _LOWERED = MappingProxyType({HIGH: MEDIUM, MEDIUM: LOW, LOW: LOW})
 
@@ -186,7 +192,9 @@ class Projection:
     """The goal-race projection over ``distance_m``. On route ``fitted_line`` every figure is set
     and ``closest`` is ``None``; on route ``closest_race`` the interval, the halfwidth, the pace
     interval, ``t_multiplier``, ``leave_one_out`` and ``largest`` are ``None`` and ``provisional`` is
-    true; when ``unavailable`` is set every figure and the route are ``None``."""
+    true; when ``unavailable`` is set every figure and the route are ``None``. ``line_distance_m``
+    is the distance the line was read at (F042 reference section 3: ``D_eq`` on a course), ``None``
+    when it equals ``distance_m``, so a projection without a course is unchanged."""
 
     distance_m: float
     route: str | None
@@ -204,6 +212,7 @@ class Projection:
     largest: LeaveOneOut | None
     unavailable: str | None
     parameters: MappingProxyType[str, float | int] = field(default_factory=lambda: PARAMETERS)
+    line_distance_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -354,24 +363,39 @@ def _largest(rows: Iterable[LeaveOneOut]) -> LeaveOneOut | None:
 
 
 def project(
-    races: Iterable[Race], estimate: RiegelEstimate, distance_m: float, target_time_s: float | None = None
+    races: Iterable[Race],
+    estimate: RiegelEstimate,
+    distance_m: float,
+    target_time_s: float | None = None,
+    *,
+    line_distance_m: float | None = None,
 ) -> Projection:
     """The projection over ``distance_m`` metres from ``races`` (the efforts F029 used, in F029's
     order) and F029's ``estimate`` at the same instant: sections 3.1 to 3.3 and 4.1. With a goal
-    time, the goal-time gap counts among the figures screened for finiteness (section 3.3)."""
+    time, the goal-time gap counts among the figures screened for finiteness (section 3.3).
+
+    ``line_distance_m`` (F042 reference section 3, ``D_eq`` on a course; ``distance_m`` when
+    omitted) is where the line, its interval, the halfwidth and the leave-one-out are read and what
+    the closest race is chosen by and scaled to; the pace stays the time over ``distance_m / 1000``.
+    A line distance that is not a finite positive number makes the projection unavailable."""
     used = list(races)
     if not used:
         return _unavailable(distance_m, NO_RACES)
     if estimate.unavailable == riegel_b.ESTIMATE_NOT_FINITE:
         return _unavailable(distance_m, RIEGEL_UNAVAILABLE)
-    if not _positive_finite(distance_m) or not all(
-        _positive_finite(race.d_eq_m) and _positive_finite(race.time_s) and _positive_finite(race.weight)
-        for race in used
+    line_m = distance_m if line_distance_m is None else line_distance_m
+    if (
+        not _positive_finite(distance_m)
+        or not _positive_finite(line_m)
+        or not all(
+            _positive_finite(race.d_eq_m) and _positive_finite(race.time_s) and _positive_finite(race.weight)
+            for race in used
+        )
     ):
         return _unavailable(distance_m, PROJECTION_NOT_FINITE)
     try:
-        main = _route(used, distance_m)
-        rows = _leave_one_out(used, distance_m, main.time_s) if main.route == FITTED_LINE else None
+        main = _route(used, line_m)
+        rows = _leave_one_out(used, line_m, main.time_s) if main.route == FITTED_LINE else None
         km = distance_m / 1000
         pace = main.time_s / km
         pace_low = None if main.interval_low is None else main.interval_low / km
@@ -405,6 +429,7 @@ def project(
         leave_one_out=rows,
         largest=_largest(rows) if rows is not None else None,
         unavailable=None,
+        line_distance_m=None if line_m == distance_m else line_m,
     )
 
 
@@ -478,14 +503,18 @@ def label(
         reasons.append(BELOW_ONE)
     if not CALIBRATED_MIN_M <= projection.distance_m <= CALIBRATED_MAX_M:
         reasons.append(OUTSIDE_CALIBRATED_RANGE)
+    # Races enter as their D_eq, so the line distance is compared with the longest (F042 reference
+    # section 4); the calibrated range above reads the event's own distance.
+    line_m = projection.line_distance_m or projection.distance_m
     longest = max((race.d_eq_m for race in races if race.weight > 0), default=None)
-    if longest is not None and projection.distance_m > MAX_EXTRAPOLATION * longest * (1 + 1e-9):
+    if longest is not None and line_m > MAX_EXTRAPOLATION * longest * (1 + 1e-9):
         reasons.append(BEYOND_LONGEST_RACE)
     if any(reason != FITNESS_BELOW_RACES for reason in reasons):
         verdict = LOW
     return Confidence(label=verdict, basis=basis, uncertainty=u, reasons=tuple(reasons))
 
 
-def assumptions() -> tuple[str, ...]:
-    """The response's ``assumptions`` (section 6), in the reference's order."""
-    return ASSUMPTIONS
+def assumptions(course: bool = False) -> tuple[str, ...]:
+    """The response's ``assumptions`` (section 6), in the reference's order; with a course,
+    ``hills_by_grade_only`` replaces ``flat_course`` in first place (F042 reference section 5)."""
+    return ASSUMPTIONS_WITH_COURSE if course else ASSUMPTIONS
