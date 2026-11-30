@@ -1055,7 +1055,7 @@ HISTORY_SHA256 = {
     "H-48": "b17cb7c32a17",
     "H-49": "fa4816d454af",
     "H-50": "50dd066faf0c",
-    "H-51": "9a4d03f889df",
+    "H-51": "79d11d648d0f",
     "## Retired IDs": "df75a433ff9c",
     "PRIN-16 retired": "44a1c18ceea9",
 }
