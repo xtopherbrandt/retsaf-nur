@@ -258,3 +258,20 @@ def test_add_case_refuses_an_existing_case(tmp_path: Path) -> None:
     path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
     regen.add_case(path, version, regen.CONSTRUCTED[0], pinned[regen.CONSTRUCTED[0]])
     assert json.loads(path.read_text(encoding="utf-8")) == json.loads(original)
+
+
+# The constructed case's ``decoupling_pct``, as the stored-record path serves it (42 band minutes, so
+# it is computed). ``RULES_VERSION`` covers the whole body, but the frozen JSON's shape holds the
+# counts and the steady entries only; adding the key there would rewrite version 2's bytes, so the
+# value is pinned here instead, by the same ``math.isclose(rel_tol=1e-9)``.
+CONSTRUCTED_DECOUPLING_PCT = 3.4709136857631626
+
+
+def test_constructed_case_decoupling_pct_is_pinned() -> None:
+    import math
+
+    _rows, body = regen.constructed_rows_and_body()
+    value = body["decoupling_pct"]
+    print(f"  decoupling_pct {value!r} band_minutes {body['band_minutes']}")
+    assert value is not None
+    assert math.isclose(value, CONSTRUCTED_DECOUPLING_PCT, rel_tol=1e-9), (value, CONSTRUCTED_DECOUPLING_PCT)
