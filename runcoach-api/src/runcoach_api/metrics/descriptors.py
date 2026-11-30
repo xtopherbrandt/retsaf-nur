@@ -51,7 +51,7 @@ mapping and copy its three ``env_*`` values verbatim, or report
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from runcoach_api.metrics.segments import Feature, ScreenedRecord, Segment, TimeBase
 
@@ -160,17 +160,31 @@ def ascent_descent(tb: TimeBase) -> tuple[Feature, Feature]:
     alts = [r.altitude for r in tb.records if r.altitude is not None]
     if len(alts) < 2:
         return Feature(None, "no_altitude"), Feature(None, "no_altitude")
+    ascent, descent = hysteresis_climb(alts)
+    return Feature(ascent, None), Feature(descent, None)
+
+
+def hysteresis_climb(alt: Sequence[float]) -> tuple[float, float]:
+    """``(ascent, descent)`` by ``HYSTERESIS_M`` hysteresis over a plain list of altitudes, in order.
+
+    The reference altitude starts at ``alt[0]`` and moves only to a value at
+    least ``HYSTERESIS_M`` away from it, adding the move to ascent or descent.
+    Fewer than two values give ``(0.0, 0.0)``; ``ascent_descent`` reports
+    ``no_altitude`` for that case before calling this.
+    """
     ascent = 0.0
     descent = 0.0
-    ref = alts[0]
-    for a in alts[1:]:
+    if not alt:
+        return ascent, descent
+    ref = alt[0]
+    for a in alt[1:]:
         if a - ref >= HYSTERESIS_M:
             ascent += a - ref
             ref = a
         elif ref - a >= HYSTERESIS_M:
             descent += ref - a
             ref = a
-    return Feature(ascent, None), Feature(descent, None)
+    return ascent, descent
 
 
 def env_features(context: Mapping[str, object]) -> dict[str, Feature]:

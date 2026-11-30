@@ -46,6 +46,7 @@ edges only move forward.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 from runcoach_api.metrics.segments import TimeBase
 
@@ -64,35 +65,63 @@ def segment_grades(tb: TimeBase, half_width_m: float = GRADE_HALF_WIDTH_M) -> li
     runner stands still). Nothing is clamped here. ``half_width_m`` must be a
     positive finite number.
     """
-    if not math.isfinite(half_width_m) or half_width_m <= 0.0:
-        raise ValueError(f"half_width_m must be positive and finite, got {half_width_m!r}")
+    _check_half_width(half_width_m)
 
     s = tb.s
     # (s, altitude) of every record with altitude present, in record order, so s is non-decreasing.
-    present = [(s[j], rec.altitude) for j, rec in enumerate(tb.records) if rec.altitude is not None]
-    n = len(present)
-    first = 0  # index into ``present``: the first record with s >= m - w
-    end = 0  # index into ``present``: one past the last record with s <= m + w
+    present_s: list[float] = []
+    present_alt: list[float] = []
+    for j, rec in enumerate(tb.records):
+        if rec.altitude is not None:
+            present_s.append(s[j])
+            present_alt.append(rec.altitude)
+    mids = [(s[seg.k] + s[seg.k + 1]) / 2 for seg in tb.segments if seg.counted]
+    graded = iter(window_grades(present_s, present_alt, mids, half_width_m))
+    return [next(graded) if seg.counted else None for seg in tb.segments]
+
+
+def window_grades(
+    s: Sequence[float],
+    alt: Sequence[float],
+    mids: Sequence[float],
+    half_width_m: float = GRADE_HALF_WIDTH_M,
+) -> list[float | None]:
+    """One entry per midpoint in ``mids``: the raw grade over ``+-half_width_m`` of ``s``, or ``None``.
+
+    ``s`` and ``alt`` are the distance and altitude of the points with altitude
+    present, in order, so ``s`` is non-decreasing; ``mids`` must be
+    non-decreasing too. For a midpoint ``m`` the window is every point with
+    ``m - w <= s <= m + w``, inclusive at both ends and clipped one-sided where
+    the points end; the grade is ``(alt[l] - alt[f]) / (s[l] - s[f])`` over its
+    first and last points. Fewer than two points, or ``s[l] <= s[f]``, is no
+    grade. ``segment_grades`` passes the midpoint of every counted segment; a
+    course profile passes the midpoint of every grid step.
+    """
+    _check_half_width(half_width_m)
+    n = len(s)
+    first = 0  # the first point with s >= m - w
+    end = 0  # one past the last point with s <= m + w
 
     grades: list[float | None] = []
-    for seg in tb.segments:
-        if not seg.counted:
-            grades.append(None)
-            continue
-        m = (s[seg.k] + s[seg.k + 1]) / 2
+    for m in mids:
         low, high = m - half_width_m, m + half_width_m
-        while first < n and present[first][0] < low:
+        while first < n and s[first] < low:
             first += 1
-        while end < n and present[end][0] <= high:
+        while end < n and s[end] <= high:
             end += 1
         if end - first < 2:
             grades.append(None)
             continue
-        s_f, alt_f = present[first]
-        s_l, alt_l = present[end - 1]
+        s_f, alt_f = s[first], alt[first]
+        s_l, alt_l = s[end - 1], alt[end - 1]
         ds = s_l - s_f
         if ds <= 0.0:
             grades.append(None)
             continue
         grades.append((alt_l - alt_f) / ds)
     return grades
+
+
+def _check_half_width(half_width_m: float) -> None:
+    if not math.isfinite(half_width_m) or half_width_m <= 0.0:
+        raise ValueError(f"half_width_m must be positive and finite, got {half_width_m!r}")

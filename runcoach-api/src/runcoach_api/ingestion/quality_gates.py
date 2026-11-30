@@ -26,6 +26,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 
+from runcoach_api.metrics.profile import ALTITUDE_SMOOTHING_WINDOW, centred_mean
 from runcoach_api.models import Record
 
 _GAP_TOLERANCE = 1e-6
@@ -71,7 +72,9 @@ _CADENCE_LOCK_MIN_CONSECUTIVE = 30
 # the grade itself is taken downstream over spec/03 section 3.3.1's
 # +/-25 m window of reconstructed distance, not over this window. See
 # F003's Decision Log, 2026-09-03 "S1 altitude smoothing window" entry.
-_ALTITUDE_SMOOTHING_WINDOW = 3
+# The value lives in ``metrics/profile.py`` so a course profile smooths
+# with the same window; metrics imports nothing from ingestion.
+_ALTITUDE_SMOOTHING_WINDOW = ALTITUDE_SMOOTHING_WINDOW
 
 # Numeric per-sample fields eligible for linear interpolation across a
 # gap: every Record field except the time axis itself and the
@@ -294,14 +297,15 @@ def _smooth_altitude(records: list[Record]) -> None:
     half = _ALTITUDE_SMOOTHING_WINDOW // 2
     n = len(records)
     original = [r.altitude for r in records]
+    smoothed = centred_mean(original, _ALTITUDE_SMOOTHING_WINDOW)
     for i, record in enumerate(records):
         if original[i] is None:
             continue
+        record.altitude = smoothed[i]
         lo = max(0, i - half)
         hi = min(n, i + half + 1)
-        window_values = [v for v in original[lo:hi] if v is not None]
-        record.altitude = sum(window_values) / len(window_values)
-        if len(window_values) > 1 and "altitude_smoothed" not in record.sample_quality:
+        contributing = sum(1 for v in original[lo:hi] if v is not None)
+        if contributing > 1 and "altitude_smoothed" not in record.sample_quality:
             record.sample_quality.append("altitude_smoothed")
 
 
