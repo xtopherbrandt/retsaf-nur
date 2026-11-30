@@ -23,6 +23,80 @@ A test now pins what the response metrics' summary computes for three uploaded r
 current `rules_version`, so a change to the segment, grade or GAP code that moves a steady minute
 turns it red until `RULES_VERSION` is raised and the new version's values are written.
 
+### A goal race's course: `runcoach course`, `/courses` and `/goal/course`
+
+F042: the goal projection can be read on the race's course instead of a flat one. Give a course
+from the race's GPX file or from a run you recorded on it, attach it to the goal, and `runcoach goal`
+prints the projected finish on that course's hills with the course beside it.
+
+**Adding a course.** `runcoach course add FILE.gpx [--name TEXT]` adds a course from a GPX file;
+`runcoach course add --run YYYY-MM-DD [--name TEXT]` adds one from the run you recorded that day (the
+day as your watch's local calendar has it, so a run at 23:30 is found on its own date), and `--run`
+also takes a session ID. A date with no run prints `no run on DATE`; a date with two or more runs
+lists them with their IDs, start times and distances and stores nothing, so add the one you mean by
+its ID. `runcoach course` lists the stored courses, newest first. Adding the same file or the same
+run again returns the course already stored, under its first name. Courses are not deleted.
+
+**What a course holds.** Its length, climb and descent (counted with the same 1 m hysteresis as a
+run's), net elevation change, and its hill ratio: the grade-adjusted distance per metre of course,
+priced point by point on the same Minetti curve that grade-adjusts every run, over a 5 m grid
+graded within 25 m either side. A GPX course also serves the share of its length that was filled in
+between points more than 50 m apart and the share priced at the clamped grade (past 45 %). A run
+course is a copy taken when it is added: deleting or re-importing the run later leaves the course,
+and any goal pointing at it, unchanged.
+
+**What a course refuses.** A GPX file that is not GPX, carries a DTD or an entity, has fewer than
+two distinct points, a point without an elevation (`ele`) or with an impossible coordinate, or a
+length over 250 km is refused with a 422 naming the reason, and nothing is stored. A file over the
+upload ceiling is a 413. A run is a course only when its grade-adjusted pace covers the whole run
+(the bar a race meets to enter the endurance exponent); a run with a stretch it could not grade is
+refused naming the graded share, and so is a session that is not a run.
+
+**Attaching it to the goal.** `runcoach goal course FILE.gpx`, `--run DATE|ID` or `--course-id ID`
+attaches a course to the active goal, adding it first when it is new; `--clear` detaches it. A
+course more than 5 % longer or shorter than the goal distance is refused, naming both lengths:
+probably the wrong file or the wrong race. Within 5 %, the course is fitted to the goal distance.
+`runcoach goal preview half --course FILE.gpx`, `--run DATE|ID` or `--course-id ID` previews a goal
+on a course (a new file or run is stored as a course; an existing ID writes nothing).
+`runcoach goal set` with the same date and distance keeps the course and prints `course kept`; a
+different date or distance drops it and prints `course dropped`.
+
+**How the projection reads a course.** The finish is read off the endurance line at the course's
+grade-adjusted distance (the goal distance times the hill ratio), the same distance every hilly race
+entered the line at, and the pace is that time over the goal distance. So a hilly course costs a
+little more than the flat time times the ratio, because the effort is also longer on the endurance
+curve. The confidence label's calibrated range still reads the goal distance (a hilly marathon is
+still a marathon), and the check against 1.5 times the longest race reads the grade-adjusted
+distance. A course adds no width to the range, and neither does a flat goal or a share of
+filled-in points: the course's facts are printed instead, ending with what the hills add in time
+and as a share of the flat time. With a course, the assumptions list starts with `hills_by_grade_only`
+in place of `flat_course`.
+
+Hills are priced by grade alone: a trail or technical course reads faster than it runs, and a GPX
+file's elevation can inflate the climb, so compare the printed climb with the race's published
+figure. A net-downhill course is priced on the same curve and may read fast; the net change is
+printed beside it. Altitude, heat and wind are not modelled and stay listed in the assumptions.
+
+**API.** `POST /courses` (multipart GPX), `POST /courses/from-run` (`{"session_id", "name"}`),
+`GET /courses` and `GET /courses/{id}` serve the `Course`. `PUT /goal/course` (`{"course_id"}`) and
+`DELETE /goal/course` attach and detach, serving the goal. `POST /goal/preview` takes an optional
+`course_id`. The pace target serves `course` (null without one) with the course's figures,
+`d_eq_m`, `hills_add_s` and `hills_add_fraction`; a `PUT /goal` re-set serves `course_carried`
+(true, false, or null when the old goal had no course). `PUT /goal`, `PUT /goal/course` and
+`DELETE /goal/course` answer 409 `goal_changed` and store nothing when the active goal changed while
+they ran. `GET /sessions` takes an optional `on=YYYY-MM-DD`, the sessions that started on that day
+in `athlete_timezone`; without it the list is unchanged, and a malformed date is a 422. A
+`course_elevation` or `environment` sent with the race is still refused, now with "a course is
+attached with PUT /goal/course; conditions are not modelled yet".
+
+**Under the hood.** The goal projection module now takes the official distance and the distance
+the line is read at as two arguments; without a course they are equal and every figure is
+unchanged, and the earlier projection tests pass as they were. GPX files are parsed with
+`defusedxml` (a new runcoach-api dependency), because the standard library's XML parser expands
+internal entities. The altitude smoothing window moved from the session gate into a metrics
+module both the gate and the course read; its value is unchanged. The store gains a `courses` table
+and a nullable `course_id` on goals, added on first start.
+
 ## 2026-11-26 through 2026-11-27 — Sprint 031: Build-up report, and the full suite in parallel
 
 ### Build-up report: `runcoach buildups` and `GET /metrics/buildups`
