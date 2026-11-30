@@ -1818,6 +1818,7 @@ def read_session_page(
     limit: int,
     before: tuple[str, str] | None = None,
     include_nights: bool = False,
+    day: tuple[str | None, str | None] | None = None,
 ) -> list[dict]:
     """Up to ``limit + 1`` session rows for ``GET /sessions``, newest first (F019 AC1, AC3).
 
@@ -1837,6 +1838,13 @@ def read_session_page(
     that names a night is still a position in the order: the rows after it
     are returned.
 
+    ``day`` is ``(start, end)`` from ``session_list.local_day_bounds``: only
+    rows with ``start <= start_time < end`` are returned, compared as text
+    because both bounds and every stored ``start_time`` are spelled
+    ``datetime.isoformat()`` of an aware UTC value (``+00:00``). A ``None``
+    bound is open. It combines with ``before`` and ``include_nights`` in the
+    same ``WHERE``, so the paging is the paging of that day's rows.
+
     Raises ``SessionStoreOutOfStepError`` naming the column when ``sessions``
     lacks one the select names (a store that has not been through
     ``init_schema`` since the ``name`` column was added), so the route can
@@ -1854,6 +1862,14 @@ def read_session_page(
     if not include_nights:
         clauses.append("(activity_tag IS NULL OR activity_tag <> :night_tag)")
         params["night_tag"] = OVERNIGHT_TAG
+    if day is not None:
+        day_start, day_end = day
+        if day_start is not None:
+            clauses.append("start_time >= :day_start")
+            params["day_start"] = day_start
+        if day_end is not None:
+            clauses.append("start_time < :day_end")
+            params["day_end"] = day_end
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     try:
         rows = conn.execute(

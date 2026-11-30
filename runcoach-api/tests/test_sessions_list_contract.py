@@ -119,7 +119,7 @@ def test_the_contract_session_summary_page_and_parameters_match_the_served_route
     # since and limit through their $ref: name, type, minimum, maximum, default.
     params = {p["name"]: p for p in (_resolve_parameter(contract, p) for p in op["parameters"])}
     built_params = {p["name"]: p for p in built_op["parameters"]}
-    assert set(params) == set(built_params) == {"since", "limit", "include_nights"}
+    assert set(params) == set(built_params) == {"since", "limit", "include_nights", "on"}
     for name in ("since", "limit"):
         assert params[name]["in"] == built_params[name]["in"] == "query"
         assert not params[name].get("required", False) and not built_params[name].get("required", False)
@@ -158,10 +158,11 @@ def test_the_shared_paging_components_are_unchanged() -> None:
 
 def test_the_list_parameters_are_since_limit_and_include_nights() -> None:
     """F028 AC6: ``include_nights`` is an optional query boolean, default false, written inline on
-    ``listSessions`` (the shared ``Since`` and ``Limit`` stay as they are), and served the same."""
+    ``listSessions`` (the shared ``Since`` and ``Limit`` stay as they are), and served the same.
+    F042 AC7's ``on`` follows it (``test_sessions_on_date.py`` pins its entry)."""
     contract = _contract()
     op = contract["paths"][LIST_PATH]["get"]
-    assert op["parameters"] == [
+    assert op["parameters"][:3] == [
         {"$ref": "#/components/parameters/Since"},
         {"$ref": "#/components/parameters/Limit"},
         {
@@ -172,11 +173,12 @@ def test_the_list_parameters_are_since_limit_and_include_nights() -> None:
             "description": op["parameters"][2]["description"],
         },
     ], op["parameters"]
+    assert [p.get("name") for p in op["parameters"][3:]] == ["on"], op["parameters"]
     description = op["parameters"][2]["description"]
     assert "overnight_hrv" in description and "\n" not in description.strip(), description
     built = {p["name"]: p for p in app.openapi()["paths"][LIST_PATH]["get"]["parameters"]}
     print(f"  served parameters: {sorted(built)}")
-    assert list(built) == ["since", "limit", "include_nights"], list(built)
+    assert list(built) == ["since", "limit", "include_nights", "on"], list(built)
     served = built["include_nights"]
     assert served["in"] == "query" and not served.get("required", False), served
     schema = _served_scalar(served["schema"])

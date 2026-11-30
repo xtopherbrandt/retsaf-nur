@@ -1312,6 +1312,7 @@ def list_sessions(
     since: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     include_nights: bool = Query(False),
+    on: str | None = Query(None),
 ) -> SessionPage:
     """The stored sessions, newest first, keyset-paged (F019), on the contract's path
     (``operationId: listSessions``).
@@ -1329,6 +1330,15 @@ def list_sessions(
     that ``session_list.decode_cursor`` refuses is a ``RequestValidationError``
     with ``loc ("query", "since")``, as ``update_me`` raises its clock check,
     so the body is FastAPI's default ``{detail: [...]}``.
+
+    ``on`` (F042 AC7), a ``YYYY-MM-DD``, keeps only the sessions whose start
+    falls on that day in ``athlete_timezone``, read from the config per
+    request: ``session_list.local_day_bounds`` gives the UTC bounds of
+    ``[local midnight, next local midnight)``, DST-correct through
+    ``zoneinfo``, and the page query filters on them beside ``since`` and
+    ``include_nights``, so ``limit`` and the cursor page that day's rows. A
+    value it refuses is a ``RequestValidationError`` at ``("query", "on")``,
+    raised as the ``since`` check is. Without ``on`` the zone is not read.
 
     Each running row's three numbers are ``segments.recorded_totals`` over
     the ``(t, distance)`` records ``db.read_session_totals_rows`` reads
@@ -1350,11 +1360,19 @@ def list_sessions(
             raise RequestValidationError(
                 [{"type": "value_error", "loc": ("query", "since"), "msg": f"Value error, {exc}", "input": since}]
             ) from exc
+    day = None
+    if on is not None:
+        try:
+            day = session_list.local_day_bounds(on, ZoneInfo(db._load_config_cached().athlete_timezone))
+        except ValueError as exc:
+            raise RequestValidationError(
+                [{"type": "value_error", "loc": ("query", "on"), "msg": f"Value error, {exc}", "input": on}]
+            ) from exc
 
     conn = db.get_connection()
     try:
         try:
-            rows = db.read_session_page(conn, limit=limit, before=before, include_nights=include_nights)
+            rows = db.read_session_page(conn, limit=limit, before=before, include_nights=include_nights, day=day)
         except db.SessionStoreOutOfStepError as exc:
             raise HTTPException(
                 500, f"the session store is out of step ({exc}); restart the API, whose startup repairs it"

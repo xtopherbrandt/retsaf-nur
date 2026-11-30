@@ -34,14 +34,20 @@ distance ``D`` over the counted segments (``segments.recorded_totals``, the
 one segment rule), mapped as the features route maps them: ``duration_s``
 null iff ``T`` is 0; ``distance_m`` and ``avg_pace_s_per_km`` null iff ``D``
 is 0; pace ``1000 * T / D``.
+
+**The local day** (F042 AC7) of ``GET /sessions?on=``: ``local_day_bounds``
+turns a ``YYYY-MM-DD`` into the UTC bounds of ``[local midnight, next local
+midnight)`` in the zone it is handed (the route reads ``athlete_timezone``),
+in the stored ``+00:00`` spelling, so a DST day is its 23 or 25 hours.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from runcoach_api.metrics.segments import recorded_totals
 
@@ -50,6 +56,7 @@ __all__ = [
     "NO_NUMBERS",
     "decode_cursor",
     "encode_cursor",
+    "local_day_bounds",
     "page",
     "recorded_totals",
     "session_name",
@@ -79,6 +86,42 @@ def session_name(workout_name: str | None, profile_name: str | None) -> str | No
 CURSOR_SEPARATOR = "|"
 
 _UTC = timedelta(0)
+
+
+# ASCII digits only: ``\d`` would admit other scripts' digits, and
+# ``date.fromisoformat`` alone would admit the basic form ``20260301``.
+_LOCAL_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def local_day_bounds(on: str, zone: tzinfo) -> tuple[str | None, str | None]:
+    """The UTC ``(start inclusive, end exclusive)`` of the day ``on`` names in ``zone``, or ``ValueError``.
+
+    ``on`` must be exactly ``YYYY-MM-DD`` and a real calendar date. Each bound
+    is the local midnight (``fold=0``) converted to UTC with ``isoformat()``,
+    the stored ``start_time`` spelling, so the bounds compare as text against
+    the stored rows. A bound that falls outside the calendar (the start of
+    0001-01-01 east of UTC, the end of 9999-12-31) is ``None``: open, since no
+    stored row lies beyond it.
+    """
+    if not isinstance(on, str) or _LOCAL_DAY.fullmatch(on) is None:
+        raise ValueError(f"on must be a date written YYYY-MM-DD, not {on!r}")
+    try:
+        day = date.fromisoformat(on)
+    except ValueError as exc:
+        raise ValueError(f"on is not a calendar date: {on!r} ({exc})") from exc
+
+    def _utc_midnight(local: date) -> str | None:
+        try:
+            return datetime.combine(local, time(0), tzinfo=zone).astimezone(UTC).isoformat()
+        except OverflowError:
+            return None
+
+    start = _utc_midnight(day)
+    try:
+        end = _utc_midnight(day + timedelta(days=1))
+    except OverflowError:
+        end = None
+    return start, end
 
 
 def encode_cursor(start_time: str, session_id: str) -> str:
