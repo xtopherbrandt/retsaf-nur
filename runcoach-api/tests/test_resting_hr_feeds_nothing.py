@@ -111,7 +111,9 @@ call around it, so a second reader written inside the statement is a finding too
 (``test_a_second_reader_inside_the_allowed_statement_is_red``). What the pin does not see is a
 reference changed in place for one with the same label (the day column swapped for the seven-day
 column inside the same ``append``); the reads half does not read the build-ups, so nothing here
-sees that one.
+sees that one. The build-up row unit tests do: their rows carry a seven-day average 7 bpm above
+the day value, so that swap changes a window's value and reds them
+(``test_buildup_rows.py``'s ``test_a_seven_day_for_one_day_swap_reds_the_row_test``).
 
 The planted tests copy ``runcoach-api/src`` into ``tmp_path`` and edit the copy only
 (``_write_planted`` refuses a path under the real source). They plant a ``SELECT`` in

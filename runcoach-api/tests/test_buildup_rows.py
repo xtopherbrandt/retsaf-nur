@@ -11,6 +11,7 @@ The resting heart rate rows have the shape ``db.list_resting_hr`` returns, with 
 from __future__ import annotations
 
 import math
+import statistics
 from datetime import date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -296,14 +297,17 @@ def test_ac6_the_tied_band_is_never_read() -> None:
 
 
 def _row(day: date, bpm: int, *, state: str = "settled", serial: int = 1111111) -> dict[str, Any]:
-    """A row as ``db.list_resting_hr`` returns it, with made-up figures and a made-up watch."""
+    """A row as ``db.list_resting_hr`` returns it, with made-up figures and a made-up watch. The
+    seven-day average is 7 bpm above a numeric day value, so a reader of the wrong column moves
+    the window's value; a value that is not a number is copied as it is."""
+    seven_day = bpm + 7 if type(bpm) in (int, float) else bpm
     return {
         "day": day.isoformat(),
         "watch_serial": serial,
         "watch": "fr945",
         "state": state,
         "garmin_day_bpm": bpm,
-        "garmin_7day_avg_bpm": bpm,
+        "garmin_7day_avg_bpm": seven_day,
         "reading_time": f"{day.isoformat()}T22:00:00+00:00",
         "utc_offset_s": 3600,
         "file_time_created": None,
@@ -322,6 +326,32 @@ def _first_window_rows() -> list[dict[str, Any]]:
     # Outside the window on both sides.
     rows += [_row(START - timedelta(days=1), 90), _row(START + timedelta(days=14), 90)]
     return rows
+
+
+def test_a_seven_day_for_one_day_swap_reds_the_row_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_row`` writes the seven-day average 7 bpm above the day value, so a day reader that reads
+    ``garmin_7day_avg_bpm`` in place of ``garmin_day_bpm`` changes the window's value and the row
+    tests above go red. The swapped reader here differs from ``_day_values`` in that column only."""
+    rows = _first_window_rows()
+    honest = buildup_rows.resting_hr(rows, START, PEAK, rows_in_store=len(rows))
+
+    def seven_day_values(rows: Any) -> dict[date, float]:
+        by_day: dict[date, list[Any]] = {}
+        for row in rows:
+            if row["state"] == buildup_rows.SETTLED:
+                by_day.setdefault(date.fromisoformat(row["day"]), []).append(row["garmin_7day_avg_bpm"])
+        values: dict[date, float] = {}
+        for day, readings in by_day.items():
+            numbers = [bpm for reading in readings if (bpm := buildup_rows.finite(reading)) is not None]
+            if numbers:
+                values[day] = statistics.median(numbers)
+        return values
+
+    monkeypatch.setattr(buildup_rows, "_day_values", seven_day_values)
+    swapped = buildup_rows.resting_hr(rows, START, PEAK, rows_in_store=len(rows))
+    print(f"  day column {honest['first']}  seven-day column {swapped['first']}")
+    assert honest["first"] == {"bpm": 49, "days": 9, "unavailable": None}
+    assert swapped["first"] == {"bpm": 56, "days": 9, "unavailable": None}
 
 
 def test_ac7_two_watches_on_one_day_count_once_at_their_median() -> None:
