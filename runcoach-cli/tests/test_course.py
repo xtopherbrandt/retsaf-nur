@@ -14,7 +14,7 @@ Probe table for the ``--run`` resolver (what it reads, and what each input must 
 |---|---|
 | ``YYYY-MM-DD`` with one running session that day (and a walk) | ``GET /sessions?on=DATE`` once, the run added by id |
 | ``YYYY-MM-DD`` with none running (only a walk) | "no run on DATE", exit 1, nothing posted |
-| ``YYYY-MM-DD`` with two runs | each ID, start time (UTC, as served) and distance, exit 1, nothing posted |
+| ``YYYY-MM-DD`` with two runs | each ID, start time (the computer's local zone, as ``runcoach sessions`` prints it) and distance, exit 1, nothing posted |
 | a page holding a session days away from DATE (an API that ignores ``on``) | the older-API message, exit 1, nothing posted |
 | anything else (a session id) | posted as the id, no session list read |
 | a 404 ``Not Found`` on ``/courses`` | the older-API message, exit 1 |
@@ -28,9 +28,11 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from runcoach_cli.commands import sessions
 from runcoach_cli.main import app
 from typer.testing import CliRunner
 
@@ -306,23 +308,26 @@ def test_course_add_run_no_run_exits_1(install_mock_client) -> None:
         assert api.calls == ["GET /sessions"]
 
 
-def test_course_add_run_two_runs_lists_both_and_stores_nothing(install_mock_client) -> None:
-    """Two runs on the day list each ID, start time (UTC, as served: the page carries no zone) and
-    distance, and exit 1 before any course is posted; ``goal course`` and ``goal preview`` stop the
-    same way."""
+def test_course_add_run_two_runs_lists_both_and_stores_nothing(install_mock_client, monkeypatch) -> None:
+    """Two runs on the day list each ID, start time and distance, and exit 1 before any course is
+    posted; ``goal course`` and ``goal preview`` stop the same way. The start times print as
+    ``runcoach sessions`` prints them: ``YYYY-MM-DD HH:MM`` in the computer's local zone
+    (``sessions.LOCAL_ZONE``, here America/Vancouver, UTC-8 on 2025-11-20 in every tzdata), with no
+    zone label. The evening run starts at 05:10 on 2025-11-21 in UTC and prints 21:10 on the 20th."""
+    monkeypatch.setattr(sessions, "LOCAL_ZONE", ZoneInfo("America/Vancouver"))
     page = _page(
-        _session("s-pm", "2026-06-06T23:10:00+00:00", distance_m=8012.0, name="Shakeout"),
-        _session("s-am", "2026-06-06T14:00:00+00:00", distance_m=21020.0),
+        _session("s-pm", "2025-11-21T05:10:00+00:00", distance_m=8012.0, name="Shakeout"),
+        _session("s-am", "2025-11-20T16:00:00+00:00", distance_m=21020.0),
     )
     expected = [
-        "2 runs on 2026-06-06; give one ID with --run:",
-        "  s-pm  2026-06-06 23:10 UTC  8.01 km  Shakeout",
-        "  s-am  2026-06-06 14:00 UTC  21.02 km  Run",
+        "2 runs on 2025-11-20; give one ID with --run:",
+        "  s-pm  2025-11-20 21:10  8.01 km  Shakeout",
+        "  s-am  2025-11-20 08:00  21.02 km  Run",
     ]
     for args in (
-        ["course", "add", "--run", "2026-06-06"],
-        ["goal", "course", "--run", "2026-06-06"],
-        ["goal", "preview", "half", "--run", "2026-06-06"],
+        ["course", "add", "--run", "2025-11-20"],
+        ["goal", "course", "--run", "2025-11-20"],
+        ["goal", "preview", "half", "--run", "2025-11-20"],
     ):
         api, result = _invoke(install_mock_client, {"GET /sessions": page}, args)
         assert result.exit_code == 1, result.output

@@ -13,9 +13,9 @@ when the same bytes or the same run were added before (200).
 ``YYYY-MM-DD`` is the athlete's local day, read through ``GET /sessions?on=DATE`` (the server
 applies ``athlete_timezone``; the CLI sends the date as given and converts nothing), running sessions
 only. None prints ``no run on DATE`` and exits 1; two or more print each ID, start time and distance
-and exit 1, before any course is stored. The page carries no zone, so the start times print in UTC,
-as served, labelled ``UTC``, never in the computer's zone. Anything else is a session ID, posted as
-given.
+and exit 1, before any course is stored. The start times print as ``runcoach sessions`` prints
+them, ``YYYY-MM-DD HH:MM`` in the computer's local zone (``sessions.LOCAL_ZONE`` when set), applied
+per instant, with no zone label. Anything else is a session ID, posted as given.
 
 The course line ``runcoach goal`` and ``goal preview`` print under the head is ``course_line``:
 ``Course <name> (<source>): <length> km, stretched <+x.x> % to the race distance, climb <m> m,
@@ -52,6 +52,7 @@ from runcoach_cli.api_client import (
     upload_course,
 )
 from runcoach_cli.commands import goal as goal_cmd
+from runcoach_cli.commands import sessions as sessions_cmd
 from runcoach_cli.commands.profile import _fail
 from runcoach_cli.commands.sessions import _printable, _write_utf8, format_distance
 
@@ -272,7 +273,8 @@ def resolve_run(cfg: config.Config, value: str) -> str:
             distance = run.get("distance_m")
             km = "-" if distance is None else f"{format_distance(distance)} km"
             name = run.get("name")
-            line = f"  {_printable(str(run['session_id']))}  {_utc(run['start_time']).strftime('%Y-%m-%d %H:%M')} UTC  {km}"
+            stamp = sessions_cmd._local_stamp(run["start_time"], sessions_cmd.LOCAL_ZONE)
+            line = f"  {_printable(str(run['session_id']))}  {stamp}  {km}"
             if name is not None:
                 line += f"  {_printable(str(name))}"
             _write_utf8(line)
