@@ -433,7 +433,7 @@ paths:
         it and the label. No plan is built from it. The race date is judged against the athlete's
         local today (a date before it is a 422 on `race.date` and nothing is stored); the
         projection is computed before the row is written, so a projection that raises stores
-        nothing; one served unavailable (`projection_not_finite` among them) is stored and served with its reason. Takes no `as_of`. The active goal's course (F042) is kept when `race.date` and `race.distance_m` both equal the active goal's (`course_carried` true, the projection read on it), else dropped (false), null when the old goal had none; a course is attached with attachGoalCourse, and `course_elevation` and conditions are refused (422), not modelled. When the active goal changes between the read and the write, 409 `{"detail": "goal_changed"}` and nothing is stored.
+        nothing; one served unavailable (`projection_not_finite` among them) is stored and served with its reason. Takes no `as_of`. The active goal's course (F042) is kept when `race.date` and `race.distance_m` both equal the active goal's (`course_carried` true, the projection read on it), else dropped (false), null when the old goal had none; a course is attached with attachGoalCourse, and `course_elevation` and conditions are refused (422), not modelled. When the active goal changes between the read and the write, or its course does (attachGoalCourse or detachGoalCourse meanwhile), 409 `{"detail": "goal_changed"}` and nothing is stored.
       x-readiness: implemented
       x-owner-spec: "spec/01; spec/08 §8.5.2; research/00 GOAL-02"
       x-story: [initialize-race-goal, discuss-race-goal]
@@ -5199,7 +5199,9 @@ components:
         getResponseMetrics' 200 (F037 reference sections 6 and 8, F038 reference sections 4 and
         5): the band, the current rules version, the weeks oldest first, the computed runs with
         band or tied minutes, the counts, the tied band and why the threshold could not be read.
-        Computed on read; nothing written. The weekly EF is read by GET /state's running_economy only.
+        Computed on read; nothing written. GET /state's running_economy entry reads the weekly EF,
+        and the build-up report (GET /metrics/buildups) reads the weekly HR and EF; nothing reads
+        either for a decision.
       required: [band, rules_version, weeks, runs, counts, tied_band, tied_unavailable]
       properties:
         band: { $ref: "#/components/schemas/ResponseBand" }
