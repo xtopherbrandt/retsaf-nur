@@ -134,6 +134,16 @@ def test_not_xml_is_course_not_gpx() -> None:
         assert _refused(data).code == "course_not_gpx"
 
 
+def test_unknown_xml_encoding_is_refused_at_the_reader() -> None:
+    """An XML declaration naming an encoding expat does not know raises ``LookupError`` inside the
+    parse; the reader refuses it as ``course_not_gpx`` "the file is not XML"."""
+    data = _gpx(b"<trk><trkseg>" + _pt(b"trkpt", 0.0, 1.0) + _pt(b"trkpt", 10.0, 2.0) + b"</trkseg></trk>")
+    data = data.replace(b'encoding="UTF-8"', b'encoding="x-nonsense"')
+    refused = _refused(data)
+    assert refused.code == "course_not_gpx"
+    assert refused.detail == "the file is not XML"
+
+
 def test_other_root_is_course_not_gpx() -> None:
     data = (
         b'<?xml version="1.0"?><TrainingCenterDatabase '

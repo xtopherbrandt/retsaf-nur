@@ -324,6 +324,57 @@ def test_each_refused_file_is_422_and_stores_nothing(
     assert client.get("/courses").json() == []
 
 
+def test_unknown_xml_encoding_is_course_not_gpx(client: TestClient) -> None:
+    """A GPX file whose XML declaration names an unknown encoding (expat raises ``LookupError``) is
+    422 ``course_not_gpx`` "the file is not XML", not a 500; nothing is stored."""
+    data = (
+        '<?xml version="1.0" encoding="x-nonsense"?>' + _GPX_OPEN + _trk(_TWO) + "</gpx>"
+    ).encode()
+    response = _post_gpx(client, data)
+    print(f"  {response.status_code} {response.text}")
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == {"code": "course_not_gpx", "message": "the file is not XML"}
+    assert _course_count() == 0
+
+
+# Finite elevations large enough that the profile's arithmetic overflows: the resample's
+# interpolation, the 3-sample mean, a grade or the climb sum. Ten points 11 m apart along
+# longitude 0.
+_HUGE_ELEVATIONS = {
+    "constant_6e307": [6e307] * 10,
+    "constant_9e307": [9e307] * 10,
+    "constant_1e308": [1e308] * 10,
+    "alternating_1e308": [1e308 if k % 2 == 0 else -1e308 for k in range(10)],
+}
+
+
+@pytest.mark.parametrize("label", list(_HUGE_ELEVATIONS))
+def test_huge_elevations_are_refused_not_500(client: TestClient, label: str) -> None:
+    """Each elevation is finite, so the reader accepts it, but the profile computes a non-finite
+    value from it. The course is refused as 422 ``course_not_gpx`` with a plain sentence and nothing
+    is stored. (No plausibility bound is applied: a finite but implausible course whose figures stay
+    finite is still accepted.)"""
+    points = [(k * 11.0 / METRES_PER_DEGREE, 0.0, ele) for k, ele in enumerate(_HUGE_ELEVATIONS[label])]
+    response = _post_gpx(client, (_HEADER + _GPX_OPEN + _trk(points) + "</gpx>").encode())
+    print(f"  {label}: {response.status_code} {response.text}")
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == {
+        "code": "course_not_gpx",
+        "message": "the elevations are too large to read",
+    }
+    assert _course_count() == 0
+
+
+def test_large_but_finite_figures_are_still_accepted(client: TestClient) -> None:
+    """The overflow screen is not a plausibility bound: 1e307 m everywhere profiles to finite
+    figures and is stored (201)."""
+    points = [(k * 11.0 / METRES_PER_DEGREE, 0.0, 1e307) for k in range(10)]
+    response = _post_gpx(client, (_HEADER + _GPX_OPEN + _trk(points) + "</gpx>").encode())
+    print(f"  {response.status_code} {response.text[:200]}")
+    assert response.status_code == 201, response.text
+    assert _course_count() == 1
+
+
 def test_over_ceiling_declared_is_413(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """A file whose declared length is over the ceiling (plus the multipart allowance) is the
     middleware's plain-text 413, read at request time; nothing is stored."""

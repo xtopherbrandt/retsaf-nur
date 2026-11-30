@@ -229,8 +229,40 @@ def test_zero_length_refused() -> None:
     assert isinstance(empty, course.CourseRefused) and empty.code == "course_too_few_points"
 
 
+def test_the_course_end_joins_the_grid_past_1e_9_m() -> None:
+    """Reference section 2.2 step 2: ``L`` joins the grid when ``L - x_last > 1e-9``. A flat course
+    1000.4 m long has 1000.4 as its last grid point and is priced over all of it (``r == 1``); an end
+    within 1e-9 m of the last product adds no point."""
+    assert course.grid_distances(1000.4) == [k * 5.0 for k in range(201)] + [1000.4]
+    flat = course.profile_from_distances([0.0, 1000.4], [0.0, 0.0])
+    assert isinstance(flat, course.CourseProfile)
+    print(f"  r {flat.hill_ratio!r}, last grid point {flat.grid.distance_m[-1]!r}")
+    assert flat.grid.distance_m[-1] == 1000.4
+    assert flat.hill_ratio == 1.0
+    assert course.grid_distances(1000.0 + 1e-10) == [k * 5.0 for k in range(201)]
+
+
+@pytest.mark.parametrize(
+    "elevation",
+    [[6e307] * 10, [1e308] * 10, [1e308 if k % 2 == 0 else -1e308 for k in range(10)]],
+    ids=["constant_6e307", "constant_1e308", "alternating_1e308"],
+)
+def test_a_non_finite_profile_value_is_refused(elevation: list[float]) -> None:
+    """Finite elevations whose profile arithmetic overflows return a ``CourseRefused`` with the
+    ``course_not_gpx`` code instead of raising."""
+    got = course.profile_from_distances([k * 11.0 for k in range(10)], elevation)
+    assert isinstance(got, course.CourseRefused), got
+    assert got.code == "course_not_gpx"
+    assert got.detail == "the elevations are too large to read"
+
+
 def test_named_constants_and_zero_length_step() -> None:
+    from runcoach_api import main
+
+    # The mismatch constant is the one the goal routes read: main keeps no copy of its own.
     assert course.MAX_LENGTH_MISMATCH == 0.05
+    assert main.course_profile is course
+    assert "MAX_LENGTH_MISMATCH" not in vars(main)
     assert course.COURSE_GRID_M == 5
     assert course.INTERPOLATION_GAP_M == 50
     assert course.EARTH_RADIUS_M == 6371008.8

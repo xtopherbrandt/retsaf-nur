@@ -22,6 +22,12 @@ joined in document order by the reader) and returns a ``CourseProfile`` or a ``C
    grid's ends are the course's ends, so C9 (200 m falling to 0) reads -200 as reference
    section 6 states, where the one-sided smoothed ends would read about -199.96.
 
+Finite elevations can still overflow in steps 2-5 (6e307 m everywhere makes the 3-sample sum
+infinite). When any value the steps compute is non-finite (an interpolated or smoothed elevation, a
+grade, the climb, the descent, the net elevation or ``r``), the course is ``course_not_gpx``, "the
+elevations are too large to read". No plausibility bound is applied: a finite but implausible
+course whose figures stay finite is profiled.
+
 ``profile_from_distances`` runs the same steps from a distance series instead of coordinates.
 ``resample`` is step 2 alone: a recorded run's stored profile is its own distance and gate-smoothed
 altitude resampled to the grid (reference section 2.1), with no second smoothing.
@@ -64,6 +70,7 @@ _GRID_END_SLACK_M = 1e-9  # reference section 2.2 step 2: L joins the grid when 
 
 TOO_FEW_POINTS = "course_too_few_points"
 TOO_LONG = "course_too_long"
+NOT_GPX = "course_not_gpx"
 
 
 @dataclass(frozen=True)
@@ -72,6 +79,17 @@ class CourseRefused:
 
     code: str
     detail: str
+
+
+_NOT_FINITE = CourseRefused(NOT_GPX, "the elevations are too large to read")
+"""Finite elevations whose profile arithmetic overflows (an interpolated or smoothed elevation, a
+grade, the climb or descent, the net elevation or ``r`` comes out non-finite). This is an overflow
+screen, not a plausibility bound: a finite but implausible course whose figures stay finite is
+profiled."""
+
+
+def _all_finite(*series: Sequence[float]) -> bool:
+    return all(math.isfinite(v) for values in series for v in values)
 
 
 @dataclass(frozen=True)
@@ -213,8 +231,12 @@ def profile_from_distances(
     raw = resample(s, elevation, lat, lon)
     xs = raw.distance_m
     smoothed = [float(v) for v in centred_mean(raw.elevation_m, ALTITUDE_SMOOTHING_WINDOW)]  # type: ignore[arg-type]
+    if not _all_finite(raw.elevation_m, smoothed):
+        return _NOT_FINITE
     mids = [(xs[k] + xs[k + 1]) / 2 for k in range(len(xs) - 1)]
     grades = window_grades(xs, smoothed, mids, GRADE_HALF_WIDTH_M)
+    if not _all_finite([i for i in grades if i is not None]):
+        return _NOT_FINITE
 
     equivalent_m = 0.0
     clamped_m = 0.0
@@ -229,14 +251,18 @@ def profile_from_distances(
             clamped_m += step
 
     climb, descent = hysteresis_climb(smoothed)
+    hill_ratio = equivalent_m / length
+    net = raw.elevation_m[-1] - raw.elevation_m[0]
+    if not _all_finite([climb, descent, hill_ratio, net]):
+        return _NOT_FINITE
     gap_m = float(INTERPOLATION_GAP_M)
     interpolated_m = sum(b - a for a, b in itertools.pairwise(s) if b - a > gap_m)
     return CourseProfile(
         length_m=length,
-        hill_ratio=equivalent_m / length,
+        hill_ratio=hill_ratio,
         climb_m=climb,
         descent_m=descent,
-        net_elevation_m=raw.elevation_m[-1] - raw.elevation_m[0],
+        net_elevation_m=net,
         interpolated_fraction=interpolated_m / length,
         clamped_fraction=clamped_m / length,
         grid=CourseGrid(distance_m=xs, elevation_m=smoothed, lat=raw.lat, lon=raw.lon),

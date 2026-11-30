@@ -83,7 +83,8 @@ def read_gpx(data: bytes, filename: str) -> GpxCourse:
         raise GpxRefused("course_not_gpx", "the file declares an entity") from None
     except defusedxml.DefusedXmlException:
         raise GpxRefused("course_not_gpx", "the file references external content") from None
-    except (SafeET.ParseError, ValueError):
+    except (SafeET.ParseError, ValueError, LookupError):
+        # LookupError: expat's reply to an XML declaration naming an encoding it does not know.
         raise GpxRefused("course_not_gpx", "the file is not XML") from None
 
     tag = root.tag if isinstance(root.tag, str) else ""
