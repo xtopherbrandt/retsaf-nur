@@ -531,6 +531,19 @@ def test_api_without_goal_exits_1(install_mock_client) -> None:
     assert "API returned 500: boom" in result.stderr
 
 
+def test_a_flat_preview_404_is_not_the_older_api_message(install_mock_client) -> None:
+    """A flat ``goal preview half`` (no --course, --run or --course-id) answered by a bare 404 is an
+    API without the preview route, not one without /courses: it prints the status and body as any
+    other refusal, never the older-than-courses words."""
+    api = _install(install_mock_client, POST_goal_preview=httpx.Response(404, json={"detail": "Not Found"}))
+    result = runner.invoke(app, ["goal", "preview", "half"])
+    print(f"  calls {api.calls} exit {result.exit_code} stderr {result.stderr!r}")
+    assert api.calls == ["POST /goal/preview"]
+    assert result.exit_code == 1, result.output
+    assert "this API has no /courses" not in result.stderr, result.stderr
+    assert "API returned 404" in result.stderr and "Not Found" in result.stderr
+
+
 def test_unreachable_api_exits_1(install_mock_client) -> None:
     for args in (["goal"], ["goal", "set", "half", "--date", "2027-04-11"], ["goal", "preview", "half"]):
         api = _install(

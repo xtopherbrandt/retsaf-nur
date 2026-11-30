@@ -256,6 +256,43 @@ def test_a_non_finite_profile_value_is_refused(elevation: list[float]) -> None:
     assert got.detail == "the elevations are too large to read"
 
 
+def _early_stages_finite(s: list[float], e: list[float]) -> bool:
+    """Every resampled and smoothed elevation and every window grade is finite."""
+    raw = course.resample(s, e)
+    smoothed = [float(v) for v in course.centred_mean(raw.elevation_m, course.ALTITUDE_SMOOTHING_WINDOW)]
+    xs = raw.distance_m
+    mids = [(xs[k] + xs[k + 1]) / 2 for k in range(len(xs) - 1)]
+    grades = [g for g in course.window_grades(xs, smoothed, mids, course.GRADE_HALF_WIDTH_M) if g is not None]
+    return all(math.isfinite(v) for v in raw.elevation_m + smoothed + grades)
+
+
+@pytest.mark.parametrize(
+    ("s", "elevation"),
+    [
+        ([k * 11.0 for k in range(400)], [1e307 if k % 2 == 0 else -1e307 for k in range(400)]),
+        ([k * 5.0 for k in range(21)], [-8.99e307] + [0.0] * 19 + [8.99e307]),
+    ],
+    ids=["climb_alternating_1e307", "net_ends_8.99e307"],
+)
+def test_an_overflowing_climb_or_net_is_refused(s: list[float], elevation: list[float]) -> None:
+    """Each input reaches only the last non-finite check of ``profile_from_distances``: its
+    elevations, smoothed values and grades are all finite, so the earlier checks pass it.
+
+    - 400 points 11 m apart alternating +-1e307: the hysteresis climb and descent sum to inf.
+    - ends at -8.99e307 and +8.99e307 with a flat middle: the climb and descent are finite, but
+      last minus first (``net_elevation_m``) is inf.
+
+    Either must be refused, never profiled with ``climb_m`` or ``net_elevation_m`` inf. The inputs of
+    ``test_a_non_finite_profile_value_is_refused`` trip the earlier checks too, so they cannot see the
+    last check, or any one of its terms, deleted."""
+    assert _early_stages_finite(s, elevation)
+    got = course.profile_from_distances(s, elevation)
+    print(f"  got {got!r}"[:220])
+    assert isinstance(got, course.CourseRefused), got
+    assert got.code == "course_not_gpx"
+    assert got.detail == "the elevations are too large to read"
+
+
 def test_named_constants_and_zero_length_step() -> None:
     from runcoach_api import main
 
