@@ -9,8 +9,9 @@ starts at the newest stored item; re-sync them once with `runcoach sync --since 
 
 `runcoach buildups` judges a race before 2023 against the undated anchor threshold HR (169 bpm,
 `source: anchor`, `out_of_period` in the run's saved load body), because no dated threshold HR is
-stored for those years. On the athlete's store that is 21 races, and every `real` or `below` label
-is the same for any threshold from 157 to 178 bpm.
+stored for those years. On the athlete's store the report lists 13 races before 2023, the ones
+inside a build-up (11 `real`, 1 `below`, 1 `unknown`), out of 21 race-tagged runs before 2023; every
+`real` or `below` label is the same for any threshold from 157 to 178 bpm.
 
 The `GET /metrics/response` description and spec/03 section 3.6 now name the build-up report beside
 `GET /state`'s economy entry as the readers of the weekly fixed-band HR and EF; nothing reads either
@@ -86,10 +87,16 @@ assumptions (`cool_conditions`, `still_air`), and altitude is not listed.
 `d_eq_m`, `hills_add_s` and `hills_add_fraction`; a `PUT /goal` re-set serves `course_carried`
 (true, false, or null when the old goal had no course). `PUT /goal`, `PUT /goal/course` and
 `DELETE /goal/course` answer 409 `goal_changed` and store nothing when the active goal changed while
-they ran. `GET /sessions` takes an optional `on=YYYY-MM-DD`, the sessions that started on that day
+they ran; for `PUT /goal` that includes a course attached to or detached from the active goal
+meanwhile. `GET /sessions` takes an optional `on=YYYY-MM-DD`, the sessions that started on that day
 in `athlete_timezone`; without it the list is unchanged, and a malformed date is a 422. A
 `course_elevation` or `environment` sent with the race is still refused, now with "a course is
 attached with PUT /goal/course; conditions are not modelled yet".
+
+**Upgrading.** Restart `runcoach-api serve` to get the routes. Against an API started before this
+release, `runcoach course`, `course add`, `goal course` and `goal preview` with `--course`, `--run`
+or `--course-id` print `Error: this API has no /courses: it is older than courses (or ignores GET
+/sessions?on=); update runcoach-api and restart it` and exit 1.
 
 **Under the hood.** The goal projection module now takes the official distance and the distance
 the line is read at as two arguments; without a course they are equal and every figure is
