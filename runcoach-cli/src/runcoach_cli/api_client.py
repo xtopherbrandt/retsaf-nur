@@ -514,3 +514,78 @@ def get_buildups(base_url: str, since: str | None, until: str | None) -> httpx.R
         return client.get(f"{base_url}/metrics/buildups", params=params or None, timeout=LIST_TIMEOUT)
     except httpx.TransportError as exc:
         raise ApiUnreachableError(base_url) from exc
+
+
+# ---------------------------------------------------------------------------
+# Courses (F042): POST /courses, POST /courses/from-run, GET /courses, PUT and DELETE /goal/course,
+# and GET /sessions?on=. Each returns the raw response; only network-layer failures are translated
+# into ApiUnreachableError.
+# ---------------------------------------------------------------------------
+
+
+def upload_course(base_url: str, file_path: Path, name: str | None) -> httpx.Response:
+    """Upload the GPX file at ``file_path`` as the multipart part ``file`` of POST {base_url}/courses,
+    with ``name`` as a form field when given (absent, the API takes the file's own name). A file may
+    be up to the upload ceiling, so the call gets the FIT upload's timeout."""
+    data = {} if name is None else {"name": name}
+    try:
+        with open(file_path, "rb") as f:
+            return client.post(
+                f"{base_url}/courses",
+                files={"file": (file_path.name, f, "application/gpx+xml")},
+                data=data,
+                timeout=UPLOAD_TIMEOUT,
+            )
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def add_course_from_run(base_url: str, session_id: str, name: str | None) -> httpx.Response:
+    """Send ``{"session_id", "name"}`` to POST {base_url}/courses/from-run. The route computes the
+    run's features (about 0.1 to 0.8 s on the athlete's runs), so the call gets the list call's
+    timeout."""
+    try:
+        return client.post(
+            f"{base_url}/courses/from-run", json={"session_id": session_id, "name": name}, timeout=LIST_TIMEOUT
+        )
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def list_courses(base_url: str) -> httpx.Response:
+    """Call GET {base_url}/courses (every stored course, newest first, a plain array)."""
+    try:
+        return client.get(f"{base_url}/courses")
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def put_goal_course(base_url: str, course_id: str) -> httpx.Response:
+    """Send ``{"course_id"}`` to PUT {base_url}/goal/course. The route serves the goal with its
+    projection, replaying every tagged race as ``GET /goal`` does, so the call gets the list call's
+    timeout."""
+    try:
+        return client.put(f"{base_url}/goal/course", json={"course_id": course_id}, timeout=LIST_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def delete_goal_course(base_url: str) -> httpx.Response:
+    """Call DELETE {base_url}/goal/course; served like ``put_goal_course``, with its timeout."""
+    try:
+        return client.delete(f"{base_url}/goal/course", timeout=LIST_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def list_sessions_on(base_url: str, day: str, since: str | None, limit: int) -> httpx.Response:
+    """Call GET {base_url}/sessions?on=DAY&limit=...&since=... (the sessions starting on that day in
+    the athlete's timezone, which the server applies) and return the raw response. ``day`` is sent as
+    given; the API refuses a malformed one with a 422."""
+    params: dict[str, str | int] = {"on": day, "limit": limit}
+    if since is not None:
+        params["since"] = since
+    try:
+        return client.get(f"{base_url}/sessions", params=params, timeout=LIST_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc

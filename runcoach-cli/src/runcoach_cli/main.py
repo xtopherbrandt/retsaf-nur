@@ -2,6 +2,7 @@ import typer
 
 from runcoach_cli.commands import (
     buildups,
+    course,
     episodes,
     goal,
     imports,
@@ -48,6 +49,7 @@ loads_app.command(name="recompute")(loads.recompute)
 app.add_typer(loads_app, name="loads")
 app.add_typer(sync.sync_app, name="sync")
 app.add_typer(goal.goal_app, name="goal")
+app.add_typer(course.course_app, name="course")
 app.add_typer(episodes.episodes_app, name="episodes")
 app.add_typer(response.response_app, name="response")
 

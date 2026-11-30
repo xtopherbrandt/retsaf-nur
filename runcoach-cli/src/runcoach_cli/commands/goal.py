@@ -7,6 +7,15 @@ through ``PUT /goal``; ``runcoach goal [--as-of DATE]`` reads it through ``GET /
 ``--as-of`` given before a subcommand (``runcoach goal --as-of DATE preview half``) would not be
 read, so it exits 2 before any request.
 
+Courses (F042 reference section 5): ``runcoach goal course FILE.gpx | --run DATE|ID | --course-id ID
+| --clear`` attaches a course to the active goal (``PUT /goal/course``; a file or run is added as a
+course first) or detaches it (``DELETE /goal/course``); ``runcoach goal preview <distance> [--course
+FILE.gpx | --run DATE|ID | --course-id ID]`` previews on one (a file or run is added first, so that
+preview stores a course). ``runcoach goal set`` reads the goal before the set and, from the served
+``course_carried``, prints ``course kept: <name>`` or ``course dropped: <name> (a different race)``
+last. ``runcoach goal`` and ``preview`` print ``course.course_line`` under the head when the body
+carries a course; the ``--run`` resolver and the refusals are ``course``'s.
+
 ``<distance>`` is case-insensitive: ``5k``, ``10k``, ``half``, ``marathon`` (5000, 10000, 21097.5,
 42195 m) or a positive decimal number with ``km``, ``m`` or ``mi``, a space allowed between them
 inside one quoted argument (``"5 km"``). Zero, a negative, a bare number, ``nan``, ``inf``, a number
@@ -52,6 +61,7 @@ import json
 import math
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -59,7 +69,15 @@ import httpx
 import typer
 
 from runcoach_cli import config
-from runcoach_cli.api_client import ApiUnreachableError, get_goal, post_goal_preview, put_goal
+from runcoach_cli.api_client import (
+    ApiUnreachableError,
+    delete_goal_course,
+    get_goal,
+    post_goal_preview,
+    put_goal,
+    put_goal_course,
+)
+from runcoach_cli.commands import course as course_cmd
 from runcoach_cli.commands.profile import _fail
 from runcoach_cli.commands.sessions import (
     _half_up_seconds,
@@ -123,6 +141,7 @@ UNAVAILABLE_WORDS = {
     ),
 }
 ASSUMPTION_WORDS = {
+    "hills_by_grade_only": "hills priced by grade only (not footing or surface)",
     "flat_course": "a flat course",
     "still_air": "still air",
     "cool_conditions": "cool conditions",
@@ -415,6 +434,11 @@ def render(word: str, body: Any, status: Any = None, dated: bool = False) -> lis
         raise ValueError("assumptions is not a list")
 
     lines = [_head(word, body, status)]
+    # The course the projection was read on (F042), under the head; a body from before courses
+    # carries no ``course`` and prints as it did.
+    course = body.get("course")
+    if course is not None:
+        lines.append(course_cmd.course_line(course))
     unavailable = body["unavailable"]
     route = None if unavailable is not None else body["route"]
     without_by_id: dict[Any, dict] = {}
@@ -496,12 +520,21 @@ def _request(cfg: config.Config, request) -> httpx.Response:
         raise _fail(f"could not reach API at {cfg.api_url}. Is it running? Start it with `runcoach-api`.") from None
 
 
-def _print(resp: httpx.Response, word: str, contract: bool, dated: bool = False) -> None:
-    """Print the lines of a 200 body: a ``GoalContract`` (its ``target`` and ``status``) when
-    ``contract``, else a ``PaceTarget``; ``dated`` when the request carried ``--as-of``; any other
-    status is an error, exit 1."""
+def _print(
+    resp: httpx.Response,
+    word: str,
+    contract: bool,
+    dated: bool = False,
+    course_id: str | None = None,
+    older_api: bool = False,
+) -> dict:
+    """Print the lines of a 200 body and return the body: a ``GoalContract`` (its ``target`` and
+    ``status``) when ``contract``, else a ``PaceTarget``; ``dated`` when the request carried
+    ``--as-of``. Any other status is an error, exit 1, in ``course.refusal_message``'s words
+    (``course_id`` names an unknown course; ``older_api`` reads a bare 404 as an API from before
+    courses)."""
     if resp.status_code != 200:
-        raise _fail(f"API returned {resp.status_code}: {_printable(resp.text[:ERROR_TEXT_CHARS])}")
+        raise _fail(course_cmd.refusal_message(resp, course_id=course_id, older_api=older_api))
     try:
         body = resp.json()
         if contract:
@@ -514,6 +547,7 @@ def _print(resp: httpx.Response, word: str, contract: bool, dated: bool = False)
         raise _fail(f"the API's response could not be understood: {_printable(str(exc))}") from None
     for line in lines:
         _write_utf8(line)
+    return body
 
 
 def _no_goal(resp: httpx.Response) -> bool:
@@ -569,14 +603,73 @@ def set_goal(
     time: str | None = typer.Option(None, "--time", help="The goal finish time, H:MM:SS or MM:SS."),
     name: str | None = typer.Option(None, "--name", help="The race's name."),
 ) -> None:
-    """Set the goal race (PUT /goal) and print it with its projected finish."""
+    """Set the goal race (PUT /goal) and print it with its projected finish.
+
+    A goal re-set with the same date and distance keeps its course, else drops it: the API says
+    which (``course_carried``) and the last line prints ``course kept: <name>`` or
+    ``course dropped: <name> (a different race)``. The response does not name a dropped course, so
+    the goal is read (GET /goal) before the set for its course's name.
+    """
     metres = parse_distance(distance)
     seconds = None if time is None else parse_time(time)
     body: dict[str, Any] = {"race": {"date": date, "distance_m": metres, "name": name}}
     if seconds is not None:
         body["target_time_s"] = seconds
     cfg = config.load_config()
-    _print(_request(cfg, lambda: put_goal(cfg.api_url, body)), "Goal", contract=True)
+    before = _course_name(_request(cfg, lambda: get_goal(cfg.api_url, None)))
+    served = _print(_request(cfg, lambda: put_goal(cfg.api_url, body)), "Goal", contract=True)
+    carried = served.get("course_carried")
+    if carried is True:
+        course = served["target"].get("course")
+        kept = before if not isinstance(course, dict) or not isinstance(course.get("name"), str) else course["name"]
+        _write_utf8(f"course kept: {_printable(str(kept))}")
+    elif carried is False:
+        _write_utf8("course dropped (a different race)" if before is None else f"course dropped: {_printable(before)} (a different race)")
+
+
+def _course_name(resp: httpx.Response) -> str | None:
+    """The name of the course a served goal is read on, or None: no goal, no course, or a body or
+    status that does not say (the set that follows reports its own errors)."""
+    if resp.status_code != 200:
+        return None
+    try:
+        course = resp.json()["target"]["course"]
+    except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError):
+        return None
+    name = course.get("name") if isinstance(course, dict) else None
+    return name if isinstance(name, str) else None
+
+
+COURSE_FILE_HELP = "A GPX file: added as a course first, then used."
+COURSE_ID_HELP = "A stored course's ID (runcoach course lists them)."
+# Not read from ``course`` at import: the two modules import each other, so neither reads the
+# other's names at module level.
+RUN_HELP = "A run as the course, added first: its local date YYYY-MM-DD (the API applies the athlete's timezone) or its session ID."
+
+
+@goal_app.command(name="course")
+def goal_course(
+    file: Path | None = typer.Argument(None, exists=True, dir_okay=False, readable=True, help=COURSE_FILE_HELP),
+    run: str | None = typer.Option(None, "--run", help=RUN_HELP),
+    course_id: str | None = typer.Option(None, "--course-id", help=COURSE_ID_HELP),
+    clear: bool = typer.Option(False, "--clear", help="Detach the goal's course; the projection is flat again."),
+) -> None:
+    """Attach a course to the active goal (PUT /goal/course), or detach it with --clear (DELETE
+    /goal/course), and print the goal with its projection read on the course. Give exactly one of
+    FILE, --run, --course-id and --clear."""
+    course_cmd._one_source({"FILE": file, "--run": run, "--course-id": course_id, "--clear": clear}, allow_none=False)
+    cfg = config.load_config()
+    if clear:
+        _print(_request(cfg, lambda: delete_goal_course(cfg.api_url)), "Goal", contract=True, older_api=True)
+        return
+    chosen = course_cmd.course_id_for(cfg, file, run, course_id)
+    _print(
+        _request(cfg, lambda: put_goal_course(cfg.api_url, chosen)),
+        "Goal",
+        contract=True,
+        course_id=chosen,
+        older_api=True,
+    )
 
 
 @goal_app.command(name="preview")
@@ -587,9 +680,26 @@ def preview(
         "--as-of",
         help="The date (YYYY-MM-DD, in the athlete's timezone) or date-time with zone to project at; default now.",
     ),
+    course_file: Path | None = typer.Option(
+        None, "--course", exists=True, dir_okay=False, readable=True, help=f"{COURSE_FILE_HELP} (This stores the course.)"
+    ),
+    run: str | None = typer.Option(None, "--run", help=RUN_HELP),
+    course_id: str | None = typer.Option(None, "--course-id", help=f"{COURSE_ID_HELP} Nothing is stored."),
 ) -> None:
-    """Project a finish over a distance without storing a goal (POST /goal/preview)."""
+    """Project a finish over a distance without storing a goal (POST /goal/preview), on a course
+    when one of --course, --run or --course-id is given (a new file or run is added as a course
+    first, so that preview stores the course)."""
     metres = parse_distance(distance)
-    body = {"race": {"distance_m": metres}}
+    course_cmd._one_source({"--course": course_file, "--run": run, "--course-id": course_id}, allow_none=True)
+    body: dict[str, Any] = {"race": {"distance_m": metres}}
     cfg = config.load_config()
-    _print(_request(cfg, lambda: post_goal_preview(cfg.api_url, body, as_of)), "Preview", contract=False, dated=as_of is not None)
+    chosen = course_cmd.course_id_for(cfg, course_file, run, course_id)
+    if chosen is not None:
+        body["course_id"] = chosen
+    _print(
+        _request(cfg, lambda: post_goal_preview(cfg.api_url, body, as_of)),
+        "Preview",
+        contract=False,
+        dated=as_of is not None,
+        course_id=chosen,
+    )

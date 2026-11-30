@@ -214,10 +214,13 @@ def _contract(target: dict[str, Any], status: str = "active") -> dict[str, Any]:
 
 class Api:
     """A fake API: records every request and answers ``responses``, keyed ``METHOD_path_segments``
-    (``PUT_goal`` answers ``PUT /goal``, ``POST_goal_preview`` answers ``POST /goal/preview``)."""
+    (``PUT_goal`` answers ``PUT /goal``, ``POST_goal_preview`` answers ``POST /goal/preview``).
+
+    ``goal set`` reads ``GET /goal`` before ``PUT /goal`` (to name a course a re-set drops), so
+    ``GET /goal`` answers 404 ``no_goal`` unless the test gives it an answer."""
 
     def __init__(self, **responses: httpx.Response | Exception) -> None:
-        self.responses = {}
+        self.responses = {"GET /goal": httpx.Response(404, json={"detail": "no_goal"})}
         for key, value in responses.items():
             method, _, path = key.partition("_")
             self.responses[f"{method} /{path.replace('_', '/')}"] = value
@@ -244,7 +247,8 @@ def _install(install_mock_client, **responses: httpx.Response | Exception) -> Ap
 
 
 def _sent(api: Api) -> dict:
-    [request] = api.requests
+    """The JSON body of the one request that is not the ``GET /goal`` read."""
+    [request] = [r for r in api.requests if r.method != "GET"]
     return json.loads(request.read())
 
 
@@ -271,7 +275,7 @@ def test_distance_parses(install_mock_client, given: str, metres: float) -> None
     api = _install(install_mock_client, PUT_goal=httpx.Response(200, json=_contract(FITTED)))
     result = runner.invoke(app, ["goal", "set", given, "--date", "2027-04-11"])
     assert result.exit_code == 0, result.output
-    assert api.calls == ["PUT /goal"]
+    assert api.calls == ["GET /goal", "PUT /goal"]
     assert _sent(api)["race"]["distance_m"] == pytest.approx(metres, abs=1e-9)
 
 
@@ -309,7 +313,7 @@ def test_time_parses(install_mock_client, given: str, seconds: float) -> None:
     api = _install(install_mock_client, PUT_goal=httpx.Response(200, json=_contract(FITTED)))
     result = runner.invoke(app, ["goal", "set", "half", "--date", "2027-04-11", "--time", given])
     assert result.exit_code == 0, result.output
-    assert api.calls == ["PUT /goal"]
+    assert api.calls == ["GET /goal", "PUT /goal"]
     assert _sent(api)["target_time_s"] == seconds
 
     for bad in ("1:60:00", "1:30:60", "0:00", "0:00:00", "90", "1h30", "", " ", "1:30:00:00", "-1:30:00", "nan", "inf", "1e400:00", "1:3", "01:30:00.5", "1:-5:00"):
