@@ -18,10 +18,13 @@ convention of weights rescaled to sum to ``n_eff``), ``sp = sqrt(s2 * (1 + 1 / n
 ``exp(t sp) - 1`` (the upper side), the pace and its interval the times over ``D / 1000``.
 
 **The closest race** (section 3.2, route ``closest_race``), below the bar with at least one race:
-the race with the smallest ``|ln(D) - ln(D_eq)|``, computed as the difference of the two
-logarithms; the races within ``TIE_SLACK`` of the smallest tie, and the tie goes to the higher
-weight, then the later start. The time is ``T * (D / D_eq) ** POPULATION_B``; no interval;
-``provisional`` true.
+the race with the smallest ``|ln(D) - ln(d_eq)|`` (``D`` the goal distance, ``d_eq`` the race's),
+computed as the difference of the two logarithms; the races within ``TIE_SLACK`` of the smallest
+tie, and the tie goes to the higher weight, then the later start. The race is chosen by the goal
+distance even on a course (F042 reference section 3), and its time is scaled to the line distance:
+``T * (D_line / d_eq) ** POPULATION_B``, ``D_line`` the goal's ``D_eq`` on a course and ``D``
+without one, so the flat and the course time come from the same race and a course of ``r >= 1``
+never serves a faster time; no interval; ``provisional`` true.
 
 **Leave-one-out** (section 4.1) on route ``fitted_line``: per race, the projection from the others
 with the weights unchanged and the bar re-applied, its route, ``shift = T_without / T - 1``;
@@ -298,13 +301,14 @@ def _closest(races: list[Race], x0: float) -> Race:
     return max(tied, key=lambda race: (race.weight, race.start_time))
 
 
-def _route(races: list[Race], distance_m: float) -> _Route:
-    """The fitted line when ``races`` clear F029's bar, else the closest race. May raise
+def _route(races: list[Race], distance_m: float, goal_m: float) -> _Route:
+    """The fitted line read at ``distance_m`` (the line distance) when ``races`` clear F029's bar,
+    else the race closest to ``goal_m`` (the goal distance) scaled to ``distance_m``. May raise
     ``OverflowError`` or ``ValueError`` and may return non-finite figures; ``project`` screens both."""
     x0 = math.log(distance_m)
     line = riegel_b.fit([(race.d_eq_m, race.time_s, race.weight) for race in races])
     if not line.clears_bar:
-        race = _closest(races, x0)
+        race = _closest(races, math.log(goal_m))
         return _Route(
             CLOSEST_RACE,
             race.time_s * (distance_m / race.d_eq_m) ** POPULATION_B,
@@ -333,11 +337,13 @@ def _route(races: list[Race], distance_m: float) -> _Route:
     )
 
 
-def _leave_one_out(races: list[Race], distance_m: float, time_s: float) -> tuple[LeaveOneOut, ...]:
+def _leave_one_out(
+    races: list[Race], distance_m: float, goal_m: float, time_s: float
+) -> tuple[LeaveOneOut, ...]:
     rows = []
     for index, race in enumerate(races):
         others = races[:index] + races[index + 1 :]
-        without = _route(others, distance_m)
+        without = _route(others, distance_m, goal_m)
         rest = riegel_b.effective_count([other.weight for other in others])
         alone = riegel_b.clears_count(rest) and not riegel_b.clears_spread([other.d_eq_m for other in others])
         rows.append(
@@ -376,7 +382,8 @@ def project(
 
     ``line_distance_m`` (F042 reference section 3, ``D_eq`` on a course; ``distance_m`` when
     omitted) is where the line, its interval, the halfwidth and the leave-one-out are read and what
-    the closest race is chosen by and scaled to; the pace stays the time over ``distance_m / 1000``.
+    the closest race is scaled to; the closest race is chosen by ``distance_m``, the goal distance,
+    so hills only add time. The pace stays the time over ``distance_m / 1000``.
     A line distance that is not a finite positive number makes the projection unavailable."""
     used = list(races)
     if not used:
@@ -394,8 +401,8 @@ def project(
     ):
         return _unavailable(distance_m, PROJECTION_NOT_FINITE)
     try:
-        main = _route(used, line_m)
-        rows = _leave_one_out(used, line_m, main.time_s) if main.route == FITTED_LINE else None
+        main = _route(used, line_m, distance_m)
+        rows = _leave_one_out(used, line_m, distance_m, main.time_s) if main.route == FITTED_LINE else None
         km = distance_m / 1000
         pace = main.time_s / km
         pace_low = None if main.interval_low is None else main.interval_low / km

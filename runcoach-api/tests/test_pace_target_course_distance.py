@@ -2,8 +2,8 @@
 ``D_eq`` (F042 feature AC4 and AC5; reference sections 3 and 4).
 
 The fitted line, its interval, ``halfwidth`` and the leave-one-out are read at ``x0 = ln(D_eq)``; the
-closest-race route takes the race closest to ``ln(D_eq)`` and scales it by 1.06 to ``D_eq``; the pace
-is the time over ``D / 1000``. ``outside_calibrated_range`` reads ``D``, ``beyond_longest_race`` reads
+closest-race route takes the race closest to ``ln(D)`` (the goal distance) and scales it by 1.06 to
+``D_eq``, so a course of ``r >= 1`` never serves a faster time; the pace is the time over ``D / 1000``. ``outside_calibrated_range`` reads ``D``, ``beyond_longest_race`` reads
 ``D_eq``. Without a course (``line_distance_m`` omitted or equal to ``D``) every figure is
 byte-identical to F032's.
 
@@ -138,7 +138,7 @@ def test_closest_race_scales_to_d_eq() -> None:
     assert served.pace_s_per_km == served.time_s / (HALF / 1000)
     flat = project(_races(ONE_RACE), _estimate(), HALF)
     assert abs(served.time_s - flat.time_s) > 5.0
-    # Two races (no fit): the race closest to ln(D_eq), not to ln(D), is taken.
+    # Two races (no fit): the race closest to ln(D), not to ln(D_eq), is taken, then scaled to D_eq.
     pair = [(21000.0, 5500.0, 1.0), (21200.0, 5600.0, 1.0)]
     line = HALF * 1.01  # 21308.475, nearer 21200 in logs; D itself is nearer 21000
     assert abs(math.log(HALF / 21000.0)) < abs(math.log(HALF / 21200.0))
@@ -147,8 +147,47 @@ def test_closest_race_scales_to_d_eq() -> None:
     on_course = _course(pair, HALF, line)
     assert at_flat.route == on_course.route == pace_target.CLOSEST_RACE
     assert at_flat.closest is not None and at_flat.closest.d_eq_m == 21000.0
-    assert on_course.closest is not None and on_course.closest.d_eq_m == 21200.0
-    assert on_course.time_s == pytest.approx(5600.0 * (line / 21200.0) ** 1.06, rel=1e-12)
+    assert on_course.closest is not None and on_course.closest.d_eq_m == 21000.0
+    assert on_course.time_s == pytest.approx(5500.0 * (line / 21000.0) ** 1.06, rel=1e-12)
+    assert on_course.time_s > at_flat.time_s
+
+
+# The athlete's ruling (2026-11-30, at review): two races either side of a half in logs, the 15 km
+# nearer ln(D) and the 30 km nearer ln(D_eq) once r reaches 1.01.
+CLOSEST_PAIR = [(15000.0, 3600.0, 1.0), (30000.0, 6900.0, 1.0)]
+
+
+def test_closest_race_is_chosen_by_goal_distance() -> None:
+    """The closest race is chosen by the goal distance ``D`` and scaled by 1.06 to ``D_eq = r D``:
+    the same race at every ``r``, the time rising with ``r`` and the hills never taking time off.
+    Chosen by ``ln(D_eq)``, r 1.01 would switch to the 30 km race and serve 4801.4 s against the flat
+    5168.1 s. The expected times are ``T_race * (r D / d_race) ** 1.06`` written out here."""
+    d_race, t_race = 15000.0, 3600.0
+    flat = project(_races(CLOSEST_PAIR), _estimate(), HALF)
+    assert flat.route == pace_target.CLOSEST_RACE
+    assert flat.time_s == pytest.approx(5168.1, abs=0.05)
+    times = []
+    for r in (1.00, 1.01, 1.02, 1.03):
+        served = _course(CLOSEST_PAIR, HALF, r * HALF)
+        expected = t_race * (r * HALF / d_race) ** 1.06
+        print(f"  r {r}: race {served.closest.d_eq_m if served.closest else None}, {served.time_s!r}")
+        assert served.route == pace_target.CLOSEST_RACE, r
+        assert served.closest is not None and served.closest.d_eq_m == d_race, r
+        assert served.time_s == pytest.approx(expected, rel=1e-12), r
+        assert served.pace_s_per_km == served.time_s / (HALF / 1000), r
+        hills_add_s = served.time_s - flat.time_s
+        assert hills_add_s >= 0, r
+        times.append(served.time_s)
+    assert times == sorted(times) and len(set(times)) == len(times)
+    # Leave-one-out: with a 5 km race the three clear the bar, and without it the other two fall to
+    # the closest race, chosen by D too (the 15 km, not the 30 km nearer ln(D_eq)).
+    trio = [(5000.0, 1150.0, 1.0), *CLOSEST_PAIR]
+    line = 1.01 * HALF
+    served = _course(trio, HALF, line)
+    assert served.route == pace_target.FITTED_LINE and served.leave_one_out is not None
+    without_5k = served.leave_one_out[0]
+    assert without_5k.route == pace_target.CLOSEST_RACE
+    assert without_5k.time_s == pytest.approx(t_race * (line / d_race) ** 1.06, rel=1e-12)
 
 
 def test_leave_one_out_at_d_eq() -> None:

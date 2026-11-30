@@ -273,7 +273,7 @@ def test_c1_on_get_goal_and_preview(client: TestClient) -> None:
 
 
 def test_c1_closest_race_scales_to_d_eq(client: TestClient) -> None:
-    """Below F029's bar (one race), the closest race to ``ln(D_eq)`` is scaled by 1.06 to ``D_eq``,
+    """Below F029's bar (one race), the closest race to ``ln(D)`` is scaled by 1.06 to ``D_eq``,
     not to ``D``."""
     [(start, distance, time_s)] = seed.ONE_RACE
     seed._races(client, (start, distance, time_s))
@@ -285,6 +285,25 @@ def test_c1_closest_race_scales_to_d_eq(client: TestClient) -> None:
     assert target["route"] == "closest_race"
     assert target["projected_time_s"]["value"] == pytest.approx(expected, rel=1e-12)
     assert abs(target["projected_time_s"]["value"] - time_s * (HALF / distance) ** 1.06) > 1.0
+
+
+def test_closest_race_on_a_course_hills_only_add_time(client: TestClient) -> None:
+    """Below F029's bar with two races (15 km in 3600 s, 30 km in 6900 s) and a half on a course of
+    ``hill_ratio`` 1.01: the 15 km race, closest to ``ln(D)``, is scaled to ``D_eq``, and
+    ``hills_add_s`` is not negative. Chosen by ``ln(D_eq)``, the 30 km race would serve 4801.4 s
+    against the flat 5168.1 s, a hills figure of -6:07."""
+    sept = [datetime(2026, 9, d, 7, 0, tzinfo=UTC) for d in (13, 20)]
+    seed._races(client, (sept[0], 15000.0, 3600.0), (sept[1], 30000.0, 6900.0))
+    hilly = _stored_course(hill_ratio=1.01, length_m=HALF, name="hilly half")
+    on_course = _preview(client, course_id=hilly)
+    flat = _preview(client)
+    expected = 3600.0 * (1.01 * HALF / 15000.0) ** 1.06
+    served = on_course["projected_time_s"]["value"]
+    print(f"  route {on_course['route']}, served {served!r}, expected {expected!r}, course {on_course['course']}")
+    assert on_course["route"] == flat["route"] == "closest_race"
+    assert served == pytest.approx(expected, rel=1e-9)
+    assert on_course["course"]["hills_add_s"] >= 0
+    assert on_course["course"]["hills_add_s"] == pytest.approx(served - flat["projected_time_s"]["value"], rel=1e-12)
 
 
 def test_c2_c5_c8_c9_times(client: TestClient) -> None:
