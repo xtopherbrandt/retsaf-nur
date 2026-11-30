@@ -3114,7 +3114,8 @@ UNCHECKED = _Unchecked()
 
 class GoalChanged(RuntimeError):
     """The active goal row is not the one the caller read (F042 reference section 5): another write
-    superseded it, or made one active, between the caller's snapshot and its write. Raised inside the
+    superseded it, made one active, or (when the caller states the course it read) changed its
+    ``course_id`` in place, between the caller's snapshot and its write. Raised inside the
     write's ``BEGIN IMMEDIATE`` before anything is written; the transaction is rolled back."""
 
     def __init__(self, expected_active_id: object, actual_active_id: int | None) -> None:
@@ -3127,12 +3128,18 @@ def _goal_row(row: sqlite3.Row) -> dict:
     return {column: row[column] for column in _GOAL_COLUMNS}
 
 
-def _check_active_goal(conn: sqlite3.Connection, expected_active_id: object) -> int | None:
-    """Re-read the active row's id inside the caller's open transaction and raise ``GoalChanged``
-    unless it is ``expected_active_id`` (``None`` expecting no active row). Returns the id."""
-    found = conn.execute(f"SELECT id FROM {GOALS_TABLE} WHERE superseded_at IS NULL").fetchone()
+def _check_active_goal(
+    conn: sqlite3.Connection, expected_active_id: object, expected_course_id: object = UNCHECKED
+) -> int | None:
+    """Re-read the active row inside the caller's open transaction and raise ``GoalChanged`` unless
+    its id is ``expected_active_id`` (``None`` expecting no active row) and, when
+    ``expected_course_id`` is given, its ``course_id`` is that value too (an attach or detach in
+    place keeps the row id). Returns the id."""
+    found = conn.execute(f"SELECT id, course_id FROM {GOALS_TABLE} WHERE superseded_at IS NULL").fetchone()
     actual = None if found is None else found[0]
     if actual != expected_active_id:
+        raise GoalChanged(expected_active_id, actual)
+    if found is not None and expected_course_id is not UNCHECKED and found[1] != expected_course_id:
         raise GoalChanged(expected_active_id, actual)
     return actual
 
@@ -3147,6 +3154,7 @@ def write_goal(
     now: str,
     expected_active_id: int | None | _Unchecked = UNCHECKED,
     course_id: str | None = None,
+    expected_course_id: str | None | _Unchecked = UNCHECKED,
 ) -> dict:
     """Store a new goal as the active one and return its row (F032 AC1, reference section 2; F042
     reference section 5).
@@ -3162,14 +3170,15 @@ def write_goal(
     ``course_id``. The caller has run ``init_schema`` and holds no open transaction.
 
     ``expected_active_id`` is the id of the active row the caller's snapshot read, ``None`` when it
-    read none. Inside the transaction, before any write, the active row is re-read; when its id is not
-    that value, ``GoalChanged`` is raised and nothing is written. The default ``UNCHECKED`` skips the
-    check.
+    read none; ``expected_course_id`` is the ``course_id`` that snapshot read on it. Inside the
+    transaction, before any write, the active row is re-read; when its id is not the expected one, or
+    (``expected_course_id`` given) its ``course_id`` is not, ``GoalChanged`` is raised and nothing is
+    written. The default ``UNCHECKED`` skips each check.
     """
     conn.execute("BEGIN IMMEDIATE")
     try:
         if expected_active_id is not UNCHECKED:
-            _check_active_goal(conn, expected_active_id)
+            _check_active_goal(conn, expected_active_id, expected_course_id)
         conn.execute(f"UPDATE {GOALS_TABLE} SET superseded_at = ? WHERE superseded_at IS NULL", (now,))
         goal_id = conn.execute(
             f"INSERT INTO {GOALS_TABLE}"

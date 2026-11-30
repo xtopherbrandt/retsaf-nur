@@ -2530,20 +2530,17 @@ def _course_on_target(
     )
 
 
-MAX_LENGTH_MISMATCH = 0.05
-"""F042 reference section 1's ``max_length_mismatch``: a course more than 5 % off the goal distance is
-refused (``abs(L / D - 1) > 0.05 * (1 + 1e-9)``)."""
-
-
 def _goal_course(conn: sqlite3.Connection, course_id: str, distance_m: float) -> dict:
     """The stored course ``course_id`` checked against the race distance: 404 ``course_not_found``
     for an unknown id, 422 ``course_length_mismatch`` naming both lengths when it is more than 5 %
-    off (F042 reference section 3)."""
+    off (F042 reference section 3): ``abs(L / D - 1) > course.MAX_LENGTH_MISMATCH * (1 + 1e-9)``,
+    the constant of F042 reference section 1's ``max_length_mismatch`` in ``metrics/course.py``
+    (imported below as ``course_profile``)."""
     course = db.read_course(conn, course_id)
     if course is None:
         raise HTTPException(404, "course_not_found")
     length_m = course["length_m"]
-    if abs(length_m / distance_m - 1) > MAX_LENGTH_MISMATCH * (1 + 1e-9):
+    if abs(length_m / distance_m - 1) > course_profile.MAX_LENGTH_MISMATCH * (1 + 1e-9):
         raise HTTPException(
             422,
             {
@@ -2681,7 +2678,8 @@ def set_goal(body: GoalContractInput) -> GoalContract:
     course carries over when ``race.date`` and ``race.distance_m`` both equal the active goal's
     (``course_carried`` true, the projection on the course), else it is dropped (false); null when
     the old goal had none. The write re-reads the active row; when it is no longer the row the
-    snapshot read, 409 ``goal_changed`` and nothing is stored.
+    snapshot read, or its course is no longer the course the snapshot read (a ``PUT`` or ``DELETE
+    /goal/course`` meanwhile), 409 ``goal_changed`` and nothing is stored.
     """
     config = db._load_config_cached()
     zone = ZoneInfo(config.athlete_timezone)
@@ -2715,6 +2713,7 @@ def set_goal(body: GoalContractInput) -> GoalContract:
                 now=now.isoformat(),
                 expected_active_id=None if active is None else active["id"],
                 course_id=old_course_id if course_carried else None,
+                expected_course_id=old_course_id,
             )
         except db.GoalChanged:
             raise HTTPException(409, "goal_changed") from None

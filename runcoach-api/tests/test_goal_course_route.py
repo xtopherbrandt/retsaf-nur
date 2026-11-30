@@ -340,6 +340,49 @@ def test_c5_exact_length_on_the_5_percent_edge_is_accepted(client: TestClient) -
     assert preview.json()["course"]["length_m"] == edge
 
 
+def test_a_course_just_past_the_5_percent_slack_is_refused(client: TestClient) -> None:
+    """The 1e-9 slack is small: a course 5 % short by a further relative 1e-6 (inside a 1e-3 slack,
+    far outside 1e-9) is 422 ``course_length_mismatch`` on attach and on preview."""
+    seed._races(client, *E2)
+    _put_goal(client)
+    length = HALF * (1 - 0.05 * (1 + 1e-6))
+    print(f"  abs(L / D - 1) = {abs(length / HALF - 1)!r}")
+    course_id = _stored_course(hill_ratio=1.0, length_m=length, name="just past 5 %")
+    attach = client.put("/goal/course", json={"course_id": course_id})
+    preview = client.post("/goal/preview", json={**seed._goal(HALF), "course_id": course_id})
+    for name, response in (("attach", attach), ("preview", preview)):
+        print(f"  {name}: {response.status_code} {response.text[:120]}")
+        assert response.status_code == 422, (name, response.text)
+        assert response.json()["detail"]["code"] == "course_length_mismatch"
+    assert [row["course_id"] for row in _goal_rows()] == [None]
+
+
+def test_a_course_more_than_5_percent_long_is_refused(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal is two-sided: a course 5.2 % longer than the race (C4's margin, the other way) is
+    422 ``course_length_mismatch`` naming both lengths on attach and on preview; 4.9 % long is 200."""
+    seed._races(client, *E2)
+    _put_goal(client)
+    length = HALF * 1.052
+    course_id = _stored_course(hill_ratio=1.0, length_m=length, name="5.2 % long")
+    attach = client.put("/goal/course", json={"course_id": course_id})
+    preview = client.post("/goal/preview", json={**seed._goal(HALF), "course_id": course_id})
+    for name, response in (("attach", attach), ("preview", preview)):
+        print(f"  {name}: {response.status_code} {response.text[:120]}")
+        assert response.status_code == 422, (name, response.text)
+        detail = response.json()["detail"]
+        assert detail["code"] == "course_length_mismatch"
+        assert detail["length_m"] == length and detail["distance_m"] == HALF
+    within = _stored_course(hill_ratio=1.0, length_m=HALF * 1.049, name="4.9 % long")
+    attach = client.put("/goal/course", json={"course_id": within})
+    preview = client.post("/goal/preview", json={**seed._goal(HALF), "course_id": within})
+    for name, response in (("attach", attach), ("preview", preview)):
+        assert response.status_code == 200, (name, response.text)
+    # The routes read metrics.course's constant: widening it there accepts the 5.2 % course.
+    monkeypatch.setattr(main_module.course_profile, "MAX_LENGTH_MISMATCH", 0.06)
+    widened = client.post("/goal/preview", json={**seed._goal(HALF), "course_id": course_id})
+    assert widened.status_code == 200, widened.text
+
+
 def test_c7_serves_the_flat_projection(client: TestClient) -> None:
     """C7 (flat, two points 21097.5 m apart): ratio 1, so the projection is the flat one to the last
     figure, ``hills_add_s`` 0, the course served beside it."""
@@ -593,6 +636,69 @@ def test_goal_changed_409_on_delete_goal_course(client: TestClient, monkeypatch:
     print(f"  {response.status_code} {response.text}")
     assert response.status_code == 409 and response.json() == {"detail": "goal_changed"}
     assert [row["course_id"] for row in _goal_rows()] == [course["id"], None]
+
+
+def _course_changed_meanwhile(monkeypatch: pytest.MonkeyPatch, course_id: str | None) -> None:
+    """After the route's snapshot reads the active goal, a second connection sets that same row's
+    ``course_id`` in place (what ``PUT`` or ``DELETE /goal/course`` does): the row id is unchanged."""
+    real = db_module.read_active_goal
+    fired: list[bool] = []
+
+    def read_then_set_course(conn):
+        row = real(conn)
+        if not fired:
+            fired.append(True)
+            other = db_module.get_connection()
+            try:
+                db_module.set_goal_course(other, row["id"], course_id)
+            finally:
+                other.close()
+        return row
+
+    monkeypatch.setattr(db_module, "read_active_goal", read_then_set_course)
+
+
+def test_course_detached_meanwhile_is_409(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The snapshot reads the active goal with C1 attached; the course is detached on that row before
+    the write. ``PUT /goal`` (same date and distance, so the snapshot decided to carry C1) is 409
+    ``goal_changed`` and stores nothing: no new row carries the course just detached."""
+    seed._races(client, *E2)
+    course = _course(client, "C1")
+    _put_goal(client)
+    _attach(client, course["id"])
+    _course_changed_meanwhile(monkeypatch, None)
+    response = client.put("/goal", json=seed._goal(HALF, race_date=TODAY, target_time_s=5500.0))
+    rows = _goal_rows()
+    print(f"  {response.status_code} {response.text}; rows {[(r['id'], r['superseded_at'], r['course_id']) for r in rows]}")
+    assert response.status_code == 409 and response.json() == {"detail": "goal_changed"}
+    assert [(row["superseded_at"], row["course_id"]) for row in rows] == [(None, None)]
+
+
+def test_course_attached_meanwhile_is_409(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The snapshot reads the active goal with no course; C1 is attached on that row before the
+    write. ``PUT /goal`` is 409 ``goal_changed`` and stores nothing: the course just attached is not
+    dropped by a re-set reported as having had none."""
+    seed._races(client, *E2)
+    course = _course(client, "C1")
+    _put_goal(client)
+    _course_changed_meanwhile(monkeypatch, course["id"])
+    response = client.put("/goal", json=seed._goal(HALF, race_date=TODAY, target_time_s=5500.0))
+    rows = _goal_rows()
+    print(f"  {response.status_code} {response.text}; rows {[(r['id'], r['superseded_at'], r['course_id']) for r in rows]}")
+    assert response.status_code == 409 and response.json() == {"detail": "goal_changed"}
+    assert [(row["superseded_at"], row["course_id"]) for row in rows] == [(None, course["id"])]
+
+
+def test_first_goal_written_meanwhile_is_409(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The snapshot reads no active goal; a second connection commits a first goal before the write.
+    ``PUT /goal`` is 409 ``goal_changed`` and stores nothing: one active row, the other's."""
+    seed._races(client, *E2)
+    _interloper(monkeypatch)
+    response = client.put("/goal", json=seed._goal(HALF, race_date=TODAY, target_time_s=5500.0))
+    rows = [(row["name"], row["superseded_at"]) for row in _goal_rows()]
+    print(f"  {response.status_code} {response.text[:120]}; rows {rows}")
+    assert response.status_code == 409 and response.json() == {"detail": "goal_changed"}
+    assert rows == [("interloper", None)]
 
 
 def test_reads_write_nothing(client: TestClient) -> None:
