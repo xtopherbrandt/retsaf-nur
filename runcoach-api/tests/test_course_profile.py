@@ -244,6 +244,30 @@ def test_named_constants_and_zero_length_step() -> None:
     assert course.grid_distances(10.0) == [0.0, 5.0, 10.0]
 
 
+# --- The interpolation gap: reference section 2.2 counts source steps longer than 50 m. ---
+
+
+def _interpolated(s: list[float]) -> float:
+    got = course.profile_from_distances(s, [0.0] * len(s))
+    assert isinstance(got, course.CourseProfile), got
+    return got.interpolated_fraction
+
+
+def test_a_step_of_exactly_50_m_is_not_interpolated() -> None:
+    # One source step of exactly 50.0 m (60.0 - 10.0, exact in binary): not longer than 50 m.
+    assert _interpolated([0.0, 10.0, 60.0, 70.0]) == 0.0
+
+
+def test_a_step_just_over_50_m_is_interpolated() -> None:
+    # One 50.5 m step on a 70.5 m course: 50.5 / 70.5 of the length is interpolated.
+    assert _interpolated([0.0, 10.0, 60.5, 70.5]) == pytest.approx(50.5 / 70.5, abs=1e-12)
+
+
+def test_a_55_m_step_is_interpolated() -> None:
+    # One 55 m step on a 75 m course: 55 / 75 of the length is interpolated.
+    assert _interpolated([0.0, 10.0, 65.0, 75.0]) == pytest.approx(55.0 / 75.0, abs=1e-12)
+
+
 # --- Perturbations: each named rule broken alone moves C1's (C8's) figures past tolerance. ---
 
 
