@@ -210,7 +210,7 @@ def profile_from_distances(
     if too_long is not None:
         return too_long
 
-    raw =resample(s, elevation, lat, lon)
+    raw = resample(s, elevation, lat, lon)
     xs = raw.distance_m
     smoothed = [float(v) for v in centred_mean(raw.elevation_m, ALTITUDE_SMOOTHING_WINDOW)]  # type: ignore[arg-type]
     mids = [(xs[k] + xs[k + 1]) / 2 for k in range(len(xs) - 1)]
