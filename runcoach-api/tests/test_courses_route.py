@@ -643,6 +643,31 @@ def test_from_run_60_m_moving_gap_not_graded(client: TestClient) -> None:
     assert _from_run(client, _store_run(whole, day=1)).status_code == 201
 
 
+def test_a_run_course_over_250_km_is_refused(client: TestClient) -> None:
+    """A fully graded run longer than 250 km is 422 ``course_too_long`` with the GPX path's detail
+    shape (code and message, the length named), and nothing is stored. The run is sparse to stay
+    cheap: a record every 5 s and 40 m (sampled segments, so no moving gap), 6260 records, 250.4 km."""
+    records = [
+        Record(t=5.0 * k, distance=40.0 * k, speed=8.0, altitude=100.0 + (k % 50) * 0.2, heart_rate=150.0)
+        for k in range(6261)
+    ]
+    session_id = _store_run(records)
+    features = _features(client, session_id)
+    length = features["features"]["distance_m"]["value"]
+    print(f"  distance {length} m, coverage {features['gap_coverage']}")
+    assert length > 250000.0
+    assert features["gap_coverage"] == 1.0  # only the length can refuse it
+    response = _from_run(client, session_id)
+    print(f"  {response.status_code} {response.text}")
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert set(detail) == {"code", "message"}
+    assert detail["code"] == "course_too_long"
+    assert f"the course is {length:.1f} m long, over the 250000 m limit" == detail["message"]
+    assert _course_count() == 0
+    assert client.get("/courses").json() == []
+
+
 def test_run_deleted_course_still_served(client: TestClient) -> None:
     """After ``DELETE /sessions/{id}`` of the run, the course is served unchanged, by id and in the
     list, and a goal pointing at it still does."""

@@ -2012,8 +2012,9 @@ paths:
         with the stored one (its first name kept) for the same run again. 404
         `{"detail": "session_not_found"}` for an unknown session; 422
         `{"detail": {"code", "message", ...}}` with code `course_session_not_running` (with
-        its `sport`) or `course_run_not_graded` (with the share as `gap_coverage`, null when
-        unavailable). Nothing is stored on a refusal.
+        its `sport`), `course_run_not_graded` (with the share as `gap_coverage`, null when
+        unavailable) or `course_too_long` (a run over 250 km, checked before its profile's
+        grid is built). Nothing is stored on a refusal.
       x-readiness: implemented
       x-owner-spec: "spec/01 section 1.2.1; spec/02 section 2.5; runcoach-api F042"
       requestBody:

@@ -168,6 +168,19 @@ def resample(
     )
 
 
+def length_refusal(length_m: float) -> CourseRefused | None:
+    """The ``course_too_long`` refusal of a course ``length_m`` long, or None within the limit.
+
+    Both add paths check it before any grid is built: a GPX course on its haversine length, a run
+    course on its features' ``distance_m`` (reference section 2.1's ``L``)."""
+    if length_m > MAX_COURSE_LENGTH_M:
+        return CourseRefused(
+            TOO_LONG,
+            f"the course is {length_m:.1f} m long, over the {MAX_COURSE_LENGTH_M} m limit",
+        )
+    return None
+
+
 def profile(points: Sequence[Sequence[float]]) -> CourseProfile | CourseRefused:
     """The profile of ``(lat, lon, ele)`` points in course order, or the refusal (module docstring)."""
     if len(points) < 2:
@@ -193,13 +206,11 @@ def profile_from_distances(
     length = s[-1]
     if not length > 0.0:
         return CourseRefused(TOO_FEW_POINTS, "the course's points span no distance (length 0 m)")
-    if length > MAX_COURSE_LENGTH_M:
-        return CourseRefused(
-            TOO_LONG,
-            f"the course is {length:.1f} m long, over the {MAX_COURSE_LENGTH_M} m limit",
-        )
+    too_long = length_refusal(length)
+    if too_long is not None:
+        return too_long
 
-    raw = resample(s, elevation, lat, lon)
+    raw =resample(s, elevation, lat, lon)
     xs = raw.distance_m
     smoothed = [float(v) for v in centred_mean(raw.elevation_m, ALTITUDE_SMOOTHING_WINDOW)]  # type: ignore[arg-type]
     mids = [(xs[k] + xs[k + 1]) / 2 for k in range(len(xs) - 1)]

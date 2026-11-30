@@ -2911,7 +2911,9 @@ def add_course_from_run(body: CourseFromRunInput, response: Response) -> Course:
 
     An unknown session is 404 ``session_not_found``; a sport other than running is 422
     ``course_session_not_running``; a ``gap_coverage`` below 1 or unavailable is 422
-    ``course_run_not_graded`` with the share as ``gap_coverage`` (null when unavailable). The
+    ``course_run_not_graded`` with the share as ``gap_coverage`` (null when unavailable); a run
+    whose distance is over ``course.MAX_COURSE_LENGTH_M`` is 422 ``course_too_long`` (the GPX
+    path's refusal, checked before the profile's grid is built). The
     figures are the run's features: ``length_m`` its distance, ``hill_ratio`` = ``avg_pace /
     gap_avg_pace``, climb and descent its total ascent and descent, ``clamped_fraction`` its
     ``grade_clamped_fraction``, ``interpolated_fraction`` 0. The course holds the run's id in
@@ -2939,6 +2941,9 @@ def add_course_from_run(body: CourseFromRunInput, response: Response) -> Course:
                 f"the run is graded over {said} of its distance; a course needs all of it (1.0)",
                 gap_coverage=share,
             )
+        too_long = course_profile.length_refusal(features["features"]["distance_m"]["value"])
+        if too_long is not None:
+            raise _course_refused(too_long.code, too_long.detail)
         points = db.read_course_run_points(conn, body.session_id)
         run_name = db.read_session_names(conn, [body.session_id]).get(body.session_id)
     finally:
