@@ -363,6 +363,31 @@ def test_unavailable_cost_of_work_prints_its_reason(serve, reason: str, n: int, 
     assert "  steepest week: none (under 7 days)" in lines
 
 
+def test_a_window_with_no_stored_readings_says_so(serve) -> None:
+    """A window the store holds no resting heart rate for, inside a build-up that has some, says so
+    in the athlete's words (ruled 2026-11-29) rather than counting zero days."""
+    row = _buildup(resting_hr={"first": _rhr(51.5, 14), "last": _rhr(None, 0, "too_few_days")})
+    serve(_body([row]))
+
+    lines = _lines()
+
+    assert "  resting HR: 51.5 -> no resting HR stored for these days" in lines
+    assert not any("too few days" in line for line in lines)
+
+
+@pytest.mark.parametrize("days", [1, 2, 6])
+def test_a_window_with_a_few_readings_still_says_too_few_days(serve, days: int) -> None:
+    """One or more stored days below the bar keep the count; only an empty window changes words."""
+    row = _buildup(resting_hr={"first": _rhr(None, days, "too_few_days"), "last": _rhr(52.0, 14)})
+    serve(_body([row]))
+
+    lines = _lines()
+
+    unit = "day" if days == 1 else "days"
+    assert f"  resting HR: too few days ({days} {unit}) -> 52.0" in lines
+    assert not any("no resting HR stored" in line for line in lines)
+
+
 @pytest.mark.parametrize(
     ("args", "sent"),
     [

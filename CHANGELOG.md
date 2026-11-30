@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+`runcoach buildups`: a resting-HR window with no stored reading at all now prints `no resting HR
+stored for these days` instead of `too few days (0 days)`; a window with 1 to 6 days keeps `too few
+days (N days)`. Days synced before the API read resting HR stay empty, because `sync` starts at the newest stored
+item; re-sync them once with `runcoach sync --since <first empty day>`.
+
 ## 2026-11-26 through 2026-11-27 — Sprint 031: Build-up report, and the full suite in parallel
 
 ### Build-up report: `runcoach buildups` and `GET /metrics/buildups`

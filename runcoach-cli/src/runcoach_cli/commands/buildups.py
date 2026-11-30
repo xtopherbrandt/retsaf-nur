@@ -161,7 +161,8 @@ def _cost_lines(value: Any, at_peak: str | None) -> list[str]:
 
 
 def _resting_end(value: Any, what: str) -> str | None:
-    """One window's text, or ``None`` when the store holds no resting heart rate row."""
+    """One window's text, or ``None`` when the store holds no resting heart rate row; a window with
+    no stored day says so instead of counting zero days."""
     end = _object(value, what)
     days = _whole(end["days"], f"{what}.days")
     reason = end["unavailable"]
@@ -171,6 +172,8 @@ def _resting_end(value: Any, what: str) -> str | None:
         raise ValueError(f"{what}.unavailable {reason!r} is not a known reason")
     if reason == "no_rows":
         return None
+    if days == 0:
+        return "no resting HR stored for these days"
     return f"too few days ({days} {'day' if days == 1 else 'days'})"
 
 
