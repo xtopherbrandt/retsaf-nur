@@ -1129,9 +1129,11 @@ def test_the_route_is_implemented_in_the_contract() -> None:
             "a pause that falls exactly between two minutes drops nothing",
             "Values need 1 Hz runs recorded with a chest strap",
             "repaired by runcoach response fill",
-            # GET /state's economy entry reads the weekly EF; nothing reads that entry for a decision.
+            # GET /state's economy entry reads the weekly EF and the build-up report reads the
+            # weekly HR and EF; nothing reads either for a decision.
             "GET /state's running_economy entry reads the weekly EF of the fixed band",
-            "nothing reads that entry for a decision",
+            "the build-up report (GET /metrics/buildups) reads the weekly HR and EF of the fixed band",
+            "nothing reads either for a decision",
             # The two reachable refusals beyond the reference's three (section 6).
             "a from after this week is a 422 on from",
             "a range that runs off the calendar is a 422",

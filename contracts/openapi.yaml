@@ -1118,9 +1118,9 @@ paths:
         error in the threshold half gives threshold_unreadable, in the sessions half a 500 (ruling
         R6). The threshold read recomputes the session features of every threshold workout and
         every 20-60 minute race on each request, so its cost grows with their number. Computed on
-        read from the saved
-        rows; nothing is written. GET /state's running_economy entry reads the weekly EF of the
-        fixed band; nothing reads that entry for a decision. 422 on ["query", "from"] or
+        read from the saved rows; nothing is written. GET /state's running_economy entry reads the
+        weekly EF of the fixed band, and the build-up report (GET /metrics/buildups) reads the weekly
+        HR and EF of the fixed band; nothing reads either for a decision. 422 on ["query", "from"] or
         ["query", "to"] for a value that is not a YYYY-MM-DD calendar date, on ["query", "from"]
         for a to before from, and for more than 260 weeks on ["query", "to"] when to is given,
         else on ["query", "from"]. With only from, a from after this week is a 422 on from; a

@@ -3207,9 +3207,9 @@ def get_response_metrics(
     every threshold workout and every 20-60 minute race on each request, so its cost grows with
     their number (about 0.3-0.4 s each on a fixture store); at the release demo the route took
     2.6-2.7 s per read on a copy of the athlete's store, inside the CLI's 30 s list timeout.
-    Computed on read; nothing is
-    written. ``GET /state``'s ``running_economy`` entry reads the weekly EF of the fixed band;
-    nothing reads that entry for a decision."""
+    Computed on read; nothing is written. ``GET /state``'s ``running_economy`` entry reads the weekly
+    EF of the fixed band, and the build-up report (``GET /metrics/buildups``) reads the weekly HR
+    and EF of the fixed band; nothing reads either for a decision."""
     from_day = _query_since(from_, "from")
     to_day = _query_since(to, "to")
     config = db._load_config_cached()

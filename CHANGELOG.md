@@ -2,10 +2,26 @@
 
 ## Unreleased
 
-`runcoach buildups`: a resting-HR window with no stored reading at all now prints `no resting HR
-stored for these days` instead of `too few days (0 days)`; a window with 1 to 6 days keeps `too few
-days (N days)`. Days synced before the API read resting HR stay empty, because `sync` starts at the newest stored
-item; re-sync them once with `runcoach sync --since <first empty day>`.
+`runcoach buildups`: a resting-HR window with no stored reading at all now prints
+`no resting HR stored for these days` instead of `too few days (0 days)`; a window with 1 to 6 days
+keeps `too few days (N days)`. Days synced before the API read resting HR stay empty, because `sync`
+starts at the newest stored item; re-sync them once with `runcoach sync --since <first empty day>`.
+
+`runcoach buildups` judges a race before 2023 against the undated anchor threshold HR (169 bpm,
+`source: anchor`, `out_of_period` in the run's saved load body), because no dated threshold HR is
+stored for those years. On the athlete's store that is 21 races, and every `real` or `below` label
+is the same for any threshold from 157 to 178 bpm.
+
+The `GET /metrics/response` description and spec/03 section 3.6 now name the build-up report beside
+`GET /state`'s economy entry as the readers of the weekly fixed-band HR and EF; nothing reads either
+for a decision.
+
+CI runs the test suite in parallel (`pytest -n auto -rfE`), so the failing tests are named in the
+summary; the suite floor check reads the merged report unchanged.
+
+A test now pins what the response metrics' summary computes for three uploaded runs under the
+current `rules_version`, so a change to the segment, grade or GAP code that moves a steady minute
+turns it red until `RULES_VERSION` is raised and the new version's values are written.
 
 ## 2026-11-26 through 2026-11-27 — Sprint 031: Build-up report, and the full suite in parallel
 
