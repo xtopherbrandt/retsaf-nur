@@ -31,7 +31,7 @@ prints the projected finish on that course's hills with the course beside it.
 
 **Adding a course.** `runcoach course add FILE.gpx [--name TEXT]` adds a course from a GPX file;
 `runcoach course add --run YYYY-MM-DD [--name TEXT]` adds one from the run you recorded that day (the
-day as your watch's local calendar has it, so a run at 23:30 is found on its own date), and `--run`
+day in your configured time zone (`athlete_timezone`), so a run at 23:30 there is found on its own date), and `--run`
 also takes a session ID. A date with no run prints `no run on DATE`; a date with two or more runs
 lists them with their IDs, start times and distances and stores nothing, so add the one you mean by
 its ID. `runcoach course` lists the stored courses, newest first. Adding the same file or the same
