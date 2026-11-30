@@ -702,4 +702,5 @@ def preview(
         contract=False,
         dated=as_of is not None,
         course_id=chosen,
+        older_api=chosen is not None,
     )

@@ -171,6 +171,15 @@ def _detail(resp: httpx.Response) -> Any:
     return body.get("detail") if isinstance(body, dict) else None
 
 
+def _course_id_forbidden(detail: object) -> bool:
+    """A request-validation detail refusing ``course_id`` as an extra field: an API from before
+    courses, whose preview body forbids fields it does not know."""
+    return isinstance(detail, list) and any(
+        isinstance(item, dict) and item.get("type") == "extra_forbidden" and item.get("loc") == ["body", "course_id"]
+        for item in detail
+    )
+
+
 def refusal_message(
     resp: httpx.Response,
     *,
@@ -179,7 +188,8 @@ def refusal_message(
     older_api: bool = False,
 ) -> str:
     """The words for a non-success response: the reason the API names, else (``older_api``, on a
-    route courses brought) the older-API message for a bare 404, else the status and the body cut to
+    route courses brought) the older-API message for a bare 404 or a 422 refusing ``course_id`` as
+    an extra field, else the status and the body cut to
     200 characters and made printable, as ``runcoach goal`` prints any other status."""
     detail = _detail(resp)
     status = resp.status_code
@@ -190,6 +200,8 @@ def refusal_message(
     if status == 404 and detail == "session_not_found":
         return f"no session {_printable(str(session_id))}"
     if status == 404 and older_api:
+        return OLDER_API
+    if status == 422 and older_api and _course_id_forbidden(detail):
         return OLDER_API
     if status == 409 and detail == "goal_changed":
         return GOAL_CHANGED_WORDS

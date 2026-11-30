@@ -541,6 +541,25 @@ def test_api_without_courses_exits_1(install_mock_client, tmp_path: Path) -> Non
         ({"PUT /goal/course": missing}, ["goal", "course", "--course-id", "c1"]),
         ({"DELETE /goal/course": missing}, ["goal", "course", "--clear"]),
         ({"POST /courses": missing}, ["goal", "preview", "half", "--course", str(gpx)]),
+        # The older preview body forbids extra fields: course_id is a pydantic 422 extra_forbidden.
+        (
+            {
+                "POST /goal/preview": httpx.Response(
+                    422,
+                    json={
+                        "detail": [
+                            {
+                                "type": "extra_forbidden",
+                                "loc": ["body", "course_id"],
+                                "msg": "Extra inputs are not permitted",
+                                "input": "c1",
+                            }
+                        ]
+                    },
+                )
+            },
+            ["goal", "preview", "half", "--course-id", "c1"],
+        ),
         (
             {"GET /sessions": _page(_session("s-old", "2026-11-20T07:00:00+00:00"), _session("s-older", "2026-05-01T07:00:00+00:00"))},
             ["course", "add", "--run", "2026-06-06"],
