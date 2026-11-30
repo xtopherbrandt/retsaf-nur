@@ -3320,6 +3320,22 @@ def insert_course(conn: sqlite3.Connection, row: Mapping) -> tuple[dict, bool]:
     return _course_row(stored), True
 
 
+def read_course_run_points(conn: sqlite3.Connection, session_id: str) -> list[dict]:
+    """One session's records as a run course's profile reads them (F042 reference section 2.1):
+    ``t``, ``distance``, ``altitude``, ``lat`` and ``lon``, ``ORDER BY t, rowid`` as
+    ``read_session_feature_inputs`` orders them, so the two readers walk the same records. Any value
+    may be null (a file with positions stripped has no ``lat`` or ``lon``); an unknown session reads
+    an empty list. Read-only."""
+    rows = conn.execute(
+        "SELECT t, distance, altitude, lat, lon FROM records WHERE session_id = ? ORDER BY t, rowid",
+        (session_id,),
+    )
+    return [
+        {"t": r["t"], "distance": r["distance"], "altitude": r["altitude"], "lat": r["lat"], "lon": r["lon"]}
+        for r in rows.fetchall()
+    ]
+
+
 def read_session_names(conn: sqlite3.Connection, session_ids: Sequence[str]) -> dict[str, str | None]:
     """``{session_id: name}`` for every id in ``session_ids`` that names a stored session, the
     session row's ``name`` column as saved at upload (null when the file carried none). An unknown id

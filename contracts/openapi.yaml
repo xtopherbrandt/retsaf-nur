@@ -65,7 +65,7 @@ tags:
   - name: Connections & Sync
     description: "Garmin OAuth + sync controls. x-readiness: planned. Owner: spec/02; Garmin API per research/07 §10. `runcoach sync` (F022) implements none of these operations: it is a CLI client of ingestSession."
   - name: Goal
-    description: "Goal contract + pace target + system-proposed goal changes. x-readiness: implemented for GET /goal, PUT /goal and POST /goal/preview (the goal race, its stored goal time and the projected finish from the tagged races; F032); planned for the proposals; each operation's own x-readiness is authoritative. Owner: spec/01, spec/08 section 8.5.2."
+    description: "Goal contract + pace target + system-proposed goal changes. x-readiness: implemented for GET /goal, PUT /goal and POST /goal/preview (the goal race, its stored goal time and the projected finish from the tagged races; F032), and for POST /courses, POST /courses/from-run, GET /courses and GET /courses/{course_id} (a goal race's course from a GPX file or a recorded run; F042); planned for the proposals; each operation's own x-readiness is authoritative. Owner: spec/01, spec/08 section 8.5.2."
   - name: Plan & Calendar
     description: "Planned+completed calendar, load series, constraint-driven modify. x-readiness: planned. Owner: spec/05, spec/06."
   - name: Sessions
@@ -1817,6 +1817,150 @@ paths:
         "500":
           description: "The summary could not be recomputed; the detail names the session, the saved row is kept"
           content: { application/json: { schema: { type: object } } }
+
+  /courses:
+    post:
+      tags: [Goal]
+      operationId: addCourse
+      summary: Add a goal race's course from a GPX file
+      description: >
+        F042 reference section 2.2. The multipart part `file` is a GPX 1.1, 1.0 or
+        no-namespace file, parsed with DTDs, entities and external references refused; its
+        track points (every trkpt of every trkseg of every trk, in document order), else its
+        route points, each with a finite lat, lon and ele. The course is profiled on a 5 m
+        grid: length by haversine, elevation smoothed over 3 samples, grade over +-25 m priced
+        by Minetti's curve, climb and descent with a 1 m hysteresis. `name` defaults to the
+        file's metadata/name, else its first trk or rte name, else the file name. 201 with
+        the stored Course; 200 with the stored one (its first name kept) when the same bytes
+        (sha256) were added before. Refused, nothing stored: 413 for a file over the upload
+        ceiling (a declared length is the middleware's plain-text 413, a chunked body the
+        route's); 422 `{"detail": {"code", "message", ...}}` with code `course_not_gpx` (not
+        XML, another root, a DTD or an entity), `course_too_few_points` (fewer than two points
+        or length 0), `course_point_invalid` (with the point's 0-based `index`) or
+        `course_too_long` (over 250 km).
+      x-readiness: implemented
+      x-owner-spec: "spec/01 section 1.2.1; spec/02 section 2.5; runcoach-api F042"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: "A GPX file, at most the upload ceiling (50 MiB)." }
+                name: { type: string, nullable: true, maxLength: 200, description: "The course's name; absent takes the file's own." }
+      responses:
+        "201":
+          description: The course, as stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Course" }
+        "200":
+          description: The same bytes were added before; the stored course, its first name kept
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Course" }
+        "413":
+          description: The file is larger than the upload ceiling
+        "422":
+          description: "A refused file, `{\"detail\": {\"code\", \"message\", ...}}`, or a request validation error"
+          content: { application/json: { schema: { type: object } } }
+    get:
+      tags: [Goal]
+      operationId: listCourses
+      summary: Every stored course, newest first
+      description: >
+        F042 reference section 5. Every course with its stored figures, newest created_at
+        first. Writes nothing.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F042"
+      responses:
+        "200":
+          description: The courses
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Course" }
+
+  /courses/from-run:
+    post:
+      tags: [Goal]
+      operationId: addCourseFromRun
+      summary: Add a goal race's course from a recorded run
+      description: >
+        F042 reference section 2.1. A stored running session whose gap_coverage is 1 becomes a
+        course, copied at add: length_m its distance, hill_ratio avg_pace / gap_avg_pace from
+        its features, climb and descent its total ascent and descent, clamped_fraction its
+        grade_clamped_fraction, interpolated_fraction 0, and its distance and stored altitude
+        (with lat and lon when present) resampled to the 5 m grid as the stored profile. The
+        course holds the run's id in source_session_id; deleting or re-importing the run
+        leaves it. `name` null takes the run's name, else its id. 201 with the Course; 200
+        with the stored one (its first name kept) for the same run again. 404
+        `{"detail": "session_not_found"}` for an unknown session; 422
+        `{"detail": {"code", "message", ...}}` with code `course_session_not_running` (with
+        its `sport`) or `course_run_not_graded` (with the share as `gap_coverage`, null when
+        unavailable). Nothing is stored on a refusal.
+      x-readiness: implemented
+      x-owner-spec: "spec/01 section 1.2.1; spec/02 section 2.5; runcoach-api F042"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CourseFromRunInput" }
+      responses:
+        "201":
+          description: The course, as stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Course" }
+        "200":
+          description: The run was added before; the stored course, its first name kept
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Course" }
+        "404":
+          description: 'Unknown session: `{"detail": "session_not_found"}`.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail: { type: string, enum: [session_not_found] }
+        "422":
+          description: "A refused run, `{\"detail\": {\"code\", \"message\", ...}}`, or a request validation error"
+          content: { application/json: { schema: { type: object } } }
+
+  /courses/{course_id}:
+    get:
+      tags: [Goal]
+      operationId: getCourse
+      summary: One stored course
+      description: >
+        F042 reference section 5. The course with its stored figures; 404
+        `{"detail": "course_not_found"}` for an unknown id. Writes nothing.
+      x-readiness: implemented
+      x-owner-spec: "runcoach-api F042"
+      parameters:
+        - name: course_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The course
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Course" }
+        "404":
+          description: 'Unknown course: `{"detail": "course_not_found"}`.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail: { type: string, enum: [course_not_found] }
 
 components:
 
@@ -5207,3 +5351,28 @@ components:
         first_day: { type: string, format: date }
         cause: { type: string, enum: [load_injury, existing_condition, illness, accident] }
         body_site: { type: string, nullable: true, enum: [calf_achilles, plantar_foot, hamstring, knee, hip_pelvis, back_nerve, ankle, other] }
+    Course:
+      type: object
+      description: "A goal race's course as stored (F042 reference section 5): a snapshot taken when it was added, from a GPX file (`gpx`) or a recorded run (`run`). Lengths and elevations in metres. The stored 5 m profile is not served."
+      required: [id, name, source, source_session_id, length_m, climb_m, descent_m, net_elevation_m, hill_ratio, interpolated_fraction, clamped_fraction, created_at]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        source: { type: string, enum: [gpx, run] }
+        source_session_id: { type: string, nullable: true, description: "The run the course was taken from; null for a GPX course." }
+        length_m: { type: number, description: "The course's length: the GPX points' haversine distance, or the run's distance." }
+        climb_m: { type: number, description: "The climb counted with a 1 m hysteresis (a run's own total ascent)." }
+        descent_m: { type: number, description: "The descent counted with a 1 m hysteresis (a run's own total descent)." }
+        net_elevation_m: { type: number, description: "The last grid elevation minus the first." }
+        hill_ratio: { type: number, description: "The GAP-equivalent distance per metre of course: sum(step * g) / L for a GPX course, avg_pace / gap_avg_pace for a run." }
+        interpolated_fraction: { type: number, description: "The share of the length in source steps longer than 50 m; 0 for a run." }
+        clamped_fraction: { type: number, description: "The share of the length priced at a grade clamped to +/-0.45." }
+        created_at: { type: string, description: "When the course was added, UTC ISO-8601." }
+    CourseFromRunInput:
+      type: object
+      description: "The body of addCourseFromRun: a stored running session and an optional name. Unknown keys are refused."
+      required: [session_id]
+      additionalProperties: false
+      properties:
+        session_id: { type: string, minLength: 1 }
+        name: { type: string, nullable: true, maxLength: 200, description: "The course's name; null takes the run's name." }

@@ -3356,3 +3356,35 @@ class BuildUps(BaseModel):
     )
     episodes_recorded: int = Field(description="The episodes in the store; 0 when none is recorded.")
     resting_hr_rows: int = Field(description="The resting heart rate rows in the store; 0 when none is stored.")
+
+
+class Course(BaseModel):
+    """A goal race's course as stored (F042 reference section 5): a snapshot taken when it was added,
+    from a GPX file (`gpx`) or a recorded run (`run`). Lengths and elevations in metres."""
+
+    id: str
+    name: str
+    source: Literal["gpx", "run"]
+    source_session_id: str | None = Field(description="The run the course was taken from; null for a GPX course.")
+    length_m: float = Field(description="The course's length: the GPX points' haversine distance, or the run's distance.")
+    climb_m: float = Field(description="The climb counted with a 1 m hysteresis (a run's own total ascent).")
+    descent_m: float = Field(description="The descent counted with a 1 m hysteresis (a run's own total descent).")
+    net_elevation_m: float = Field(description="The last grid elevation minus the first.")
+    hill_ratio: float = Field(
+        description="The GAP-equivalent distance per metre of course: sum(step * g) / L for a GPX course, "
+        "avg_pace / gap_avg_pace for a run."
+    )
+    interpolated_fraction: float = Field(
+        description="The share of the length in source steps longer than 50 m; 0 for a run."
+    )
+    clamped_fraction: float = Field(description="The share of the length priced at a grade clamped to +/-0.45.")
+    created_at: str = Field(description="When the course was added, UTC ISO-8601.")
+
+
+class CourseFromRunInput(BaseModel):
+    """The body of `POST /courses/from-run`: a stored running session and an optional name."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(min_length=1)
+    name: str | None = Field(None, max_length=200, description="The course's name; null takes the run's name.")

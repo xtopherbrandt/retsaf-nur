@@ -2647,6 +2647,236 @@ def get_goal(as_of: str | None = Query(None)) -> GoalContract:
 
 
 # ---------------------------------------------------------------------------
+# POST /courses, POST /courses/from-run, GET /courses and GET /courses/{course_id} (F042)
+#
+# Appended below the goal routes with its own imports, so the lines cited by number above stay in
+# place. A course is a snapshot stored at add (F042 reference sections 2.1, 2.2 and 5): a GPX file
+# is read by ingestion.gpx and profiled by metrics.course; a recorded run's figures are its
+# features' (session_features, as GET /sessions/{id}/features computes them) and its stored profile
+# is its own distance and stored altitude resampled to the 5 m grid. db.insert_course answers a
+# duplicate (the same bytes, the same run) with the stored course, served as a 200. The reads write
+# nothing. A refusal is a 422 whose detail is {"code", "message"} plus the figure it names.
+# ---------------------------------------------------------------------------
+import hashlib
+
+from runcoach_api.ingestion import gpx
+from runcoach_api.metrics import course as course_profile
+from runcoach_api.metrics import segments
+from runcoach_api.metrics.finite import finite
+from runcoach_api.schemas import Course, CourseFromRunInput
+
+_COURSE_REFUSALS = {
+    404: {"description": 'Unknown session: `{"detail": "session_not_found"}`.'},
+    422: {"description": 'A refused course: `{"detail": {"code", "message", ...}}`, or a request validation error.'},
+}
+
+
+def _course_refused(code: str, message: str, **named: object) -> HTTPException:
+    """The 422 of a refused course: its code, a sentence, and the figure it names."""
+    return HTTPException(422, {"code": code, "message": message, **named})
+
+
+def _served_course(row: dict) -> Course:
+    return Course(**{field: row[field] for field in Course.model_fields})
+
+
+def _stored_grid(grid: course_profile.CourseGrid) -> dict:
+    """The profile column: the 5 m grid's distances, elevations and positions (null without)."""
+    return {
+        "grid_m": course_profile.COURSE_GRID_M,
+        "distance_m": grid.distance_m,
+        "elevation_m": grid.elevation_m,
+        "lat": grid.lat,
+        "lon": grid.lon,
+    }
+
+
+def _store_course(row: dict, response: Response) -> Course:
+    """Insert ``row`` stamped now; a stored duplicate is served as it is, with a 200."""
+    conn = db.get_connection()
+    try:
+        stored, created = db.insert_course(conn, {**row, "created_at": _utcnow().isoformat()})
+    finally:
+        conn.close()
+    if not created:
+        response.status_code = 200
+    return _served_course(stored)
+
+
+def _run_grid(points: list[dict]) -> course_profile.CourseGrid | None:
+    """A run's profile on the 5 m grid (reference section 2.1): its reconstructed distance (the
+    time base's ``s``, which a stationary pause does not advance) against its stored altitude, with
+    lat and lon when every point carries both. Records without a finite ``t`` are dropped as
+    ``segments.screen`` drops them and points without a finite altitude are skipped. None when
+    fewer than two points remain or they span no distance."""
+    kept = [point for point in points if finite(point["t"]) is not None]
+    tb = segments.build_time_base(segments.screen(kept))
+    usable = [(s, point) for s, point in zip(tb.s, kept) if finite(point["altitude"]) is not None]
+    if len(usable) < 2 or not usable[-1][0] > 0.0:
+        return None
+    s = [distance for distance, _point in usable]
+    elevation = [float(point["altitude"]) for _s, point in usable]
+    lat = [finite(point["lat"]) for _s, point in usable]
+    lon = [finite(point["lon"]) for _s, point in usable]
+    if any(value is None for value in lat + lon):
+        return course_profile.resample(s, elevation)
+    return course_profile.resample(s, elevation, lat, lon)  # type: ignore[arg-type]
+
+
+@app.post(
+    "/courses",
+    response_model=Course,
+    status_code=201,
+    operation_id="addCourse",
+    tags=["Goal"],
+    responses={
+        200: {"model": Course, "description": "The same bytes were added before: the stored course, first name kept."},
+        413: {"description": "The file is larger than the upload ceiling."},
+        422: _COURSE_REFUSALS[422],
+    },
+)
+def add_course(
+    response: Response,
+    file: UploadFile = File(...),  # noqa: B008 -- FastAPI's parameter idiom
+    name: str | None = Form(None, max_length=200),
+) -> Course:
+    """Add a course from a GPX file (F042 AC2 and AC3, reference section 2.2).
+
+    The file is read with the FIT upload's ``read(MAX_UPLOAD_BYTES + 1)`` guard (an upload without a
+    declared length; a declared one over the ceiling is already the middleware's 413), parsed by
+    ``gpx.read_gpx`` and profiled by ``course.profile``. A refusal of either is a 422 with its code
+    (``course_not_gpx``, ``course_point_invalid`` with the point's ``index``,
+    ``course_too_few_points``, ``course_too_long``) and nothing is stored. The name is ``name``, else
+    the file's own (``read_gpx``'s default). Stored with the sha256 of the bytes: 201 for a new
+    course, 200 with the stored one (its first name) for the same bytes again.
+    """
+    raw = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"upload exceeds {MAX_UPLOAD_BYTES} byte limit")
+    try:
+        parsed = gpx.read_gpx(raw, file.filename or "course.gpx")
+    except gpx.GpxRefused as exc:
+        named = {} if exc.index is None else {"index": exc.index}
+        raise _course_refused(exc.code, exc.detail, **named) from None
+    figures = course_profile.profile(parsed.points)
+    if isinstance(figures, course_profile.CourseRefused):
+        raise _course_refused(figures.code, figures.detail)
+    row = {
+        "name": name or parsed.name,
+        "source": "gpx",
+        "source_session_id": None,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "length_m": figures.length_m,
+        "climb_m": figures.climb_m,
+        "descent_m": figures.descent_m,
+        "net_elevation_m": figures.net_elevation_m,
+        "hill_ratio": figures.hill_ratio,
+        "interpolated_fraction": figures.interpolated_fraction,
+        "clamped_fraction": figures.clamped_fraction,
+        "profile": _stored_grid(figures.grid),
+    }
+    return _store_course(row, response)
+
+
+@app.post(
+    "/courses/from-run",
+    response_model=Course,
+    status_code=201,
+    operation_id="addCourseFromRun",
+    tags=["Goal"],
+    responses={
+        200: {"model": Course, "description": "The run was added before: the stored course, first name kept."},
+        **_COURSE_REFUSALS,
+    },
+)
+def add_course_from_run(body: CourseFromRunInput, response: Response) -> Course:
+    """Add a course from a stored run (F042 AC1, reference section 2.1).
+
+    An unknown session is 404 ``session_not_found``; a sport other than running is 422
+    ``course_session_not_running``; a ``gap_coverage`` below 1 or unavailable is 422
+    ``course_run_not_graded`` with the share as ``gap_coverage`` (null when unavailable). The
+    figures are the run's features: ``length_m`` its distance, ``hill_ratio`` = ``avg_pace /
+    gap_avg_pace``, climb and descent its total ascent and descent, ``clamped_fraction`` its
+    ``grade_clamped_fraction``, ``interpolated_fraction`` 0. The course holds the run's id in
+    ``source_session_id``: deleting the run leaves it. The name is ``name``, else the run's, else
+    its id. 201 for a new course, 200 with the stored one (its first name) for the same run again.
+    """
+    conn = db.get_connection()
+    try:
+        inputs = db.read_session_feature_inputs(conn, body.session_id)
+        if inputs is None:
+            raise HTTPException(404, "session_not_found")
+        session, rows = inputs
+        if session["sport"] != "running":
+            raise _course_refused(
+                "course_session_not_running",
+                f"session {body.session_id} is {session['sport']}, not a run",
+                sport=session["sport"],
+            )
+        features = session_features.compute_session_features(session, rows)
+        share = features["gap_coverage"]
+        if share is None or share < 1.0:
+            said = "unavailable" if share is None else f"{share:.6f}"
+            raise _course_refused(
+                "course_run_not_graded",
+                f"the run is graded over {said} of its distance; a course needs all of it (1.0)",
+                gap_coverage=share,
+            )
+        points = db.read_course_run_points(conn, body.session_id)
+        run_name = db.read_session_names(conn, [body.session_id]).get(body.session_id)
+    finally:
+        conn.close()
+    values = {key: feature["value"] for key, feature in features["features"].items()}
+    grid = _run_grid(points)
+    net = 0.0 if grid is None else grid.elevation_m[-1] - grid.elevation_m[0]
+    row = {
+        "name": body.name or run_name or body.session_id,
+        "source": "run",
+        "source_session_id": body.session_id,
+        "sha256": None,
+        "length_m": values["distance_m"],
+        "climb_m": values["total_ascent_m"],
+        "descent_m": values["total_descent_m"],
+        "net_elevation_m": net,
+        "hill_ratio": values["avg_pace_s_per_km"] / values["gap_avg_pace_s_per_km"],
+        "interpolated_fraction": 0.0,
+        "clamped_fraction": features["grade_clamped_fraction"],
+        "profile": None if grid is None else _stored_grid(grid),
+    }
+    return _store_course(row, response)
+
+
+@app.get("/courses", response_model=list[Course], operation_id="listCourses", tags=["Goal"])
+def list_courses() -> list[Course]:
+    """Every course, newest first, with its stored figures (F042 reference section 5). Writes nothing."""
+    conn = db.get_connection()
+    try:
+        rows = db.list_courses(conn)
+    finally:
+        conn.close()
+    return [_served_course(row) for row in rows]
+
+
+@app.get(
+    "/courses/{course_id}",
+    response_model=Course,
+    operation_id="getCourse",
+    tags=["Goal"],
+    responses={404: {"description": '`{"detail": "course_not_found"}`.'}},
+)
+def get_course(course_id: str) -> Course:
+    """One course by id with its stored figures; 404 ``course_not_found``. Writes nothing."""
+    conn = db.get_connection()
+    try:
+        row = db.read_course(conn, course_id)
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(404, "course_not_found")
+    return _served_course(row)
+
+
+# ---------------------------------------------------------------------------
 # Critical speed and D' for GET /state (F033)
 #
 # Appended below the earlier routes, as the routes above are, so the lines
