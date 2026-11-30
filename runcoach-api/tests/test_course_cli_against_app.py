@@ -19,7 +19,7 @@ from __future__ import annotations
 import importlib.util
 import socket
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
@@ -141,6 +141,9 @@ def test_course_add_run_late_evening_against_app(
     assert stored["source"] == "run" and stored["source_session_id"] == late and stored["name"] == "Late half"
     assert result.stdout.splitlines()[0].startswith(f"Added course {stored['id']}  Late half (run): 21.00 km, ")
 
+    # A minute later, so "newest first" is decided by created_at and not by the random id that
+    # breaks a tie.
+    monkeypatch.setattr(main_module, "_utcnow", lambda: NOW + timedelta(minutes=1))
     result = _run("course", "add", "--run", "2026-06-07", "--name", "Morning")
     assert result.exit_code == 0, result.output
     courses = client.get("/courses").json()
