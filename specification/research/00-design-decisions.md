@@ -638,6 +638,7 @@ Pinned: runcoach-api/tests/test_courses_route.py::test_from_run_60_m_moving_gap_
 Pinned: runcoach-api/tests/test_courses_route.py::test_a_run_course_over_250_km_is_refused
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_c1_on_get_goal_and_preview
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_c1_closest_race_scales_to_d_eq
+Pinned: runcoach-api/tests/test_goal_course_route.py::test_closest_race_on_a_course_hills_only_add_time
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_c4_c6_length_mismatch_on_attach_and_preview
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_c3_range_equals_c1
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_reset_same_date_and_distance_keeps_the_course
@@ -645,6 +646,7 @@ Pinned: runcoach-api/tests/test_goal_course_route.py::test_reset_new_date_or_dis
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_goal_changed_409_on_put_goal
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_line_read_at_d_eq_not_flat_times_ratio
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_closest_race_scales_to_d_eq
+Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_closest_race_is_chosen_by_goal_distance
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_calibrated_range_reads_official_distance
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_beyond_longest_reads_line_distance
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_equal_distances_are_byte_identical

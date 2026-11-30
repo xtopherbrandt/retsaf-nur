@@ -2691,8 +2691,8 @@ components:
       description: >
         The course a projection was read on (F042 reference sections 3 and 5): the stored course's
         figures, how it was fitted to the race distance `D` (`stretch = D / length_m - 1`;
-        `d_eq_m = hill_ratio * D`, the distance the fitted line, its interval and the closest race
-        were read at, while the pace stays over `D`) and what its hills add against the projection
+        `d_eq_m = hill_ratio * D`, where the line and its interval are read and the closest race,
+        chosen at `D`, is scaled to, while the pace stays over `D`) and what its hills add against the projection
         at `D` with no course. No width is added for a course.
       required: [course_id, name, source, length_m, stretch, climb_m, descent_m, net_elevation_m, hill_ratio, d_eq_m, interpolated_fraction, clamped_fraction, hills_add_s, hills_add_fraction]
       properties:

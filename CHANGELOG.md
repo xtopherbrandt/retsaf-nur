@@ -65,8 +65,9 @@ different date or distance drops it and prints `course dropped`.
 **How the projection reads a course.** The finish is read off the endurance line at the course's
 grade-adjusted distance (the goal distance times the hill ratio), the way every hilly race entered
 the line, at its own grade-adjusted distance, and the pace is that time over the goal distance. Below
-the line's bar, the closest race is scaled to that same grade-adjusted distance. So a hilly course costs a
-little more than the flat time times the ratio, because the effort is also longer on the endurance
+the line's bar, the closest race is chosen by the goal distance, so it is the race the flat
+projection uses and hills only add time, and it is scaled to that same grade-adjusted distance. So a
+hilly course costs a little more than the flat time times the ratio, because the effort is also longer on the endurance
 curve. The confidence label's calibrated range still reads the goal distance (a hilly marathon is
 still a marathon), and the check against 1.5 times the longest race reads the grade-adjusted
 distance. A course adds no width to the range, and neither does a flat goal or a share of
