@@ -1074,7 +1074,8 @@ REVIEW_PROSE_SHA256 = (
     "6e818f8a9193", "b42d87f9dcd2", "6a0fb2c5487d", "4cb5f213b40d", "11ab99f7096b", "bf9bb7e2ebee",
     "f525c1426b61", "e1042d5f25d3", "f2824d0fdaf4", "41d592e87044", "afe00eb5205d", "cab83feaf822",
     "78230d41eec8", "06eac0481428", "37bbe528e395", "0170e02e7fbe", "27ebe42c2ece", "69684bc1b792",
-    "e0c704ade75f", "4dbe8c6399e8", "30018975880d", "4f70f94683e6", "99d7e9c88662",
+    "e0c704ade75f", "4dbe8c6399e8", "30018975880d", "4f70f94683e6", "f0fa02db486a", "4e648f2cf98a",
+    "983e328d28a2", "2b93e78ec588",
 )
 
 #: ``FROZEN_ROUNDS`` (review cycle 2, S1): each ``Round N:`` paragraph under ``## Rounds`` that a commit
@@ -1122,6 +1123,9 @@ FROZEN_ROUNDS = {
     "35": "4dbe8c6399e8",
     "36": "30018975880d",
     "37": "4f70f94683e6",
+    "38": "f0fa02db486a",
+    "39": "4e648f2cf98a",
+    "40": "983e328d28a2",
 }
 
 #: A second copy of ``FROZEN_ROUNDS``, as ``_NON_C_AUTHORITIES_PIN`` is of its map: a hand edit that
@@ -1166,6 +1170,9 @@ _FROZEN_ROUNDS_PIN = {
     "35": "4dbe8c6399e8",
     "36": "30018975880d",
     "37": "4f70f94683e6",
+    "38": "f0fa02db486a",
+    "39": "4e648f2cf98a",
+    "40": "983e328d28a2",
 }
 
 #: ``REVIEW_LINE_SHA256`` (S3): each verdict line of 00-meaning-review.md, label, verdict, judged digest
@@ -1559,10 +1566,10 @@ REVIEW_LINE_SHA256 = {
     "REG-34/Scope": "301676ffec53",
     "REG-34/Not": "983eefae77f2",
     "REG-34/Why": "8ce939c341fc",
-    "REG-35": "4f8ae2214bb7",
-    "REG-35/Scope": "1d01e1ae43a8",
-    "REG-35/Not": "973d31280d96",
-    "REG-35/Why": "600c50a92022",
+    "REG-35": "f315de0306b7",
+    "REG-35/Scope": "37fabdaf1c0c",
+    "REG-35/Not": "bc03c21164e0",
+    "REG-35/Why": "a66c05256c17",
     "IND-01": "6e18d1684f41",
     "IND-01/Scope": "6a06baeeb954",
     "IND-01/Not": "778408a7bc91",
