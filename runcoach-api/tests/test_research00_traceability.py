@@ -495,7 +495,7 @@ TRACEABILITY_ROW_SHA256 = {
     "REG-09": "123f9a193907.4e1e315a715b.33557eefc407.94d5ac98e04f.a539dc09c09c.9390298f3fb0.09f38653cd07",
     "REG-10": "d8a133f008aa.9e957995bd43.5594b20b9ae3.d8a133f008aa.bda050585a00.9390298f3fb0.bda050585a00",
     "REG-11": "2aa4e9fd9c24.82b80437d097.e4d35ea771f4.d3c404bc0bbc.acade632f70d.8a798890fe93.0fb674f52df5",
-    "REG-12": "25a2bafc572e.efb64032acf6.475c2fe10576.25a2bafc572e.bda050585a00.9390298f3fb0.bda050585a00",
+    "REG-12": "25a2bafc572e.efb64032acf6.475c2fe10576.075ec523ce96.bda050585a00.9390298f3fb0.bda050585a00",
     "REG-13": "5ac8e1306056.a0be2143099e.7718c6781dab.5ac8e1306056.bda050585a00.9390298f3fb0.bda050585a00",
     "REG-14": "51010afb1bf8.7e3162850707.e2961d1e9540.51010afb1bf8.efe2ca6af330.9390298f3fb0.bda050585a00",
     "REG-15": "0562b0504e7c.d3240a8cee0b.7a80a52ffec1.934d7a5eecd5.bda050585a00.9390298f3fb0.bda050585a00",
@@ -771,6 +771,7 @@ PINNED_SHA256 = {
     "REG-32/Pinned": "0dce9981d74c.c6a9b8ebb202.f0d3ccf75cb1.3776571e3026.a03d22903888.bcecd2f1c203.d89aba1f1c27.a99a36360c06.449d2aaf610a.dd7f54419317",
     "REG-33/Pinned": "d90c7d6ea813.60c897436887.648cbc80473b.24c86ce98046.81a06ec66892.3124d65c9604.a34d6a90fb58.fb19941ff787.527545f6a9f9.64b908c90bd9.ca1670f4f435.7e1dc2a966d6",
     "REG-34/Pinned": "9b5f549a5a9a.244454604b06.44fec3cc16c7.bc4e9c34de4b.9028df95eb7d.bbe582cb2898.15244fbd2317.2d0fd2633eac.008d76193573.90f8f619dd80.55f3cadb5105.4ce2932a5267.1435788e1aaf.2e4a1c4c2a1c.f3f920f53578.0eedd130d9c2",
+    "REG-35/Pinned": "b62f54831f2b.159c4fb1808d.8cdadd672592.4f3ceb70c3cf.0ab9c972c2f8.130e0fc2e89a.7ff93c53014a.2bb645d55d5a.aad7bab9ff6a.06ca0fc1c448.36e3b00fa6fb.4734d6b54160.4b6e114dc1fc.8592ad646477.87ed70cbf2f9.596bb3eaca49.90a24c4f1b53.68d819f68316.38c82359b1b4.6cec1cc1c269.f07e76ac8c67.e35207660b20.fcce32181a10.3ac7754de007.52ed54b9fdf4.ce1b4e28ec4c.80779a948e24.8ad8b697782c",
     "HRV-07/Pinned": "4094322b60da",
     "IND-01/Pinned": "6f6a2e0e1e2d",
     "IND-02/Pinned": "6f6a2e0e1e2d",
@@ -963,7 +964,8 @@ RESEARCH_STRUCTURE = (
     "DOC-06", "DOC-07", "DOC-08", "DOC-17", "DOC-18", "REG-01", "REG-02", "REG-03", "REG-04", "REG-05",
     "REG-06", "REG-07", "REG-08", "REG-09", "REG-10", "REG-11", "REG-12", "REG-13", "REG-14", "REG-15",
     "REG-16", "REG-17", "REG-18", "REG-19", "REG-20", "REG-21", "REG-22", "REG-23", "REG-24", "REG-25",
-    "REG-26", "REG-27", "REG-28", "REG-29", "REG-30", "REG-31", "REG-32", "REG-33", "REG-34", "HRV-07",
+    "REG-26", "REG-27", "REG-28", "REG-29", "REG-30", "REG-31", "REG-32", "REG-33", "REG-34", "REG-35",
+    "HRV-07",
     "### 3.1 Individualization — the governing rule (resolved)",
     "IND-01", "IND-02", "IND-03", "IND-04", "IND-05", "IND-06",
     "### 3.2 Cold-start — establishing day-one state (resolved, amends `research/05` §3.2)",
@@ -1053,6 +1055,7 @@ HISTORY_SHA256 = {
     "H-48": "b17cb7c32a17",
     "H-49": "fa4816d454af",
     "H-50": "50dd066faf0c",
+    "H-51": "3b59666d8a58",
     "## Retired IDs": "df75a433ff9c",
     "PRIN-16 retired": "44a1c18ceea9",
 }
@@ -1071,7 +1074,7 @@ REVIEW_PROSE_SHA256 = (
     "6e818f8a9193", "b42d87f9dcd2", "6a0fb2c5487d", "4cb5f213b40d", "11ab99f7096b", "bf9bb7e2ebee",
     "f525c1426b61", "e1042d5f25d3", "f2824d0fdaf4", "41d592e87044", "afe00eb5205d", "cab83feaf822",
     "78230d41eec8", "06eac0481428", "37bbe528e395", "0170e02e7fbe", "27ebe42c2ece", "69684bc1b792",
-    "e0c704ade75f", "4dbe8c6399e8", "ecc2bd045739",
+    "e0c704ade75f", "4dbe8c6399e8", "30018975880d", "4f70f94683e6", "99d7e9c88662",
 )
 
 #: ``FROZEN_ROUNDS`` (review cycle 2, S1): each ``Round N:`` paragraph under ``## Rounds`` that a commit
@@ -1117,6 +1120,8 @@ FROZEN_ROUNDS = {
     "33": "69684bc1b792",
     "34": "e0c704ade75f",
     "35": "4dbe8c6399e8",
+    "36": "30018975880d",
+    "37": "4f70f94683e6",
 }
 
 #: A second copy of ``FROZEN_ROUNDS``, as ``_NON_C_AUTHORITIES_PIN`` is of its map: a hand edit that
@@ -1159,6 +1164,8 @@ _FROZEN_ROUNDS_PIN = {
     "33": "69684bc1b792",
     "34": "e0c704ade75f",
     "35": "4dbe8c6399e8",
+    "36": "30018975880d",
+    "37": "4f70f94683e6",
 }
 
 #: ``REVIEW_LINE_SHA256`` (S3): each verdict line of 00-meaning-review.md, label, verdict, judged digest
@@ -1330,12 +1337,12 @@ REVIEW_LINE_SHA256 = {
     "DOC-07/Scope": "0c1b40d2a350",
     "DOC-07/Not": "a65c8186cda7",
     "DOC-08": "665c938d6dce",
-    "DOC-08/Scope": "d0b0a4a95476",
+    "DOC-08/Scope": "dbc1c78352d0",
     "DOC-08/Not": "5e3bba338cf9",
     "DOC-17": "ece275d2641d",
     "DOC-17/Scope": "9306e2d5632c",
     "DOC-17/Not": "bfafc2622828",
-    "DOC-18": "2f38fabb57f8",
+    "DOC-18": "9fe701190438",
     "DOC-18/Scope": "6d7583bae7ec",
     "DOC-18/Not": "fc35a93d094d",
     "DOC-15": "c7b926b15355",
@@ -1546,12 +1553,16 @@ REVIEW_LINE_SHA256 = {
     "REG-32/Not": "106480f8fc9b",
     "REG-33": "f42ff2ace96d",
     "REG-33/Scope": "f3f4c3222b3b",
-    "REG-33/Not": "a63b9f64a75b",
+    "REG-33/Not": "5fe8f3375806",
     "REG-33/Why": "996235b8574b",
     "REG-34": "ed39ebb38155",
     "REG-34/Scope": "301676ffec53",
     "REG-34/Not": "983eefae77f2",
     "REG-34/Why": "8ce939c341fc",
+    "REG-35": "4f8ae2214bb7",
+    "REG-35/Scope": "1d01e1ae43a8",
+    "REG-35/Not": "973d31280d96",
+    "REG-35/Why": "600c50a92022",
     "IND-01": "6e18d1684f41",
     "IND-01/Scope": "6a06baeeb954",
     "IND-01/Not": "778408a7bc91",
@@ -4919,7 +4930,7 @@ def test_real_path_ac3_ac5_history_entries_retired_ids_and_arrows() -> None:
     print(f"[slice compared] {len(history_ids(history))} entries, retired listed {listed}, derived {derived}: "
           f"{errors[:10]}")
     assert errors == []
-    assert history_ids(history) == [f"H-{i:02d}" for i in range(1, 51)]
+    assert history_ids(history) == [f"H-{i:02d}" for i in range(1, 52)]
     assert listed == derived and listed
     assert not set(listed) & set(rule_ids(research))
 
