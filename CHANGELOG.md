@@ -48,7 +48,7 @@ and any goal pointing at it, unchanged.
 **What a course refuses.** A GPX file that is not GPX, carries a DTD or an entity, has fewer than
 two distinct points, a point without an elevation (`ele`) or with an impossible coordinate, or a
 length over 250 km is refused with a 422 naming the reason, and nothing is stored. A file over the
-upload ceiling is a 413. A run is a course only when its grade-adjusted pace covers the whole run
+upload ceiling is a 413. A run over 250 km is refused the same way. A run is a course only when its grade-adjusted pace covers the whole run
 (the bar a race meets to enter the endurance exponent); a run with a stretch it could not grade is
 refused naming the graded share, and so is a session that is not a run.
 
@@ -62,8 +62,9 @@ on a course (a new file or run is stored as a course; an existing ID writes noth
 different date or distance drops it and prints `course dropped`.
 
 **How the projection reads a course.** The finish is read off the endurance line at the course's
-grade-adjusted distance (the goal distance times the hill ratio), the same distance every hilly race
-entered the line at, and the pace is that time over the goal distance. So a hilly course costs a
+grade-adjusted distance (the goal distance times the hill ratio), the way every hilly race entered
+the line, at its own grade-adjusted distance, and the pace is that time over the goal distance. Below
+the line's bar, the closest race is scaled to that same grade-adjusted distance. So a hilly course costs a
 little more than the flat time times the ratio, because the effort is also longer on the endurance
 curve. The confidence label's calibrated range still reads the goal distance (a hilly marathon is
 still a marathon), and the check against 1.5 times the longest race reads the grade-adjusted
@@ -75,7 +76,8 @@ in place of `flat_course`.
 Hills are priced by grade alone: a trail or technical course reads faster than it runs, and a GPX
 file's elevation can inflate the climb, so compare the printed climb with the race's published
 figure. A net-downhill course is priced on the same curve and may read fast; the net change is
-printed beside it. Altitude, heat and wind are not modelled and stay listed in the assumptions.
+printed beside it. Altitude, heat and wind are not modelled: heat and wind stay listed in the
+assumptions (`cool_conditions`, `still_air`), and altitude is not listed.
 
 **API.** `POST /courses` (multipart GPX), `POST /courses/from-run` (`{"session_id", "name"}`),
 `GET /courses` and `GET /courses/{id}` serve the `Course`. `PUT /goal/course` (`{"course_id"}`) and

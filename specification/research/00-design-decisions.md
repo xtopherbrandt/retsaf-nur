@@ -618,9 +618,9 @@ Pinned: runcoach-api/tests/test_critical_speed_qualifying.py::test_each_rule_edg
 Pinned: runcoach-api/tests/test_critical_speed_route.py::test_critical_speed_parameters_equal_the_reference
 Why: spec/04 section 4.2.1 bases threshold-to-10K pace on CS/D′, mined from runs by section 4.4.1 step 2 as no tagged effort is 2-20 min; the athlete's engineering defaults (H-49, H-50), high held at medium as a training short end can read CS 1-2 s/km fast; degrades to `no_candidate_runs`, `too_few_stretches`, `spread_too_narrow`, `longest_far_off` or `estimate_not_finite`, D′ ≤ 0 served flagged.
 
-**REG-35.** A goal race's course, from a GPX file or a fully graded recorded run, MUST be resampled to a 5 m grid, smoothed over 3 samples and graded over ±25 m on Minetti's curve into a hill ratio r, refused past 250 km or 5 % off the goal distance D, and REG-33's line, interval and leave-one-out MUST then be read at r times D, with no width added.
+**REG-35.** A goal course, from a GPX file or a fully graded run, MUST be resampled to a 5 m grid, smoothed over 3 samples and graded over ±25 m on Minetti's curve into a hill ratio r, refused past 250 km or 5 % off the goal distance D, and REG-33's projection MUST be read at r times D on both routes, its line, interval and leave-one-out or its closest race scaled there, no width added.
 Scope: the served course and the goal time on it, its pace over D; a run's r its GAP-equivalent over its own distance; a GPX step over 50 m interpolated (REG-12) and its share served; climb by 1 m hysteresis; the calibrated range reads D, the extrapolation bar r·D; engineering defaults `max_length_mismatch` 0.05, `max_course_length_m` 250000, `course_grid_m` 5, `interpolation_gap_m` 50.
-Not: altitude, heat and wind, REG-10's other modifiers, held at 1.0 and listed; footing, a trail priced by its grade alone; a width for a course, a flat one or interpolated points, which spec/01 section 1.2.1 and spec/02 section 2.5 ask for, a recorded deviation under DOC-01; TCX, FIT course files or a distance table; and a run course moved by its run's later delete or re-import.
+Not: altitude, 1.0 and unlisted; heat, wind, economy and durability, 1.0 and listed; footing, a trail priced by its grade alone; a width for a course, a flat one or interpolated points, which spec/01 section 1.2.1 and spec/02 section 2.5 ask for, a recorded deviation under DOC-01; TCX, FIT course files or a distance table; and a run course moved by its run's later delete or re-import.
 Pinned: runcoach-api/tests/test_course_profile.py::test_c1_figures
 Pinned: runcoach-api/tests/test_course_profile.py::test_c8_wall_clamped
 Pinned: runcoach-api/tests/test_course_profile.py::test_c9_net_downhill
@@ -635,18 +635,21 @@ Pinned: runcoach-api/tests/test_courses_route.py::test_gpx_profiles_match_refere
 Pinned: runcoach-api/tests/test_courses_route.py::test_from_run_partly_graded_is_422_naming_the_share
 Pinned: runcoach-api/tests/test_courses_route.py::test_from_run_stationary_pause_same_ratio
 Pinned: runcoach-api/tests/test_courses_route.py::test_from_run_60_m_moving_gap_not_graded
+Pinned: runcoach-api/tests/test_courses_route.py::test_a_run_course_over_250_km_is_refused
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_c1_on_get_goal_and_preview
+Pinned: runcoach-api/tests/test_goal_course_route.py::test_c1_closest_race_scales_to_d_eq
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_c4_c6_length_mismatch_on_attach_and_preview
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_c3_range_equals_c1
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_reset_same_date_and_distance_keeps_the_course
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_reset_new_date_or_distance_drops_the_course
 Pinned: runcoach-api/tests/test_goal_course_route.py::test_goal_changed_409_on_put_goal
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_line_read_at_d_eq_not_flat_times_ratio
+Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_closest_race_scales_to_d_eq
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_calibrated_range_reads_official_distance
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_beyond_longest_reads_line_distance
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_equal_distances_are_byte_identical
 Pinned: runcoach-api/tests/test_sessions_on_date.py::test_late_evening_run_is_on_its_local_date
-Why: spec/01 sections 1.2.1 and 1.4.4 ask for the course profile and a grade modifier on Minetti's curve, ingested by spec/02 section 2.5; r is the distance every race entered REG-32's fit at, so grade applies last under REG-10 as a ratio on distance; the athlete's engineering defaults (H-51); degrades to F032's flat projection with no course, and refuses a run not fully graded.
+Why: spec/01 sections 1.2.1 and 1.4.4 ask for a course and a grade modifier on Minetti's curve, ingested by spec/02 section 2.5; r is the ratio every race entered REG-32's fit with, each at its ratio times length, so grade applies last under REG-10 as a ratio on distance; the athlete's engineering defaults (H-51); degrades to F032's flat projection with no course, and refuses a partly graded run.
 
 **HRV-07.** The HRV trend MUST compare the 7-day mean of ln rMSSD over the judged week against the smallest-worthwhile-change (SWC) band, centred on the baseline mean with half-width `max(0.5 · SD(ln rMSSD), 0.01)`, where SD is the sample (n−1) standard deviation of the athlete's own baseline ln rMSSD.
 Scope: every per-tier dataset's SWC band, as `build_band` builds it.
