@@ -578,6 +578,27 @@ def test_from_run_partly_graded_is_422_naming_the_share(client: TestClient) -> N
     assert _course_count() == 0
 
 
+def test_from_run_graded_all_but_7_m_is_422(client: TestClient) -> None:
+    """The bar is all of the run, not nearly all: an 84 km run with 13 records (45.5 m) without
+    altitude leaves two 3.5 m segments with no altitude in their +-25 m window, so 7 m of 84 km is
+    ungraded and the share is about 0.99992, above 0.9999. It is still 422
+    ``course_run_not_graded`` naming that share, and nothing is stored."""
+    records = _records(24000)
+    for r in records[800:813]:
+        r.altitude = None
+    session_id = _store_run(records)
+    share = _features(client, session_id)["gap_coverage"]
+    print(f"  coverage {share!r}, ungraded {(1 - share) * records[-1].distance:.3f} m")
+    assert 0.9999 < share < 1.0
+    response = _from_run(client, session_id)
+    print(f"  {response.status_code} {response.text}")
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "course_run_not_graded"
+    assert detail["gap_coverage"] == share
+    assert _course_count() == 0
+
+
 def test_from_run_not_running_is_422(client: TestClient) -> None:
     """A session that is not a run is 422 ``course_session_not_running`` naming its sport."""
     session_id = _store_run(_records(), sport="cycling")

@@ -320,6 +320,26 @@ def test_c4_c6_length_mismatch_on_attach_and_preview(client: TestClient) -> None
     assert [row["course_id"] for row in _goal_rows()] == [None]
 
 
+def test_c5_exact_length_on_the_5_percent_edge_is_accepted(client: TestClient) -> None:
+    """A course stored with C5's exact length 20042.625 m against the half's 21097.5 m is 5 % short
+    by construction, but ``abs(L / D - 1)`` computes as 0.050000000000000044 in floating point: the
+    check's 1e-9 slack is what accepts it. Attach and preview are both 200. (C5 sent as GPX stores
+    a length a hair inside the edge, so it cannot pin the slack.)"""
+    seed._races(client, *E2)
+    _put_goal(client)
+    edge = 20042.625
+    print(f"  abs(L / D - 1) = {abs(edge / HALF - 1)!r}")
+    assert abs(edge / HALF - 1) > 0.05  # on the edge only within the slack
+    course_id = _stored_course(hill_ratio=1.0, length_m=edge, name="C5 exact")
+    attach = client.put("/goal/course", json={"course_id": course_id})
+    preview = client.post("/goal/preview", json={**seed._goal(HALF), "course_id": course_id})
+    for name, response in (("attach", attach), ("preview", preview)):
+        print(f"  {name}: {response.status_code}")
+        assert response.status_code == 200, (name, response.text)
+    assert attach.json()["target"]["course"]["length_m"] == edge
+    assert preview.json()["course"]["length_m"] == edge
+
+
 def test_c7_serves_the_flat_projection(client: TestClient) -> None:
     """C7 (flat, two points 21097.5 m apart): ratio 1, so the projection is the flat one to the last
     figure, ``hills_add_s`` 0, the course served beside it."""
