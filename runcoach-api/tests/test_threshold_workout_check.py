@@ -274,9 +274,31 @@ _STEPS = [
 ]
 
 
-def _seed_workout(start: datetime) -> str:
+_SLOW_TARGET = {"target_type": "speed", "target_low": 3.2, "target_high": 3.4}
+_PLAN_SLOW_REP = [
+    # (intensity, seconds, pace s/km, wkt_step_index)
+    ("warmup", 300.0, 360.0, 0),
+    ("active", 1200.0, 266.0, 1),
+    ("recovery", 120.0, 390.0, 2),
+    ("active", 300.0, 300.0, 3),  # sustained (>= 290 s) but > 10 % off 266: not counted
+    ("cooldown", 300.0, 390.0, 4),
+]
+_STEPS_SLOW_REP = [
+    {"step_index": 0, "intensity": "warmup", "duration_type": "time", "target_type": "open"},
+    {"step_index": 1, "intensity": "active", "duration_type": "time", **GOAL_PACE_TARGET},
+    {"step_index": 2, "intensity": "recovery", "duration_type": "time", "target_type": "open"},
+    {"step_index": 3, "intensity": "active", "duration_type": "time", **_SLOW_TARGET},
+    {"step_index": 4, "intensity": "cooldown", "duration_type": "time", "target_type": "open"},
+]
+
+
+def _seed_workout(
+    start: datetime, plan: list[tuple] | None = None, step_rows: list[dict] | None = None
+) -> str:
+    plan = _PLAN if plan is None else plan
+    step_rows = _STEPS if step_rows is None else step_rows
     speeds: list[float] = []
-    for _intensity, seconds, pace, _step in _PLAN:
+    for _intensity, seconds, pace, _step in plan:
         speeds.extend([1000.0 / pace] * int(seconds))
     records = [Record(t=0.0, distance=0.0, speed=speeds[0], altitude=100.0, heart_rate=150.0)]
     distance = 0.0
@@ -284,7 +306,7 @@ def _seed_workout(start: datetime) -> str:
         distance += speed
         records.append(Record(t=float(t), distance=distance, speed=speed, altitude=100.0, heart_rate=150.0))
     laps, t = [], 0.0
-    for index, (intensity, seconds, _pace, step) in enumerate(_PLAN):
+    for index, (intensity, seconds, _pace, step) in enumerate(plan):
         laps.append(
             SessionLap(
                 lap_index=index,
@@ -299,7 +321,7 @@ def _seed_workout(start: datetime) -> str:
             )
         )
         t += seconds
-    total = sum(seconds for _i, seconds, _p, _s in _PLAN)
+    total = sum(seconds for _i, seconds, _p, _s in plan)
     start_time = start.isoformat()
     session = Session(
         session_id=derive_session_id("fr945", start_time),
@@ -313,7 +335,7 @@ def _seed_workout(start: datetime) -> str:
         summary={"duration_s": total},
         context=Context(),
     )
-    steps = [SessionWorkoutStep(workout_name="Goal Pace Run", **step) for step in _STEPS]
+    steps = [SessionWorkoutStep(workout_name="Goal Pace Run", **step) for step in step_rows]
     conn = db_module.get_connection()
     try:
         db_module.init_schema(conn)
@@ -346,4 +368,30 @@ def test_reader_serves_step_targets_on_the_workout_row() -> None:
     assert row["step_targets"] == [GOAL_PACE_TARGET]
     [check] = tp.estimate(rows, AS_OF, B).workout_check
     assert [(t.low_s_per_km, t.high_s_per_km) for t in check.targets] == [(1000 / 3.7914, 1000 / 3.6301)]
+    assert check.counted_s == 1200.0
+
+
+def test_a_sustained_but_uncounted_reps_target_is_not_listed() -> None:
+    """A 300 s rep at 300 s/km is sustained (at least 290 s) but more than 10 % slower than the
+    1200 s rep at 266 s/km, so it is not counted: its own speed target is on neither the workout
+    row's ``step_targets`` nor the check's ``targets``, while the counted rep's target is on both."""
+    session_id = _seed_workout(_days_before(2), _PLAN_SLOW_REP, _STEPS_SLOW_REP)
+    conn = db_module.get_connection()
+    try:
+        _laps, steps = db_module.read_workout_laps(conn, session_id)
+        rows, unreadable = db_module.read_threshold_effort_rows(conn, [])
+    finally:
+        conn.close()
+    assert [(s["target_type"], s["target_low"], s["target_high"]) for s in steps][3] == ("speed", 3.2, 3.4)
+    assert unreadable == []
+    [row] = rows
+    print(row["step_targets"])
+    assert row["block_reason"] is None and row["active_time_s"] == 1200.0
+    assert _SLOW_TARGET not in row["step_targets"]
+    assert row["step_targets"] == [GOAL_PACE_TARGET]
+    [check] = tp.estimate(rows, AS_OF, B).workout_check
+    served = [(t.low_s_per_km, t.high_s_per_km) for t in check.targets]
+    print(served)
+    assert (1000 / 3.4, 1000 / 3.2) not in served
+    assert served == [(1000 / 3.7914, 1000 / 3.6301)]
     assert check.counted_s == 1200.0
