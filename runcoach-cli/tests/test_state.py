@@ -228,10 +228,48 @@ def _mixed_body(races: int, workouts: int) -> dict[str, Any]:
     ],
 )
 def test_heading_counts_races_and_workouts(install_mock_client, races, workouts, words, last) -> None:
+    """An API from before F043 serves workouts among the efforts and the heading counts both. Since
+    F043 the workouts are confirmations, listed in ``workout_check``, and the heading counts the
+    races only, the last race its date."""
     _serve(install_mock_client, _mixed_body(races, workouts))
     result = _run()
     assert result.exit_code == 0, result.output
     assert _lines(result)[0] == f"Threshold pace 4:22/km (80 %: 4:15-4:30), high, {words}, the last on {last}"
+
+    if not races:
+        return
+    body = _mixed_body(races, workouts)
+    det = body["determinants"][0]
+    det["workout_check"] = [
+        _check_row(effort["session_id"], effort["start_time"]) for effort in det["efforts"] if effort["kind"] != "race"
+    ]
+    det["efforts"] = [effort for effort in det["efforts"] if effort["kind"] == "race"]
+    _serve(install_mock_client, body)
+    result = _run()
+    assert result.exit_code == 0, result.output
+    race_last = f"2026-08-{2 + 7 * (races - 1):02d}"
+    assert _lines(result)[0] == (
+        f"Threshold pace 4:22/km (80 %: 4:15-4:30), high, from {_count_words(races)}, the last on {race_last}"
+    )
+    assert sum(line.startswith("  2026-") for line in _lines(result)) == workouts
+
+
+def _count_words(races: int) -> str:
+    return "1 race" if races == 1 else f"{races} races"
+
+
+def _check_row(session_id: str, start: str, gap: float = 266.0, vs: float | None = 0.0153) -> dict[str, Any]:
+    """A ``workout_check`` row (F043 reference section 4): 27:10 counted, no speed target."""
+    return {
+        "session_id": session_id,
+        "start_time": start,
+        "workout_name": "Goal Pace Run",
+        "counted_s": 1630.0,
+        "gap_pace_s_per_km": gap,
+        "targets": [],
+        "confirmed": False,
+        "vs_threshold": vs,
+    }
 
 
 def test_a_workout_line(install_mock_client) -> None:
@@ -263,6 +301,22 @@ def test_a_workout_line(install_mock_client) -> None:
         assert broken.exit_code == 1, blocks
         assert "the API's response could not be understood" in broken.stderr
 
+    # Since F043 the same workout is listed in ``workout_check`` (F043 reference section 4), not used:
+    # its counted time, its GAP pace to a tenth, its target and how far off threshold it ran.
+    det["efforts"] = det["efforts"][:1]
+    det["workout_check"] = [
+        {**_check_row("w-1", "2026-09-30T06:00:00Z", vs=266.0 / 270.0 - 1), "targets": [
+            {"low_s_per_km": 263.9, "high_s_per_km": 276.4}
+        ], "confirmed": True}
+    ]
+    _serve(install_mock_client, body)
+    lines = _lines(_run())
+    assert lines[2:-len(TAIL)] == [
+        "Threshold workouts of the last 42 days (they confirm threshold; races set it):",
+        "  2026-09-30 Goal Pace Run  27:10 at 4:26.0/km  target 4:24-4:36  1.5 % faster than threshold  confirmed",
+    ], "\n".join(lines)
+    assert not any(line.startswith("Workout used") for line in lines)
+
 
 WORKOUT_REASON_WORDS = {
     "laps_not_read": "its laps have not been read: run runcoach sync laps --since 2026-07-01",
@@ -292,7 +346,7 @@ def test_workout_exclusion_reasons_in_words(install_mock_client) -> None:
     assert result.exit_code == 0, result.output
     assert _lines(result)[3:] == [
         f"Workout excluded 2026-07-01 (tag): {words}" for words in WORKOUT_REASON_WORDS.values()
-    ] + ["Race excluded 2026-07-02: not 20 to 60 minutes long"] + TAIL, result.stdout
+    ] + ["Race excluded 2026-07-02: not 20 minutes to 2 hours long"] + TAIL, result.stdout
     assert not any(reason in result.stdout for reason in WORKOUT_REASON_WORDS)
 
     # The hint's date is the workout's own, in the response's timezone.
@@ -360,7 +414,7 @@ def test_an_excluded_workout_shows_its_admission_after_the_date(install_mock_cli
     assert result.exit_code == 0, result.output
     assert _lines(result)[3:] == [
         "Workout excluded 2026-10-07 (name Speed Repeats): no work rep of 4:50 or longer",
-        "Race excluded 2026-10-08: not 20 to 60 minutes long",
+        "Race excluded 2026-10-08: not 20 minutes to 2 hours long",
     ] + TAIL, result.stdout
 
 
@@ -423,8 +477,9 @@ def test_no_sustained_work_reads_in_words(install_mock_client) -> None:
 
 
 def test_the_workout_minimum_reads_9_50(install_mock_client) -> None:
-    """The served ``workout_min_active_s`` 590 reads ``9:50`` in the exclusion and in the unavailable
-    line, never a decimal number of minutes; 600 reads ``10:00``, 605 reads ``10:05``."""
+    """The served ``workout_min_active_s`` 590 reads ``9:50`` in the exclusion, never a decimal number
+    of minutes; 600 reads ``10:00``, 605 reads ``10:05``. Since F043 the unavailable line names no
+    workout minimum (a race, not a workout, gives a threshold), whatever the served minimum."""
     body = _unavailable_body()
     det = body["determinants"][0]
     det["excluded"] = [_excluded_workout("w", "2026-10-07T06:00:00Z", "active_time_below_minimum")]
@@ -432,7 +487,7 @@ def test_the_workout_minimum_reads_9_50(install_mock_client) -> None:
     result = _run()
     assert result.exit_code == 0, result.output
     lines = _lines(result)
-    assert "no threshold workout with 9:50 of counted work reps" in lines[0]
+    assert lines[0] == UNAVAILABLE_LINE
     assert lines[1] == "Workout excluded 2026-10-07 (tag): under 9:50 of counted work reps"
     assert "9.8" not in result.stdout and "minutes of" not in result.stdout
 
@@ -440,7 +495,7 @@ def test_the_workout_minimum_reads_9_50(install_mock_client) -> None:
         det["parameters"] = {**PARAMETERS, "workout_min_active_s": seconds}
         _serve(install_mock_client, body)
         lines = _lines(_run())
-        assert f"no threshold workout with {clock} of counted work reps" in lines[0], seconds
+        assert lines[0] == UNAVAILABLE_LINE, seconds
         assert lines[1] == f"Workout excluded 2026-10-07 (tag): under {clock} of counted work reps"
 
 
@@ -490,6 +545,16 @@ def test_each_effort_line_shows_its_weight(install_mock_client) -> None:
     # Three, by hand: gains 1, 0.5, 0.5 give 0.25, 0.25, 0.5.
     _serve(install_mock_client, _mixed_body(1, 2))
     assert [line.rsplit(", weight ", 1)[1] for line in _lines(_run())[1 : -len(TAIL)]] ==["25 %", "25 %", "50 %"]
+
+    # Since F043 every effort is a race served with its 60-minute pace: the weight still ends each
+    # line, after the pace as run and at 60 minutes. Three races, gains 1, 0.5, 0.5.
+    body = _mixed_body(3, 0)
+    for effort in body["determinants"][0]["efforts"]:
+        effort["held_pace_s_per_km"] = 262.5
+    _serve(install_mock_client, body)
+    lines = _lines(_run())[1 : -len(TAIL)]
+    assert [line.rsplit(", weight ", 1)[1] for line in lines] == ["25 %", "25 %", "50 %"]
+    assert all(", GAP 4:25.0/km -> 4:22.5/km at 60 min, gain " in line for line in lines), lines
 
 
 def test_weights_sum_to_one() -> None:
@@ -545,7 +610,7 @@ def test_an_older_api_body_without_kind_still_renders(install_mock_client) -> No
         "Threshold pace 4:22/km (80 %: 4:15-4:30), high, from 2 races, the last on 2026-09-20",
         "Race used 2026-08-09: 0:41:40, GAP 4:30/km, gain 1.00, degraded GPS 0.0 %, weight 20 %",
         "Race used 2026-09-20: 0:41:40, GAP 4:20/km, gain 0.80, degraded GPS 3.1 %, weight 80 %",
-        "Race excluded 2026-07-01: not 20 to 60 minutes long",
+        "Race excluded 2026-07-01: not 20 minutes to 2 hours long",
     ] + TAIL, result.stdout
 
     # A kind the CLI does not know is refused rather than printed as a race.
@@ -557,7 +622,7 @@ def test_an_older_api_body_without_kind_still_renders(install_mock_client) -> No
 
 
 REASON_WORDS = {
-    "outside_threshold_band": "not 20 to 60 minutes long",
+    "outside_threshold_band": "not 20 minutes to 2 hours long",
     "distance_regressed": "its distance went backwards in the recording",
     "smart_recording": "recorded in smart or irregular recording mode",
     "gap_pace_unavailable": "no grade-adjusted pace",
@@ -663,7 +728,8 @@ def test_served_text_printed_as_is_cannot_forge_a_line(install_mock_client) -> N
 
 
 SHORT_LINE = (
-    "All races used are under 30 minutes: threshold likely reads fast; a 10K race or time trial would correct it."
+    "All races used are under 30 minutes: threshold is converted from short races only; a longer race (10K to "
+    "half marathon) or time trial would check it."
 )
 
 
@@ -679,18 +745,18 @@ def test_short_races_warning_line(install_mock_client) -> None:
 
 
 UNAVAILABLE_LINE = (
-    "Threshold pace unavailable: no tagged race of 20 to 60 minutes and no threshold workout with 9:50 of counted "
-    "work reps. Mark a race or time trial as Race in Garmin Connect, or a threshold workout as Training or list "
-    "its workout name in the API's threshold_workout_names and restart the API, then run runcoach sync tags "
-    "--since <its date> (and, for a workout, runcoach sync laps --since <its date>)."
+    "Threshold pace unavailable: no tagged race of 20 minutes to 2 hours. A race, not a workout, gives a "
+    "threshold: mark a race or time trial as Race in Garmin Connect, then run runcoach sync tags --since <its "
+    "date>. Threshold workouts (tagged Training, or with a workout name listed in the API's "
+    "threshold_workout_names) confirm it once a race has set it, and are listed."
 )
 
 
 def test_unavailable_message_names_training_workouts(install_mock_client) -> None:
-    """The unavailable message names workouts tagged Training in Connect and the workout name list
-    beside races, the API restart a changed list needs (the API reads its config once, at
-    startup), the sync laps step a workout needs, and the served minimum counted time; a workout
-    excluded follows it."""
+    """The unavailable message says a race, not a workout, gives a threshold (F043): it names the
+    race tag and the sync tags step, then workouts tagged Training in Connect and the workout name
+    list as what confirms a threshold once a race has set it; a workout excluded follows it. It
+    names no workout minimum, so a served ``workout_min_active_s`` leaves it unchanged."""
     body = _unavailable_body()
     body["determinants"][0]["excluded"] = [_excluded_workout("w", "2026-09-30T06:00:00Z", "no_workout_steps")]
     _serve(install_mock_client, body)
@@ -698,11 +764,12 @@ def test_unavailable_message_names_training_workouts(install_mock_client) -> Non
     assert result.exit_code == 0, result.output
     assert _lines(result) == [UNAVAILABLE_LINE, "Workout excluded 2026-09-30 (tag): no lap of a work step"] + TAIL, result.stdout
     assert "Training" in UNAVAILABLE_LINE and "threshold_workout_names" in UNAVAILABLE_LINE
-    assert "restart the API" in _lines(result)[0]
+    assert "A race, not a workout, gives a threshold" in _lines(result)[0]
+    assert "no threshold workout with" not in _lines(result)[0]
 
     body["determinants"][0]["parameters"] = {**PARAMETERS, "workout_min_active_s": 900}
     _serve(install_mock_client, body)
-    assert _lines(_run())[0] == UNAVAILABLE_LINE.replace("with 9:50 of", "with 15:00 of")
+    assert _lines(_run())[0] == UNAVAILABLE_LINE
 
 
 def test_unavailable_message_exits_0(install_mock_client) -> None:
@@ -713,7 +780,7 @@ def test_unavailable_message_exits_0(install_mock_client) -> None:
     _serve(install_mock_client, body)
     result = _run()
     assert result.exit_code == 0, result.output
-    assert _lines(result) == [UNAVAILABLE_LINE, "Race excluded 2026-04-26: not 20 to 60 minutes long"] + TAIL, result.stdout
+    assert _lines(result) == [UNAVAILABLE_LINE, "Race excluded 2026-04-26: not 20 minutes to 2 hours long"] + TAIL, result.stdout
 
 
 def test_estimate_not_finite_prints_words_and_the_races_used(install_mock_client) -> None:
@@ -862,6 +929,12 @@ def test_state_help_states_the_admission_and_rep_rule() -> None:
     assert "10 %" in flat
     assert "9:50" in flat
     assert "active laps" not in flat and "active steps" not in flat
+    # F043: races set the value, each converted to the pace held for 60 minutes; workouts confirm
+    # it and are listed.
+    assert "races of 20 minutes to 2 hours" in flat
+    assert "60 minutes" in flat
+    assert "Threshold workouts confirm it and are listed; only races set its value." in flat
+    assert "estimated from your tagged races and threshold workouts" not in flat
     # A recovery written as an active step with a target is a work step and can count: the help
     # names recovery steps, never "recoveries".
     assert "recovery steps" in flat and "recoveries" not in flat

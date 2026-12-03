@@ -72,9 +72,21 @@ def _slower_than_threshold(n: str) -> str:
 
 
 def _threshold_at(value: float) -> dict[str, Any]:
-    """A served threshold entry with an estimate of ``value`` s/km from one race."""
+    """A served threshold entry with an estimate of ``value`` s/km from one race, shaped as F043
+    serves it: a 20-minute race run 10 s/km faster than ``value`` and converted to ``value`` at 60
+    minutes (``held_pace_s_per_km``), with b 1.06 from the population. The note reads the served
+    value, the converted threshold, never the race's pace as run: every case below would print
+    otherwise against the as-run pace (8 s/km slower would read 18, and CS 5 s/km faster than
+    threshold reads 5 s/km slower than the as-run pace)."""
     return {
         **copy.deepcopy(THRESHOLD_UNAVAILABLE),
+        "b_used": 1.06,
+        "b_source": "population",
+        "b_fallback_reason": "population_default",
+        "confidence_capped": False,
+        "confidence_from_error": "high",
+        "confirmations": [],
+        "workout_check": [],
         "estimate": {
             "value": value,
             "unit": "s/km",
@@ -89,14 +101,12 @@ def _threshold_at(value: float) -> dict[str, Any]:
                 "session_id": "s-race",
                 "start_time": "2026-09-13T12:00:00Z",
                 "kind": "race",
-                "duration_s": 2500.0,
-                "gap_pace_s_per_km": value,
+                "duration_s": 1200.0,
+                "gap_pace_s_per_km": value - 10.0,
+                "held_pace_s_per_km": value,
                 "gap_coverage": 1.0,
                 "gps_degraded_fraction": 0.0,
                 "gain": 1.0,
-                "active_blocks": None,
-                "admitted_by": None,
-                "workout_name": None,
             }
         ],
     }

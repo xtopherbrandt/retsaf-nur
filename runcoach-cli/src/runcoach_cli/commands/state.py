@@ -1,13 +1,25 @@
 """``runcoach state`` -- threshold pace, the endurance exponent, critical speed, running economy and
 durability from ``GET /state``, with the races, workouts and stretches used and excluded.
 
-The first line is the estimate: ``Threshold pace 4:22/km (80 %: 4:15-4:30), high, from 2 races and 1
-workout, the last on 2026-09-30``, the interval fast end first and a zero count left out. Then one
-line per race used (date, duration, GAP pace, the gain it entered with, its degraded-GPS percentage
-and its weight) and one per threshold workout used (the same, with what admitted it after the date
-and its counted time and blocks in place of the duration), then one per race or workout excluded
-(date, a workout's admission, and the reason in words). When every race used lasted under 30
-minutes the API sets ``short_races_only`` and a warning line follows the estimate.
+The first line is the estimate: ``Threshold pace 4:19/km (80 %: 4:12-4:26), medium (the error alone
+reads high; only a race raises it), from 5 races, the last on 2026-11-29``, the interval fast end
+first; the bracket follows the label only when the API serves ``confidence_capped`` true (F043
+reference section 3). Since F043 only races set the value (reference section 2): the b line
+follows, ``Races converted to 60 minutes with b 1.0391 (fitted, high)`` (the label is the served
+``riegel_exponent`` entry's) or ``... b 1.06 (population: too few races to fit b)``, then one line
+per race used (date, timer time, GAP pace as run and at 60 minutes to a tenth of a second, the gain
+it entered with, its degraded-GPS percentage and its weight), then one per race or workout excluded
+(date, a workout's admission, and the reason in words), then the workouts of the last 42 days
+(reference section 4) under a header, one line each, newest first:
+``  2026-11-20 Goal Pace Run  20:00 at 4:26.8/km  target 4:24-4:36  3.0 % slower than threshold``,
+then ``  confirmed`` on one that confirmed; several targets joined with ``, ``, ``no speed target``
+when none, the percentage left out when ``vs_threshold`` is null. When every race used lasted
+under 30 minutes the API sets ``short_races_only`` and a warning line follows the estimate.
+
+Every F043 field is read with ``.get``: a body from an API before it (workouts among the efforts,
+no ``held_pace_s_per_km``, no b fields) prints as it did, a workout used on its own line (the same
+fields, with what admitted it after the date and its counted time and blocks in place of the
+duration) and each GAP pace in whole seconds.
 
 A workout's admission is the served ``admitted_by`` in words: ``(tag)`` for one tagged Training in
 Connect, ``(name Progression Run)`` for one whose workout name is listed in the API's
@@ -22,8 +34,8 @@ the first gain is 1. Each effort's ``kind`` is read as ``race`` when absent, so 
 threshold workouts still renders; an absent, null or empty ``admitted_by`` prints no parenthesis,
 so an API from before the admission fields renders too.
 
-With no qualifying race or workout the first line says how to tag one; ``<its date>`` in it is
-printed as is, for the athlete to fill in. When the API serves ``estimate_not_finite`` (an effort's
+With no qualifying race the first line says a race, not a workout, gives a threshold and how to tag
+one; ``<its date>`` in it is printed as is, for the athlete to fill in. When the API serves ``estimate_not_finite`` (an effort's
 GAP pace so far out of range that the estimate overflows), the first line says so and the efforts
 used are still listed, so the athlete can find the one. Both exit 0.
 
@@ -147,7 +159,7 @@ ADMITTERS = (ADMITTED_BY_TAG, ADMITTED_BY_NAME)
 # ``irregular`` recording-interval verdict alike (every verdict but ``1hz``), and ``GET /state``
 # serves the flag, not the verdict, so nothing here can tell the two apart.
 REASON_WORDS = {
-    "outside_threshold_band": "not 20 to 60 minutes long",
+    "outside_threshold_band": "not 20 minutes to 2 hours long",
     "distance_regressed": "its distance went backwards in the recording",
     "smart_recording": "recorded in smart or irregular recording mode",
     "gap_pace_unavailable": "no grade-adjusted pace",
@@ -164,11 +176,10 @@ REASON_WORDS = {
 
 UNAVAILABLE_LINES = {
     "no_qualifying_effort": (
-        "Threshold pace unavailable: no tagged race of 20 to 60 minutes and no threshold workout with "
-        "{minimum} of counted work reps. Mark a race or time trial as Race in Garmin Connect, or a threshold "
-        "workout as Training or list its workout name in the API's threshold_workout_names and restart the "
-        "API, then run runcoach sync tags --since <its date> (and, for a workout, runcoach sync laps --since "
-        "<its date>)."
+        "Threshold pace unavailable: no tagged race of 20 minutes to 2 hours. A race, not a workout, gives a "
+        "threshold: mark a race or time trial as Race in Garmin Connect, then run runcoach sync tags --since "
+        "<its date>. Threshold workouts (tagged Training, or with a workout name listed in the API's "
+        "threshold_workout_names) confirm it once a race has set it, and are listed."
     ),
     "estimate_not_finite": (
         "Threshold pace unavailable: a race's or workout's grade-adjusted pace is out of range, so the "
@@ -177,8 +188,27 @@ UNAVAILABLE_LINES = {
 }
 
 SHORT_RACES_LINE = (
-    "All races used are under 30 minutes: threshold likely reads fast; a 10K race or time trial would correct it."
+    "All races used are under 30 minutes: threshold is converted from short races only; a longer race (10K to "
+    "half marathon) or time trial would check it."
 )
+
+# The b line (F043 reference section 2 item 3): the exponent every race of this read was converted
+# with, and why the population value was used when it was. A reason not listed prints as served.
+B_LINE = "Races converted to 60 minutes with b {b} ({source})"
+B_FALLBACK_WORDS = {
+    "b_unavailable": "the endurance exponent could not be read",
+    "population_default": "too few races to fit b",
+    "below_one": "the fitted b reads below 1",
+    "low_confidence": "the fitted b is low",
+}
+
+# The heading's words when the label cap lowered the served label (F043 reference section 3).
+CAPPED_WORDS = "{label} (the error alone reads {from_error}; only a race raises it)"
+
+# The workout check list (F043 reference section 4): a header, then one line per workout, newest
+# first. ``{days}`` is the served ``workout_check_days``.
+WORKOUT_CHECK_HEADER = "Threshold workouts of the last {days} days (they confirm threshold; races set it):"
+DEFAULT_WORKOUT_CHECK_DAYS = 42
 
 RIEGEL_DETERMINANT = "riegel_exponent"
 
@@ -352,6 +382,16 @@ def _gap_pace(value: Any) -> str:
     return format_pace(pace)
 
 
+def _tenths_pace(value: Any, what: str) -> str:
+    """A pace as ``m:ss.s/km``, rounded half up to a tenth of a second; one too large to print as
+    minutes is printed in seconds per km."""
+    pace = _number(value, what)
+    if pace >= 1e9:
+        return f"{pace:g} s/km"
+    minutes, tenths = divmod(math.floor(pace * 10 + 0.5), 600)
+    return f"{minutes}:{tenths // 10:02d}.{tenths % 10}/km"
+
+
 def _kind(row: dict) -> str:
     """A served effort's or exclusion's ``kind``; ``race`` when absent (an API from before workouts)."""
     kind = row.get("kind", RACE)
@@ -397,13 +437,27 @@ def _count(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def _estimate_line(estimate: dict, efforts: list[dict], zone: ZoneInfo) -> str:
+LABELS = ("low", "medium", "high")
+
+
+def _estimate_line(det: dict, estimate: dict, efforts: list[dict], zone: ZoneInfo) -> str:
+    """The heading: value, interval, the served label (with the label the error alone gives when
+    the cap lowered it; read with ``.get``, so an API from before the cap prints the label alone)
+    and the races counted."""
     value = _number(estimate["value"], "value")
     low = _number(estimate["interval"]["low"], "interval.low")
     high = _number(estimate["interval"]["high"], "interval.high")
     label = estimate["confidence"]
-    if label not in ("low", "medium", "high"):
+    if label not in LABELS:
         raise ValueError("confidence is not low, medium or high")
+    capped = det.get("confidence_capped", False)
+    if not isinstance(capped, bool):
+        raise ValueError("confidence_capped is not true or false")
+    if capped:
+        from_error = det.get("confidence_from_error")
+        if from_error not in LABELS:
+            raise ValueError("confidence_from_error is not low, medium or high")
+        label = CAPPED_WORDS.format(label=label, from_error=from_error)
     if not efforts:
         raise ValueError("an estimate with no races or workouts used")
     kinds = [_kind(effort) for effort in efforts]
@@ -420,9 +474,20 @@ def _estimate_line(estimate: dict, efforts: list[dict], zone: ZoneInfo) -> str:
 
 
 def _effort_line(effort: dict, weight: float, zone: ZoneInfo) -> str:
+    """A race used (or, from an API before F043, a workout used). A race served with its
+    ``held_pace_s_per_km`` prints its GAP pace as run and at 60 minutes, each to a tenth of a
+    second; one without (an older API) prints its GAP pace in whole seconds, as before."""
     duration = _number(effort["duration_s"], "duration_s")
+    held = effort.get("held_pace_s_per_km")
+    if held is None:
+        pace = _gap_pace(effort["gap_pace_s_per_km"])
+    else:
+        pace = (
+            f"{_tenths_pace(effort['gap_pace_s_per_km'], 'gap_pace_s_per_km')} -> "
+            f"{_tenths_pace(held, 'held_pace_s_per_km')} at 60 min"
+        )
     tail = (
-        f"GAP {_gap_pace(effort['gap_pace_s_per_km'])}, gain {_gain(effort['gain'])}, "
+        f"GAP {pace}, gain {_gain(effort['gain'])}, "
         f"degraded GPS {_degraded(effort['gps_degraded_fraction'])}, weight {_percent(weight)}"
     )
     day = _date(effort["start_time"], zone)
@@ -953,6 +1018,83 @@ def _threshold_value(body: dict) -> float | None:
     return None if estimate is None else _number(estimate["value"], "value")
 
 
+def _b_line(det: dict, body: dict) -> list[str]:
+    """The b line, or none when the entry serves no ``b_used`` (an API from before F043). A fitted b
+    prints to four decimals with the label of the ``riegel_exponent`` entry served beside it (none
+    when that entry is absent or has no estimate); the population b prints as served with why."""
+    if det.get("b_used") is None:
+        return []
+    b = _number(det["b_used"], "b_used")
+    source = det.get("b_source")
+    if source == "fitted":
+        riegel = [d for d in body["determinants"] if isinstance(d, dict) and d.get("name") == RIEGEL_DETERMINANT]
+        estimate = riegel[0].get("estimate") if riegel else None
+        label = estimate.get("confidence") if isinstance(estimate, dict) else None
+        words = f"fitted, {label}" if label in LABELS else "fitted"
+        return [B_LINE.format(b=f"{b:.4f}", source=words)]
+    if source == "population":
+        reason = det.get("b_fallback_reason")
+        if not isinstance(reason, str):
+            raise ValueError("a population b with no fallback reason")
+        why = B_FALLBACK_WORDS.get(reason, _printable(reason))
+        return [B_LINE.format(b=f"{b:g}", source=f"population: {why}")]
+    raise ValueError("b_source is not fitted or population")
+
+
+def _percent_vs_threshold(value: Any) -> str:
+    """``vs_threshold`` in words, one decimal rounded half away from zero: ``3.0 % slower than
+    threshold``, ``1.6 % faster than threshold``, or ``0.0 % from threshold``."""
+    ratio = _number(value, "vs_threshold")
+    tenths = math.floor(abs(ratio) * 1000 + 0.5)
+    if tenths == 0:
+        return "0.0 % from threshold"
+    return f"{tenths / 10:.1f} % {'slower' if ratio > 0 else 'faster'} than threshold"
+
+
+def _workout_check_line(row: Any, zone: ZoneInfo) -> str:
+    """One listed workout (F043 reference section 4): date, name, counted time, GAP pace to a tenth,
+    the speed targets as whole-second ranges (``no speed target`` when none), the percentage off
+    threshold (left out when null) and ``confirmed`` when it confirmed."""
+    if not isinstance(row, dict):
+        raise ValueError("an entry of workout_check is not an object")
+    name = row.get("workout_name")
+    name = _printable(name) if isinstance(name, str) and name else "unnamed"
+    targets = row.get("targets", [])
+    if not isinstance(targets, list) or not all(isinstance(t, dict) for t in targets):
+        raise ValueError("targets is not a list of objects")
+    ranges = [
+        f"{_mss(_number(t['low_s_per_km'], 'low_s_per_km'))}-{_mss(_number(t['high_s_per_km'], 'high_s_per_km'))}"
+        for t in targets
+    ]
+    parts = [
+        f"  {_date(row['start_time'], zone)} {name}",
+        f"{_mss(_number(row['counted_s'], 'counted_s'))} at {_tenths_pace(row['gap_pace_s_per_km'], 'gap_pace_s_per_km')}",
+        f"target {', '.join(ranges)}" if ranges else "no speed target",
+    ]
+    if row.get("vs_threshold") is not None:
+        parts.append(_percent_vs_threshold(row["vs_threshold"]))
+    confirmed = row.get("confirmed", False)
+    if not isinstance(confirmed, bool):
+        raise ValueError("confirmed is not true or false")
+    if confirmed:
+        parts.append("confirmed")
+    return "  ".join(parts)
+
+
+def _workout_check_lines(det: dict, zone: ZoneInfo) -> list[str]:
+    """The header and one line per ``workout_check`` row, newest first as served; none when the list
+    is empty or absent (an API from before F043)."""
+    rows = det.get("workout_check") or []
+    if not isinstance(rows, list):
+        raise ValueError("workout_check is not a list")
+    if not rows:
+        return []
+    parameters = det.get("parameters")
+    served = parameters.get("workout_check_days") if isinstance(parameters, dict) else None
+    days = DEFAULT_WORKOUT_CHECK_DAYS if served is None else _number(served, "workout_check_days")
+    return [WORKOUT_CHECK_HEADER.format(days=f"{days:g}")] + [_workout_check_line(row, zone) for row in rows]
+
+
 def _threshold_lines(body: dict, zone: ZoneInfo) -> list[str]:
     """The threshold pace lines of a ``GET /state`` body."""
     found = [d for d in body["determinants"] if isinstance(d, dict) and d.get("name") == DETERMINANT]
@@ -969,7 +1111,7 @@ def _threshold_lines(body: dict, zone: ZoneInfo) -> list[str]:
     minimums = _workout_minimums(det.get("parameters"))
     estimate = det["estimate"]
     if estimate is not None:
-        lines = [_estimate_line(estimate, efforts, zone)]
+        lines = [_estimate_line(det, estimate, efforts, zone)]
         if det["short_races_only"] is True:
             lines.append(SHORT_RACES_LINE)
     else:
@@ -980,9 +1122,11 @@ def _threshold_lines(body: dict, zone: ZoneInfo) -> list[str]:
             lines = [UNAVAILABLE_LINES[reason].format(**minimums)]
         else:
             lines = [f"Threshold pace unavailable: {_printable(reason)}."]
+    lines += _b_line(det, body)
     shares = weights([_number(effort["gain"], "gain") for effort in efforts])
     lines += [_effort_line(effort, share, zone) for effort, share in zip(efforts, shares, strict=True)]
     lines += [_excluded_line(row, minimums, zone) for row in excluded]
+    lines += _workout_check_lines(det, zone)
     return lines
 
 
@@ -997,17 +1141,23 @@ def state(
     """Show threshold pace, the endurance exponent, critical speed, running economy and durability,
     with what each used and left out.
 
-    Threshold pace is estimated from your tagged races and threshold workouts.
+    Threshold pace is set by your tagged races of 20 minutes to 2 hours, each converted along
+    Riegel's line to the pace you could hold for 60 minutes, with one b for every race (the fitted
+    endurance exponent when it is at least 1 and medium or high, else the population 1.06; a line
+    says which and why). Each race prints its pace as run and at 60 minutes.
 
-    A run is a threshold workout when it is tagged Training in Garmin Connect or its workout name is
-    listed in the API's threshold_workout_names; each workout line says which after its date. Only
-    its work reps count: a work step with a target, held for at least 4:50, within 10 % of the
-    workout's fastest such rep; they must sum to at least 9:50. Warm-ups, recovery steps,
-    cool-downs and shorter reps never enter the estimate.
+    Threshold workouts confirm it and are listed; only races set its value. A run is a threshold
+    workout when it is tagged Training in Garmin Connect or its workout name is listed in the API's
+    threshold_workout_names. Only its work reps count: a work step with a target, held for at least
+    4:50, within 10 % of the workout's fastest such rep; they must sum to at least 9:50. Warm-ups,
+    recovery steps, cool-downs and shorter reps never count. A workout within 3 % of the threshold
+    before it confirms it: the error narrows, the value does not move, and the label never rises
+    (only a race raises it). The workouts of the last 42 days are listed with their counted time,
+    pace, step targets, how far off threshold they ran and whether they confirmed.
 
-    Each one used shows its weight: its share of today's estimate. The 80 % interval covers
-    race-to-race scatter, not a biased input: a race or workout read wrongly moves the estimate and
-    the interval together.
+    Each race used shows its weight: its share of today's estimate. The 80 % interval covers
+    race-to-race scatter, not a biased input: a race read wrongly (one not run all-out) moves the
+    estimate and the interval together.
 
     Then the endurance exponent b, the slope of race time on distance, fitted to your tagged races of
     the last 1095 days (the population 1.06 until three races span a twofold distance, a race in
