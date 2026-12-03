@@ -1908,17 +1908,37 @@ def _query_as_of(as_of: str | None, zone: ZoneInfo, now: datetime.datetime) -> d
         ) from exc
 
 
+_RACE_EFFORT_FIELDS = (
+    "session_id",
+    "start_time",
+    "kind",
+    "duration_s",
+    "gap_pace_s_per_km",
+    "held_pace_s_per_km",
+    "gap_coverage",
+    "gps_degraded_fraction",
+    "gain",
+)
+
+
 def _threshold_determinant(
-    result: threshold_pace.ThresholdPace, unreadable: list[dict]
+    result: threshold_pace.ThresholdPace,
+    unreadable: list[dict],
+    b: tuple[float, str, str | None],
 ) -> ThresholdDeterminant:
     """The ``functional_threshold_pace`` entry: the estimator's result, with the races and workouts
     the reader could not read merged into ``excluded`` (those at or before ``as_of``, in start-time
     order), each exclusion with its ``kind``, ``admitted_by`` and ``workout_name`` as the reader
-    decided them (``dataclasses.asdict`` carries the same fields on the efforts).
+    decided them. ``efforts`` are races only, each with its race fields (``_RACE_EFFORT_FIELDS``:
+    its pace as run and its 60-minute ``held_pace_s_per_km``); every qualified workout is in
+    ``confirmations`` and those of the last ``WORKOUT_CHECK_DAYS`` in ``workout_check`` (F043
+    reference sections 3 and 4). ``b`` is ``threshold_pace.choose_b``'s ``(b, b_source,
+    b_fallback_reason)`` the estimate was converted with, served also when it is unavailable.
 
     An estimate with a non-finite published number (a finite but absurd GAP pace overflows the
     interval) is served as ``estimate_not_finite`` with ``estimate`` and ``error`` null, never as a value JSON
     cannot carry; ``efforts`` (with GAP pace and gain) and ``parameters`` stay, so the race can be found."""
+    b_used, b_source, b_fallback_reason = b
     excluded = [dataclasses.asdict(e) for e in result.excluded]
     for row in unreadable:
         start = datetime.datetime.fromisoformat(row["start_time"])
@@ -1946,8 +1966,15 @@ def _threshold_determinant(
         trend={"direction": "unknown", "rate": None},
         error=None if unavailable else result.error,
         short_races_only=False if unavailable else result.short_races_only,
-        efforts=[dataclasses.asdict(effort) for effort in result.efforts],
+        b_used=b_used,
+        b_source=b_source,
+        b_fallback_reason=b_fallback_reason,
+        confidence_capped=False if unavailable else result.confidence_capped,
+        confidence_from_error=None if unavailable else result.confidence_from_error,
+        efforts=[{key: getattr(effort, key) for key in _RACE_EFFORT_FIELDS} for effort in result.efforts],
         excluded=excluded,
+        confirmations=[dataclasses.asdict(confirmation) for confirmation in result.confirmations],
+        workout_check=[dataclasses.asdict(check) for check in result.workout_check],
         parameters=dict(result.parameters),
     )
 
@@ -2034,8 +2061,9 @@ def _riegel_determinant(result: riegel_b.RiegelEstimate) -> RiegelDeterminant:
     responses={500: {"description": "The load chart could not be built; the detail is the chart's message"}},
 )
 def get_state(as_of: str | None = Query(None)) -> StateModel:
-    """The determinant profile at ``as_of`` (F024, F026, F027, F029, F033): threshold pace from the
-    tagged races and the threshold workouts' counted work reps, with its 80 % interval and
+    """The determinant profile at ``as_of`` (F024, F026, F027, F029, F033, F043): threshold pace from
+    the tagged races converted to a 60-minute pace, confirmed by the threshold workouts' counted work
+    reps, with its 80 % interval and
     confidence, then the endurance exponent b from the tagged races, then critical speed and D'
     from the best stretches of the run history, on the contract's path (``operationId: getState``).
 
@@ -2065,7 +2093,11 @@ def get_state(as_of: str | None = Query(None)) -> StateModel:
     bound to the instant, the chart's fitness lookup and the zone, decides which races' F013
     features are read (each at most once per request, shared with the threshold read).
     ``metrics.riegel_b.estimate`` then screens and fits the races (F029 reference sections 2 and
-    3), and the entries are served threshold first, then b.
+    3), and the entries are served threshold first, then b. Threshold pace is computed after b, with
+    one b per read (F043 reference section 2 item 3): ``threshold_pace.choose_b`` takes the
+    ``riegel_b.RiegelEstimate`` this read serves as ``riegel_exponent`` and gives today's fitted b,
+    or 1.06 with the first fallback reason, and every race is converted to its 60-minute pace with
+    it; the entry serves the b fields also when the estimate is unavailable.
 
     Critical speed (F033) comes third. Its predicate (``critical_speed.needs_records``, bound to
     the instant and the zone) decides, from the stored values alone, which sessions of the 90 days
@@ -2103,12 +2135,14 @@ def get_state(as_of: str | None = Query(None)) -> StateModel:
     finally:
         conn.close()
 
-    result = threshold_pace.estimate(at.threshold_rows, instant, riegel_b.POPULATION_B)
+    # One b per read (F043 R7, R8): the riegel entry served below converts every race.
+    b = threshold_pace.choose_b(at.estimate)
+    result = threshold_pace.estimate(at.threshold_rows, instant, b[0])
     return StateModel(
         as_of=result.as_of,
         timezone=zone.key,
         determinants=[
-            _threshold_determinant(result, at.threshold_unreadable),
+            _threshold_determinant(result, at.threshold_unreadable, b),
             _riegel_determinant(at.estimate),
             _cs_determinant(critical_speed.estimate(at.cs_rows, instant, zone)),
             _economy_determinant(at.response_rows, instant, zone),

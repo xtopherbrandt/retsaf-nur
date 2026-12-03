@@ -1081,7 +1081,7 @@ def test_the_route_is_implemented_in_the_contract() -> None:
     # The tag names both operations of the feature; the version stays.
     tag = next(t for t in contract["tags"] if t["name"] == "State & Metrics")["description"]
     assert "getResponseMetrics (GET /metrics/response" in tag and "recomputeSessionResponse" in tag
-    assert contract["info"]["version"] == "0.7.0-draft"
+    assert contract["info"]["version"] == "0.8.0-draft"
 
     # Placement: the path right after /metrics/load; the components one contiguous run, in this
     # order, right after SessionResponseRow (the recompute route's) and right before
@@ -1263,4 +1263,4 @@ def test_f038_the_contract_carries_the_tied_fields() -> None:
     assert NEW_TOP_KEYS <= set(example) and "tied" in example["weeks"][0]
     assert NEW_RUN_KEYS <= set(example["runs"][0])
     assert contract_validate.validate(contract, {"$ref": f"{REF_PREFIX}ResponseMetrics"}, example) == []
-    assert contract["info"]["version"] == "0.7.0-draft"
+    assert contract["info"]["version"] == "0.8.0-draft"

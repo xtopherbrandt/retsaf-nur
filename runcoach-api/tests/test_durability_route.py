@@ -783,4 +783,4 @@ def test_ac9_the_contract_branch_mapping_and_trend_schema(contract: dict) -> Non
     assert value["properties"]["confidence"]["enum"] == ["low"]
     run = schemas["DurabilityRun"]
     assert set(run["properties"]) == set(served["DurabilityRun"]["properties"]) == {"session_id", "start_time", "fade_pct"}
-    assert contract["info"]["version"] == "0.7.0-draft"
+    assert contract["info"]["version"] == "0.8.0-draft"

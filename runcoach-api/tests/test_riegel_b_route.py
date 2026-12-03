@@ -70,7 +70,10 @@ REFERENCE_T = {
     29: 1.311434, 30: 1.310415,
 }  # fmt: skip
 REFERENCE_Z = 1.2815515655446004
-THRESHOLD_UNCHANGED = ("estimate", "error", "short_races_only", "efforts", "parameters")
+# What of threshold pace a race b alone reads cannot move: since F043 every race converts with the
+# b of the same read, so the estimate and each race's 60-minute pace move with b.
+THRESHOLD_UNCHANGED = ("error", "short_races_only", "parameters")
+EFFORT_UNCHANGED = ("session_id", "start_time", "kind", "duration_s", "gap_pace_s_per_km", "gain")
 
 
 def _load_support(name: str):
@@ -266,8 +269,9 @@ def test_parameters_equal_the_reference() -> None:
 
 
 def test_threshold_entry_is_byte_identical_with_and_without_a_marathon() -> None:
-    """A tagged marathon moves b and nothing of threshold pace but one ``outside_threshold_band``
-    row in its ``excluded``."""
+    """A tagged marathon moves b and, of threshold pace, only one ``outside_threshold_band`` row in
+    its ``excluded`` and what b converts (F043: one b per read): each race's 60-minute pace and the
+    estimate move to the new b, and the races, their gains, the error and the parameters do not."""
     with TestClient(app) as client:
         _races(client, FIVE_K, TEN_K)
         without, riegel_without = _entries(_body(client))
@@ -277,6 +281,16 @@ def test_threshold_entry_is_byte_identical_with_and_without_a_marathon() -> None
         a, b = json.dumps(without[field], sort_keys=True), json.dumps(with_[field], sort_keys=True)
         print(f"  {field}: {hashlib.sha256(a.encode()).hexdigest()[:12]} / {hashlib.sha256(b.encode()).hexdigest()[:12]}")
         assert a == b, field
+    keep = [[{k: e[k] for k in EFFORT_UNCHANGED} for e in entry["efforts"]] for entry in (without, with_)]
+    assert keep[0] == keep[1]
+    print(f"  b without {without['b_used']} {without['b_source']}; with {with_['b_used']} {with_['b_source']}")
+    assert (without["b_used"], without["b_source"], without["b_fallback_reason"]) == (1.06, "population", "population_default")
+    assert with_["b_used"] == riegel_with["estimate"]["value"] and with_["b_source"] == "fitted"
+    for entry in (without, with_):
+        for effort in entry["efforts"]:
+            held = effort["gap_pace_s_per_km"] * (3600.0 / effort["duration_s"]) ** (1 - 1 / entry["b_used"])
+            assert effort["held_pace_s_per_km"] == pytest.approx(held, rel=1e-12)
+    assert with_["estimate"]["value"] != without["estimate"]["value"]
     print(f"  excluded without {without['excluded']}; with {with_['excluded']}")
     added = [e for e in with_["excluded"] if e not in without["excluded"]]
     assert [e for e in without["excluded"] if e not in with_["excluded"]] == []

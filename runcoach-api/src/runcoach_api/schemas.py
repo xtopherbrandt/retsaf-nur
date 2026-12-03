@@ -2036,7 +2036,9 @@ class ThresholdPaceValue(BaseModel):
     unit: Literal["s/km"]
     interval: ThresholdPaceInterval
     confidence: Literal["low", "medium", "high"] = Field(
-        description="`high` while P <= R, `medium` while P <= 4 R, `low` above (F024 reference section 1)."
+        description="`high` while P <= R, `medium` while P <= 4 R, `low` above (F024 reference section 1), "
+        "lowered to the label cap: a race sets the cap to `high`, a confirming workout to the label just before it "
+        "(F043 reference section 3)."
     )
     provisional: bool = Field(description="Always false: no seed exists, so an estimate is never provisional.")
 
@@ -2065,33 +2067,25 @@ _WORKOUT_NAME_DESCRIPTION = (
 
 
 class ThresholdEffort(BaseModel):
-    """A race or threshold workout (tagged Training or named in `threshold_workout_names`) the filter used,
-    with the gain it entered with (1 for the first)."""
+    """A tagged race the filter used, entered at its 60-minute pace, with the gain it entered with (1 for
+    the first). Only races are efforts (F043); a qualified threshold workout is a confirmation."""
 
     session_id: str
     start_time: datetime.datetime
-    kind: _ThresholdKind = Field(description=_KIND_DESCRIPTION)
-    duration_s: float = Field(
-        description="A race's `timer_time_s`, else the summary's `duration_s`; a workout's counted time `A`, the "
-        "counted reps' summed `timer_s`."
-    )
-    gap_pace_s_per_km: float = Field(
-        description="F013's grade-adjusted pace of the race, or of the workout's counted reps' windows."
+    kind: Literal["race"] = Field(description="`race`: only races set the value (F043).")
+    duration_s: float = Field(description="The race's `timer_time_s`, else the summary's `duration_s`.")
+    gap_pace_s_per_km: float = Field(description="F013's grade-adjusted pace of the race, as run.")
+    held_pace_s_per_km: float = Field(
+        description="The pace the race entered at: its GAP pace held for `held_s` along Riegel's line, "
+        "`gap_pace_s_per_km * (held_s / duration_s) ** (1 - 1 / b_used)`."
     )
     gap_coverage: float | None = Field(
-        description="F013's graded share of the distance (a workout's: over its counted reps' windows); below 1 counts "
-        "at flat pace."
+        description="F013's graded share of the race's distance; below 1 counts at flat pace."
     )
     gps_degraded_fraction: float | None = Field(
-        description="F013's degraded-GPS share of the distance (a workout's: over its counted reps' windows); shown, "
-        "never judged."
+        description="F013's degraded-GPS share of the race's distance; shown, never judged."
     )
     gain: float
-    active_blocks: int | None = Field(
-        description="A workout's runs of consecutive counted laps, remainder laps included (3x10 min with jogs reads 3 when the jogs are recovery steps; Goal Pace Run steps 1 then 2 read 1); null for a race."
-    )
-    admitted_by: list[Literal["tag", "name"]] | None = Field(description=_ADMITTED_BY_DESCRIPTION)
-    workout_name: str | None = Field(description=_WORKOUT_NAME_DESCRIPTION)
 
 
 class ThresholdExclusion(BaseModel):
@@ -2128,7 +2122,8 @@ class ThresholdExclusion(BaseModel):
 
 
 class ThresholdPaceParameters(BaseModel):
-    """The constants the estimate was computed with (F024 reference section 1, F027 reference section 4)."""
+    """The constants the estimate was computed with (F024 reference section 1, F027 reference section 4,
+    F043 reference section 1)."""
 
     typical_error: float
     doubling_days: int
@@ -2143,31 +2138,122 @@ class ThresholdPaceParameters(BaseModel):
     workout_rep_band: float = Field(
         description="A sustained rep counts when its GAP pace is at most this times the workout's fastest sustained rep's."
     )
+    held_s: int = Field(description="A race enters at the pace it would hold for this many seconds (60 minutes).")
+    band_min_s: int = Field(description="A race's least duration in seconds, inclusive (20 minutes).")
+    band_max_s: int = Field(description="A race's greatest duration in seconds, inclusive (2 hours).")
+    population_b: float = Field(
+        description="The endurance exponent a race converts with when today's fitted b is not trusted (F029's "
+        "population value)."
+    )
+    confirm_tolerance: float = Field(
+        description="A qualified workout confirms when its GAP pace is within this fraction of the threshold "
+        "before it, inclusive."
+    )
+    confirm_noise_factor: int = Field(
+        description="A confirmation counts as an observation of this many times a race's noise R: a quarter of a race."
+    )
+    workout_check_days: int = Field(description="Workouts starting in the last this many days are listed in `workout_check`.")
+
+
+_LABEL = Literal["low", "medium", "high"]
+
+
+class ThresholdConfirmation(BaseModel):
+    """A qualified threshold workout as the replay read it, oldest first (F043 reference section 3): it
+    confirms the threshold before it, or changes nothing; it never moves the value."""
+
+    session_id: str
+    start_time: datetime.datetime
+    workout_name: str | None = Field(description=_WORKOUT_NAME_DESCRIPTION)
+    gap_pace_s_per_km: float = Field(description="F013's grade-adjusted pace over the workout's counted reps' windows.")
+    confirmed: bool = Field(
+        description="True when a race had entered and the GAP pace was within `confirm_tolerance` of the threshold "
+        "just before it: the error then narrows (noise `confirm_noise_factor` R) and the value is unchanged."
+    )
+    off_by: float | None = Field(
+        description="`gap_pace * exp(x) / 1000 - 1` against the threshold just before it (positive: slower); null "
+        "before the first race or when not finite."
+    )
+    label_before: _LABEL | None = Field(
+        description="The served (capped) label just before the workout; null before the first race."
+    )
+
+
+class ThresholdTarget(BaseModel):
+    """A counted rep's step speed target as paces in s/km, from the stored m/s."""
+
+    low_s_per_km: float = Field(description="The fast end, `1000 / high` m/s.")
+    high_s_per_km: float = Field(description="The slow end, `1000 / low` m/s.")
+
+
+class ThresholdWorkoutCheck(BaseModel):
+    """A qualified threshold workout starting in `(as_of - workout_check_days, as_of]`, newest first, listed
+    beside the estimate for display only (F043 reference section 4)."""
+
+    session_id: str
+    start_time: datetime.datetime
+    workout_name: str | None = Field(description=_WORKOUT_NAME_DESCRIPTION)
+    counted_s: float = Field(description="The counted time `A`: the counted reps' summed `timer_s`.")
+    gap_pace_s_per_km: float = Field(description="F013's grade-adjusted pace over the workout's counted reps' windows.")
+    targets: list[ThresholdTarget] = Field(
+        description="The distinct speed targets of the counted reps' steps, fast first; a step whose target is "
+        "not a speed range, or is missing, non-finite or not above zero, contributes none."
+    )
+    confirmed: bool = Field(description="As the workout's entry in `confirmations`.")
+    vs_threshold: float | None = Field(
+        description="`gap_pace_s_per_km / value - 1` against the served value (positive: slower); null when the "
+        "estimate is unavailable."
+    )
 
 
 class ThresholdDeterminant(BaseModel):
-    """The `functional_threshold_pace` entry of the state model, from tagged races and the counted work
-    reps of threshold workouts (tagged Training or named in `threshold_workout_names`).
-    Its 80 % interval covers effort-to-effort noise,
-    not bias: an effort read wrongly (a workout tagged Race, read whole) moves the estimate and the
+    """The `functional_threshold_pace` entry of the state model, from tagged races of 20 minutes to 2
+    hours, each converted to the pace it would hold for 60 minutes with one b per read; threshold
+    workouts (tagged Training or named in `threshold_workout_names`) only confirm it and are listed.
+    Its 80 % interval covers race-to-race noise,
+    not bias: a race read wrongly (one not run all-out) moves the estimate and the
     interval with it, so the interval need not contain the true pace."""
 
     name: Literal["functional_threshold_pace"]
     estimate: ThresholdPaceValue | None
     unavailable: Literal["no_qualifying_effort", "estimate_not_finite"] | None = Field(
-        description="`no_qualifying_effort` before the first qualifying race or workout; `estimate_not_finite` "
-        "when an effort's GAP pace is so far out of range that the estimate overflows. Null with an estimate."
+        description="`no_qualifying_effort` before the first qualifying race (workouts alone give none); "
+        "`estimate_not_finite` when a race's GAP pace is so far out of range that the estimate overflows. "
+        "Null with an estimate."
     )
     trend: DeterminantTrend
     error: float | None = Field(description="sqrt(P) as a fraction of speed (0.025 is 2.5 %); null when unavailable.")
     short_races_only: bool = Field(
-        description="At least one race used and every race used lasted under 1800 s: the pace likely reads fast. "
-        "Workouts never set it; a history of workouts only reads false."
+        description="At least one race used and every race used lasted under 1800 s: the pace is converted from "
+        "short races only. Workouts never set it."
     )
-    efforts: list[ThresholdEffort] = Field(description="The races and workouts used, in start-time order.")
+    b_used: float = Field(description="The endurance exponent every race of this read was converted with.")
+    b_source: Literal["fitted", "population"] = Field(
+        description="`fitted`: the `riegel_exponent` entry served beside it (available, fitted, at least 1, "
+        "`medium` or `high`); `population`: `population_b`."
+    )
+    b_fallback_reason: Literal["b_unavailable", "population_default", "below_one", "low_confidence"] | None = Field(
+        description="Why `population_b` was used, the first that applies in this order; null when fitted. "
+        "Served when the estimate is unavailable too."
+    )
+    confidence_capped: bool = Field(
+        description="True when the label cap lowered the served label below `confidence_from_error`: a confirming "
+        "workout stops the label falling but never raises it; only a race does."
+    )
+    confidence_from_error: _LABEL | None = Field(
+        description="The label the error alone gives (`high` while P <= R, `medium` while P <= 4 R); null when "
+        "unavailable."
+    )
+    efforts: list[ThresholdEffort] = Field(description="The races used, in start-time order.")
     excluded: list[ThresholdExclusion] = Field(
-        description="Every tagged running race and every threshold workout (tagged or named) not used, in "
-        "start-time order."
+        description="Every tagged running race and every threshold workout (tagged or named) that did not qualify, "
+        "in start-time order. A qualified workout is in `confirmations`, not here."
+    )
+    confirmations: list[ThresholdConfirmation] = Field(
+        description="Every qualified threshold workout the replay read, oldest first."
+    )
+    workout_check: list[ThresholdWorkoutCheck] = Field(
+        description="The qualified workouts of the last `workout_check_days` days, newest first (display only)."
     )
     parameters: ThresholdPaceParameters
 

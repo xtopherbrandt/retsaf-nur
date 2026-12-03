@@ -250,7 +250,7 @@ def test_state_against_the_app_prints_a_workout(cli_against_app: TestClient, _no
 
     det, zone = _ftp(client)
     [effort] = det["efforts"]
-    assert (effort["session_id"], effort["kind"], effort["active_blocks"]) == (race, "race", None)
+    assert (effort["session_id"], effort["kind"]) == (race, "race") and "active_blocks" not in effort
     assert effort["duration_s"] == 1800.0 and effort["gain"] == 1.0
     assert det["excluded"] == []
     [read] = workouts_read.read(NOW)

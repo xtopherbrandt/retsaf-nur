@@ -40,6 +40,14 @@ PARAMETERS = {
     "workout_min_active_s": 590,
     "workout_min_rep_s": 290,
     "workout_rep_band": 1.10,
+    # F043 reference section 1.
+    "held_s": 3600,
+    "band_min_s": 1200,
+    "band_max_s": 7200,
+    "population_b": 1.06,
+    "confirm_tolerance": 0.03,
+    "confirm_noise_factor": 4,
+    "workout_check_days": 42,
 }
 
 
@@ -358,7 +366,7 @@ def test_a_third_race_at_bs_instant_moves_pace_less_than_b_did() -> None:
 
 
 def test_parameters_trend_readiness_gap_to_goal() -> None:
-    race = _store(datetime(2026, 9, 20, 8, 0, tzinfo=UTC), pace=262.0, duration_s=2400.0)
+    race = _store(datetime(2026, 9, 20, 8, 0, tzinfo=UTC), pace=262.0)
     with TestClient(app) as client:
         body = _ok(client)
     assert body["readiness"] is None
@@ -374,12 +382,15 @@ def test_parameters_trend_readiness_gap_to_goal() -> None:
     assert determinant["short_races_only"] is False
     [effort] = determinant["efforts"]
     assert effort["session_id"] == race
-    assert effort["duration_s"] == 2400.0
+    assert effort["duration_s"] == 3600.0
     assert effort["gap_pace_s_per_km"] == pytest.approx(262.0, abs=1e-9)
+    # A 60-minute race enters at its own pace for any b (F043).
+    assert effort["held_pace_s_per_km"] == pytest.approx(262.0, abs=1e-9)
     assert effort["gap_coverage"] == pytest.approx(1.0)
     assert effort["gps_degraded_fraction"] == 0.0
     assert effort["gain"] == 1.0
-    assert (effort["kind"], effort["active_blocks"]) == ("race", None)
+    assert effort["kind"] == "race"
+    assert not {"active_blocks", "admitted_by", "workout_name"} & set(effort), "efforts hold races only (F043)"
 
 
 def test_timezone_is_served(zone_config) -> None:
@@ -389,7 +400,7 @@ def test_timezone_is_served(zone_config) -> None:
 
 
 def test_rtss_still_reads_no_threshold_pace() -> None:
-    race = _store(datetime(2026, 9, 20, 8, 0, tzinfo=UTC), pace=262.0, duration_s=2400.0)
+    race = _store(datetime(2026, 9, 20, 8, 0, tzinfo=UTC), pace=262.0)
     with TestClient(app) as client:
         assert _ftp(_ok(client))["estimate"] is not None
         load = client.get(f"/sessions/{race}/load")

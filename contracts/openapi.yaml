@@ -43,7 +43,7 @@ openapi: 3.1.0
 
 info:
   title: Run Coaching System — UI↔Engine API
-  version: 0.7.0-draft
+  version: 0.8.0-draft
   description: >
     Target contract for the athlete-facing web + mobile UI. Read/write surface
     over the deterministic coaching engine. The engine is the single source of
@@ -1073,16 +1073,16 @@ paths:
       operationId: getState
       summary: Physiological state model + gap-to-goal, each with confidence
       x-readiness: implemented
-      x-owner-spec: "spec/04 (determinant profile, confidence); spec/04 §4.7 / spec/01 §1.4 (gap-to-goal); runcoach-api F024 (2026-10-15), F026, F027, F029, F033"
+      x-owner-spec: "spec/04 (determinant profile, confidence); spec/04 §4.7 / spec/01 §1.4 (gap-to-goal); runcoach-api F024 (2026-10-15), F026, F027, F029, F033, F039, F040, F043"
       x-story: [view-state]
       description: >
-        Computed on read from the tagged races, the threshold workouts (tagged Training or named in
-        `threshold_workout_names`) and the best stretches of the last 90 days of runs; nothing is stored
-        or written. Three determinants are served, in this order: `functional_threshold_pace` (F024,
-        F026, F027), `riegel_exponent`, the endurance exponent b from the tagged races (F029), and
-        `critical_speed`, critical speed with D' inside the entry, mined from the run history (F033), each with its
-        80 % interval, its confidence and what it was computed from. `readiness` and `gap_to_goal` are null; the other
-        determinants are absent. The load chart is built on every request for the fitness screen; a store whose chart cannot be built is a 500.
+        Computed on read from the tagged races, the threshold workouts (tagged Training or named in `threshold_workout_names`), the best stretches of the last 90 days of runs and the saved per-run response rows; nothing is stored
+        or written. Five determinants are served, in this order: `functional_threshold_pace` (F024, F026, F027, F043: races of 20 minutes to 2 hours
+        converted to a 60-minute pace with the b served beside it, workouts confirming it and listed), `riegel_exponent`, the endurance exponent b from the tagged races (F029),
+        `critical_speed`, critical speed with D' inside the entry, mined from the run history (F033), `running_economy` (F039) and `durability` (F040), each with its
+        trend, its confidence and what it was computed from. One b per read: `functional_threshold_pace` converts every race with the `riegel_exponent` value of the same response when it is trusted, else 1.06.
+        `readiness` and `gap_to_goal` are null; the other determinants are absent.
+        The load chart is built on every request for the fitness screen; a store whose chart cannot be built is a 500.
       parameters:
         - name: as_of
           in: query
@@ -3057,15 +3057,13 @@ components:
     ThresholdDeterminant:
       type: object
       description: >
-        The `functional_threshold_pace` entry, with its estimate and trend
-        (F024, F026, F027: tagged races and the counted work reps of threshold workouts tagged
-        Training or named in `threshold_workout_names`). Beside the
+        The `functional_threshold_pace` entry, with its estimate and trend (F024, F026, F027, F043): tagged races of 20 minutes to 2 hours, each converted to the pace it would hold for 60 minutes with one b per read (`b_used`); threshold workouts tagged Training or named in `threshold_workout_names` only confirm it (`confirmations`) and are listed (`workout_check`). Beside the
         estimate, the served entry carries what reproduces it by hand (research/00 PRIN-12):
-        `error`, `short_races_only`, the races and workouts used (`efforts`), those not used
-        (`excluded`) and the constants (`parameters`). The 80 % interval covers effort-to-effort
-        noise, not bias: an effort read wrongly moves the estimate and the interval together, so the
+        `error`, `short_races_only`, the races used (`efforts`), those not used
+        (`excluded`) and the constants (`parameters`). The 80 % interval covers race-to-race
+        noise, not bias: a race read wrongly (one not run all-out) moves the estimate and the interval together, so the
         interval need not contain the true pace. Its `trend` is not computed yet: `direction` is `unknown` and `rate` null.
-      required: [name, estimate, unavailable, trend, error, short_races_only, efforts, excluded, parameters]
+      required: [name, estimate, unavailable, trend, error, short_races_only, b_used, b_source, b_fallback_reason, confidence_capped, confidence_from_error, efforts, excluded, confirmations, workout_check, parameters]
       properties:
         name:
           type: string
@@ -3079,25 +3077,38 @@ components:
           enum: [no_qualifying_effort, estimate_not_finite]
           nullable: true
           description: >
-            Null with an estimate. `no_qualifying_effort` before the first qualifying race or workout; `estimate_not_finite` when an effort's GAP pace is so far out of range that
+            Null with an estimate. `no_qualifying_effort` before the first qualifying race (workouts alone give none); `estimate_not_finite` when a race's GAP pace is so far out of range that
             the estimate overflows: `estimate` and `error` are null and `short_races_only` false, while `efforts` (each with its GAP pace and gain) and `parameters` are still served,
-            so the effort can be found.
+            so the race can be found.
         trend: { $ref: "#/components/schemas/Trend" }
         error:
           type: number
           nullable: true
-          description: "sqrt(P) as a fraction of speed (0.025 is 2.5 %); null when unavailable."
+          description: "sqrt(P) as a fraction of speed (0.025 is 2.5 %); null when unavailable. A confirming workout narrows it; it can sit under a bar the capped label does not reach."
         short_races_only:
           type: boolean
-          description: "At least one race used and every race used lasted under 1800 s, so the pace likely reads fast; workouts never set it (workouts only reads false); false when unavailable."
+          description: "At least one race used and every race used lasted under 1800 s: the pace is converted from short races only; workouts never set it; false when unavailable."
+        b_used: { type: number, description: "The endurance exponent every race of this read was converted with: `riegel_exponent`'s value when `b_source` is `fitted`, else `population_b`. Served when unavailable too." }
+        b_source: { type: string, enum: [fitted, population], description: "`fitted`: the `riegel_exponent` entry of the same response is available, fitted (not the population default), at least 1 and `medium` or `high`; otherwise `population`." }
+        b_fallback_reason: { type: string, nullable: true, enum: [b_unavailable, population_default, below_one, low_confidence], description: "Why `population_b` was used, the first that applies in this order; null when `b_source` is `fitted`." }
+        confidence_capped: { type: boolean, description: "True when the label cap lowered the served label below `confidence_from_error`: a race sets the cap to `high`, a confirming workout to the label just before it, so a workout stops the label falling but never raises it." }
+        confidence_from_error: { type: string, nullable: true, enum: [low, medium, high], description: "The label the error alone gives (`high` while P <= R, `medium` while P <= 4 R, `low` above); null when unavailable." }
         efforts:
           type: array
-          description: "The races and workouts used, in start-time order."
+          description: "The races used, in start-time order, each with its pace as run and at 60 minutes."
           items: { $ref: "#/components/schemas/ThresholdEffort" }
         excluded:
           type: array
-          description: "Every tagged running race and threshold workout at or before `as_of` not used, in start-time order."
+          description: "Every tagged running race and threshold workout at or before `as_of` that did not qualify, in start-time order; a qualified workout is in `confirmations`, not here."
           items: { $ref: "#/components/schemas/ThresholdExclusion" }
+        confirmations:
+          type: array
+          description: "Every qualified threshold workout the replay read, oldest first: each confirms the threshold before it or changes nothing, never moving the value."
+          items: { $ref: "#/components/schemas/ThresholdConfirmation" }
+        workout_check:
+          type: array
+          description: "The qualified threshold workouts starting in the last `workout_check_days` days up to `as_of`, newest first; display only."
+          items: { $ref: "#/components/schemas/ThresholdWorkoutCheck" }
         parameters: { $ref: "#/components/schemas/ThresholdPaceParameters" }
 
     HrvTrend:
@@ -4777,20 +4788,53 @@ components:
         medium_max_error: { type: number }
     ThresholdEffort:
       type: object
-      description: "getState: a race or threshold workout (tagged Training or named in `threshold_workout_names`) the threshold estimate used, with the gain it entered with (1 for the first)."
-      required: [session_id, start_time, kind, duration_s, gap_pace_s_per_km, gap_coverage, gps_degraded_fraction, gain, active_blocks, admitted_by, workout_name]
+      description: "getState: a tagged race the threshold estimate used, entered at its 60-minute pace, with the gain it entered with (1 for the first). Only races are efforts (F043); a qualified threshold workout is a ThresholdConfirmation."
+      required: [session_id, start_time, kind, duration_s, gap_pace_s_per_km, held_pace_s_per_km, gap_coverage, gps_degraded_fraction, gain]
       properties:
         session_id: { type: string }
         start_time: { type: string, format: date-time }
-        kind: { type: string, enum: [race, threshold_workout], description: "`race`, or `threshold_workout` (tagged Training in Connect, or a step's workout name listed in `threshold_workout_names`)." }
-        duration_s: { type: number, description: "A race's `timer_time_s`, else the summary's `duration_s`; a workout's counted time `A`, the counted reps' summed `timer_s`." }
-        gap_pace_s_per_km: { type: number, description: "F013's grade-adjusted pace of the race, or of the workout's counted reps' windows." }
-        gap_coverage: { type: number, nullable: true, description: "F013's graded share of the distance (a workout's: over its counted reps' windows); below 1 counts at flat pace." }
-        gps_degraded_fraction: { type: number, nullable: true, description: "F013's degraded-GPS share of the distance (a workout's: over its counted reps' windows); shown, never judged." }
+        kind: { type: string, enum: [race], description: "`race`: only races set the value (F043)." }
+        duration_s: { type: number, description: "The race's `timer_time_s`, else the summary's `duration_s`." }
+        gap_pace_s_per_km: { type: number, description: "F013's grade-adjusted pace of the race, as run." }
+        held_pace_s_per_km: { type: number, description: "The pace the race entered at: its GAP pace held for `held_s` along Riegel's line, `gap_pace_s_per_km * (held_s / duration_s) ** (1 - 1 / b_used)`." }
+        gap_coverage: { type: number, nullable: true, description: "F013's graded share of the race's distance; below 1 counts at flat pace." }
+        gps_degraded_fraction: { type: number, nullable: true, description: "F013's degraded-GPS share of the race's distance; shown, never judged." }
         gain: { type: number }
-        active_blocks: { type: integer, nullable: true, description: "A workout's runs of consecutive counted laps, remainder laps included (3x10 min with jogs reads 3 when the jogs are recovery steps; Goal Pace Run steps 1 then 2 read 1); null for a race." }
-        admitted_by: { type: array, nullable: true, items: { type: string, enum: [tag, name] }, description: "What admitted a workout, in this order: `tag` (tagged Training in Connect) and `name` (a step row's workout name is listed in `threshold_workout_names`); a tagged workout whose laps are unread reads `[\"tag\"]`, its name unseen. Null for a race." }
+    ThresholdConfirmation:
+      type: object
+      description: "getState: a qualified threshold workout as the threshold replay read it, oldest first (F043 reference section 3): it confirms the threshold before it, or changes nothing; it never moves the value."
+      required: [session_id, start_time, workout_name, gap_pace_s_per_km, confirmed, off_by, label_before]
+      properties:
+        session_id: { type: string }
+        start_time: { type: string, format: date-time }
         workout_name: { type: string, nullable: true, description: "A workout's stored workout name as written on its first step row that has one; null when none has, and for a race." }
+        gap_pace_s_per_km: { type: number, description: "F013's grade-adjusted pace over the workout's counted reps' windows." }
+        confirmed: { type: boolean, description: "True when a race had entered and the GAP pace was within `confirm_tolerance` of the threshold just before it: the error then narrows (noise `confirm_noise_factor` R) and the value is unchanged." }
+        off_by: { type: number, nullable: true, description: "`gap_pace * exp(x) / 1000 - 1` against the threshold just before it (positive: slower); null before the first race or when not finite." }
+        label_before: { type: string, nullable: true, enum: [low, medium, high], description: "The served (capped) label just before the workout; null before the first race." }
+    ThresholdTarget:
+      type: object
+      description: "getState: a counted rep's step speed target as paces in s/km, from the stored m/s."
+      required: [low_s_per_km, high_s_per_km]
+      properties:
+        low_s_per_km: { type: number, description: "The fast end, `1000 / high` m/s." }
+        high_s_per_km: { type: number, description: "The slow end, `1000 / low` m/s." }
+    ThresholdWorkoutCheck:
+      type: object
+      description: "getState: a qualified threshold workout starting in `(as_of - workout_check_days, as_of]`, newest first, listed beside the threshold estimate for display only (F043 reference section 4)."
+      required: [session_id, start_time, workout_name, counted_s, gap_pace_s_per_km, targets, confirmed, vs_threshold]
+      properties:
+        session_id: { type: string }
+        start_time: { type: string, format: date-time }
+        workout_name: { type: string, nullable: true, description: "A workout's stored workout name as written on its first step row that has one; null when none has, and for a race." }
+        counted_s: { type: number, description: "The counted time `A`: the counted reps' summed `timer_s`." }
+        gap_pace_s_per_km: { type: number, description: "F013's grade-adjusted pace over the workout's counted reps' windows." }
+        targets:
+          type: array
+          description: "The distinct speed targets of the counted reps' steps, fast first; a step whose target is not a speed range, or is missing, non-finite or not above zero, contributes none."
+          items: { $ref: "#/components/schemas/ThresholdTarget" }
+        confirmed: { type: boolean, description: "As the workout's entry in `confirmations`." }
+        vs_threshold: { type: number, nullable: true, description: "`gap_pace_s_per_km / value - 1` against the served value (positive: slower); null when the estimate is unavailable." }
     ThresholdExclusion:
       type: object
       description: "getState: a running race or threshold workout (tagged Training or named in `threshold_workout_names`) at or before `as_of` that the threshold estimate did not use, and why."
@@ -5260,8 +5304,8 @@ components:
         tied_unavailable: null
     ThresholdPaceParameters:
       type: object
-      description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4), so it can be redone by hand."
-      required: [typical_error, doubling_days, coverage, high_max_error, medium_max_error, short_race_s, workout_min_active_s, workout_min_rep_s, workout_rep_band]
+      description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4, F043 reference section 1), so it can be redone by hand."
+      required: [typical_error, doubling_days, coverage, high_max_error, medium_max_error, short_race_s, workout_min_active_s, workout_min_rep_s, workout_rep_band, held_s, band_min_s, band_max_s, population_b, confirm_tolerance, confirm_noise_factor, workout_check_days]
       properties:
         typical_error: { type: number }
         doubling_days: { type: integer }
@@ -5272,6 +5316,13 @@ components:
         workout_min_active_s: { type: integer, description: "A threshold workout's least counted time in seconds, summed over its counted work reps; no maximum." }
         workout_min_rep_s: { type: integer, description: "A work rep's least length in seconds to count as sustained work." }
         workout_rep_band: { type: number, description: "A sustained rep counts when its GAP pace is at most this times the workout's fastest sustained rep's." }
+        held_s: { type: integer, description: "A race enters at the pace it would hold for this many seconds (60 minutes)." }
+        band_min_s: { type: integer, description: "A race's least duration in seconds, inclusive (20 minutes)." }
+        band_max_s: { type: integer, description: "A race's greatest duration in seconds, inclusive (2 hours)." }
+        population_b: { type: number, description: "The endurance exponent a race converts with when today's fitted b is not trusted (F029's population value)." }
+        confirm_tolerance: { type: number, description: "A qualified workout confirms when its GAP pace is within this fraction of the threshold before it, inclusive." }
+        confirm_noise_factor: { type: integer, description: "A confirmation counts as an observation of this many times a race's noise R: a quarter of a race." }
+        workout_check_days: { type: integer, description: "Workouts starting in the last this many days are listed in `workout_check`." }
     RunningEconomyDeterminant:
       type: object
       description: >

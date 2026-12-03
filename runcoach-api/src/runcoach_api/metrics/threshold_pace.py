@@ -668,10 +668,13 @@ def _workout_check(
     from the replay's ``confirmations`` and each one's ``(counted time, row)``; ``vs_threshold``
     against ``value`` (``None`` when the caller has no finite served value, or when the ratio is not
     finite)."""
-    since = as_of - timedelta(days=WORKOUT_CHECK_DAYS)
+    try:
+        since: datetime | None = as_of - timedelta(days=WORKOUT_CHECK_DAYS)
+    except OverflowError:  # an as_of in the calendar's first 42 days: the window starts before it
+        since = None
     listed: list[WorkoutCheck] = []
     for confirmation, (counted_s, row) in zip(confirmations, counted, strict=True):
-        if not since < confirmation.start_time <= as_of:
+        if not (since is None or since < confirmation.start_time) or confirmation.start_time > as_of:
             continue
         vs_threshold = None
         if value is not None:

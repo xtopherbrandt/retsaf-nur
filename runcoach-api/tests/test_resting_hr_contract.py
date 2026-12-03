@@ -17,7 +17,7 @@ notes a response schema, so these tests are the guard on what the 200 offers:
   made by hand; it is one for every body the route serves;
 - the description of ``days`` says, in both documents, that an ``unchanged`` entry shows the
   file's reading;
-- ``info.version`` is ``0.7.0-draft``.
+- ``info.version`` is ``0.8.0-draft`` (``0.7.0-draft`` since this feature; F043 moved it on).
 
 ``GET /resting-hr`` (AC9, the route half of AC13) is checked the same way, in the file's last
 section: ``listRestingHr`` is ``implemented`` under the ``Resting HR`` tag in both documents with
@@ -276,13 +276,14 @@ def test_the_days_description_says_an_unchanged_entry_shows_the_files_reading() 
         assert "ordered by `day`" in description, label
 
 
-def test_info_version_is_0_7_0_draft() -> None:
-    assert _contract()["info"]["version"] == "0.7.0-draft"
-    # The version it moved from is written nowhere in the file, so no stale copy stays behind
+def test_info_version_is_0_8_0_draft() -> None:
+    assert _contract()["info"]["version"] == "0.8.0-draft"
+    # The versions it moved from are written nowhere in the file, so no stale copy stays behind
     # (the file's prose names an older version as history).
     text = CONTRACT.read_text(encoding="utf-8")
-    assert re.findall(r"(?m)^  version: .*$", text) == ["  version: 0.7.0-draft"]
+    assert re.findall(r"(?m)^  version: .*$", text) == ["  version: 0.8.0-draft"]
     assert "0.6.0-draft" not in text
+    assert "0.7.0-draft" not in text
 
 
 def test_the_changelog_names_the_version_under_migration_required() -> None:

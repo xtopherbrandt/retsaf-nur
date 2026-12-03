@@ -811,7 +811,7 @@ def test_the_route_is_implemented_in_the_contract() -> None:
     ]
     tag = next(t for t in contract["tags"] if t["name"] == "State & Metrics")["description"]
     assert "getBuildups (GET /metrics/buildups" in tag
-    assert contract["info"]["version"] == "0.7.0-draft"
+    assert contract["info"]["version"] == "0.8.0-draft"
 
 
 def test_the_reply_validates_against_the_contract(athlete) -> None:

@@ -666,7 +666,7 @@ def test_efforts_and_exclusions_carry_kind() -> None:
     print(f"  efforts {determinant['efforts']}\n  excluded {determinant['excluded']}")
     assert _efforts(determinant) == [(race, "race")]
     [race_effort] = determinant["efforts"]
-    assert race_effort["active_blocks"] is None
+    assert "active_blocks" not in race_effort  # efforts are races only since F043
     [workout_effort] = _workouts()
     assert (workout_effort["session_id"], workout_effort["kind"]) == (workout, WORKOUT)
     assert workout_effort["active_blocks"] == 1

@@ -7,8 +7,9 @@ properties, items, ``$ref``, one-member ``allOf``, the ``oneOf`` its ``name`` di
 reasons; a mutated body must go red. ``StateModel`` is not walked whole: its other properties are
 validated one by one. ``ConfidenceValue`` is compared with the served ``ThresholdPaceValue`` by
 hand, because the contract's inline ``interval`` is a named component when served and
-``PaceTarget`` uses ``ConfidenceValue`` too. The three components only ``getState`` uses
-(``ThresholdEffort``, ``ThresholdExclusion``, ``ThresholdPaceParameters``) carry the served names
+``PaceTarget`` uses ``ConfidenceValue`` too. The six components only ``getState`` uses
+(``ThresholdEffort``, ``ThresholdExclusion``, ``ThresholdPaceParameters``, and since F043
+``ThresholdConfirmation``, ``ThresholdWorkoutCheck``, ``ThresholdTarget``) carry the served names
 and are walked with ``tests/support/contract_walk.py``.
 
 Races are stored as ``test_state_route.py`` stores them: ``db.persist`` with synthetic 1 Hz flat
@@ -36,7 +37,14 @@ CONTRACT = Path(__file__).resolve().parents[2] / "contracts" / "openapi.yaml"
 SUPPORT = Path(__file__).parent / "support"
 NOW = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
 NEW_DETERMINANT_FIELDS = ("unavailable", "error", "short_races_only", "efforts", "excluded", "parameters")
-THRESHOLD_COMPONENTS = {"ThresholdEffort", "ThresholdExclusion", "ThresholdPaceParameters"}
+THRESHOLD_COMPONENTS = {
+    "ThresholdEffort",
+    "ThresholdExclusion",
+    "ThresholdPaceParameters",
+    "ThresholdConfirmation",
+    "ThresholdWorkoutCheck",
+    "ThresholdTarget",
+}
 
 
 def _load_support(name: str):
@@ -149,8 +157,8 @@ def _assert_valid(contract: dict, body: dict) -> dict:
 
 
 def _estimate_body() -> dict:
-    _store(datetime(2026, 9, 6, 7, 0, tzinfo=UTC), pace=270.0, duration_s=2400.0)
-    _store(datetime(2026, 9, 13, 7, 0, tzinfo=UTC), pace=262.0, duration_s=1500.0)
+    _store(datetime(2026, 9, 6, 7, 0, tzinfo=UTC), pace=270.0, duration_s=3600.0)
+    _store(datetime(2026, 9, 13, 7, 0, tzinfo=UTC), pace=262.0, duration_s=3600.0)
     _store(datetime(2026, 9, 20, 7, 0, tzinfo=UTC), duration_s=11400.0, with_records=False)
     _store(datetime(2026, 9, 27, 7, 0, tzinfo=UTC), flags=["smart_recording"])
     return _body()
@@ -274,8 +282,9 @@ def _store_workout(
 def test_estimate_and_unavailable_validate_against_the_contract(contract: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     """F026: a race used and a qualified workout beside it, with every new exclusion reason, validate;
     then the workouts alone, none used, validate as ``no_qualifying_effort``. Since F043 the
-    qualified workout is in neither served list: the estimate reads it as a confirmation."""
-    race = _store(datetime(2026, 9, 6, 7, 0, tzinfo=UTC), pace=270.0, duration_s=2400.0)
+    qualified workout is in neither served list: it is served in ``confirmations`` and
+    ``workout_check``."""
+    race = _store(datetime(2026, 9, 6, 7, 0, tzinfo=UTC), pace=270.0, duration_s=3600.0)
     workout = _store_workout(datetime(2026, 9, 13, 7, 0, tzinfo=UTC))
     not_read = _store_workout(datetime(2026, 9, 14, 7, 0, tzinfo=UTC), laps="none")
     no_end = _store_workout(datetime(2026, 9, 15, 7, 0, tzinfo=UTC), laps="no_end")
@@ -292,9 +301,9 @@ def test_estimate_and_unavailable_validate_against_the_contract(contract: dict, 
     monkeypatch.setattr(db_module, "read_workout_laps", read_workout_laps)
     determinant = _assert_valid(contract, _body())
     assert determinant["unavailable"] is None and determinant["estimate"] is not None
-    assert [(e["session_id"], e["kind"], e["active_blocks"]) for e in determinant["efforts"]] == [
-        (race, "race", None),
-    ]
+    assert [(e["session_id"], e["kind"]) for e in determinant["efforts"]] == [(race, "race")]
+    assert [(c["session_id"], c["confirmed"]) for c in determinant["confirmations"]] == [(workout, False)]  # 255 is 5.6 % off 270
+    assert [(w["session_id"], w["counted_s"]) for w in determinant["workout_check"]] == [(workout, 1200.0)]
     assert [(w["session_id"], w["kind"], w["active_blocks"]) for w in workouts_read.read(NOW)] == [
         (workout, "threshold_workout", 1),
     ]
@@ -330,7 +339,15 @@ def test_the_contract_lists_admission_fields_reason_and_bounds(contract: dict) -
     the new reason, the two bounds and the prose that must agree with the served field descriptions
     (``kind``, ``admitted_by``, ``workout_name`` and ``reason``, which ``contract_walk`` skips)."""
     served = app.openapi()["components"]["schemas"]
-    for name in ("ThresholdEffort", "ThresholdExclusion"):
+    # Since F043 an effort is a race: the admission fields left it, and `kind` is `race` alone.
+    effort = _schema(contract, "ThresholdEffort")
+    for field in ("admitted_by", "workout_name", "active_blocks"):
+        assert field not in effort["properties"] and field not in served["ThresholdEffort"]["properties"], field
+    assert effort["properties"]["kind"]["enum"] == ["race"]
+    for name in ("ThresholdConfirmation", "ThresholdWorkoutCheck"):
+        ours = _flat(_schema(contract, name)["properties"]["workout_name"]["description"])
+        assert ours == _flat(served[name]["properties"]["workout_name"]["description"]), name
+    for name in ("ThresholdExclusion",):
         schema = _schema(contract, name)
         for field in ("admitted_by", "workout_name"):
             assert field in schema["properties"], (name, field)
@@ -355,27 +372,39 @@ def test_the_contract_lists_admission_fields_reason_and_bounds(contract: dict) -
         assert field in parameters["required"], field
         assert parameters["properties"][field]["type"] == kind, field
     print(f"  info.version {contract['info']['version']}")
-    assert contract["info"]["version"] == "0.7.0-draft"
+    assert contract["info"]["version"] == "0.8.0-draft"
 
 
 _STALE_EFFORT_PHRASES = ("active laps", "active time", "active windows", "consecutive active laps")
 
 
 def test_the_effort_descriptions_name_the_counted_reps(contract: dict) -> None:
-    """The five ``ThresholdEffort`` fields a workout fills from its counted reps (F027 reference
-    section 4 orders 9 to 11) say so, in the contract and the served schema alike, and none claims
-    the active laps: a Progression Run serves ``duration_s`` 900 s while its active laps sum to
-    4500 s."""
-    served = app.openapi()["components"]["schemas"]["ThresholdEffort"]["properties"]
+    """The fields a workout fills from its counted reps (F027 reference section 4 orders 9 to 11)
+    say so, in the contract and the served schema alike, and none claims the active laps: a
+    Progression Run serves a counted time of 900 s while its active laps sum to 4500 s. Since F043
+    they are the workout's ``ThresholdConfirmation`` and ``ThresholdWorkoutCheck`` fields; every
+    ``ThresholdEffort`` field describes a race and none a workout."""
+    schemas = app.openapi()["components"]["schemas"]
+    for name, fields in (
+        ("ThresholdConfirmation", ("gap_pace_s_per_km",)),
+        ("ThresholdWorkoutCheck", ("counted_s", "gap_pace_s_per_km")),
+    ):
+        served = schemas[name]["properties"]
+        ours = _schema(contract, name)["properties"]
+        for field in fields:
+            theirs = _flat(served[field]["description"])
+            print(f"  {name}.{field}: {theirs}")
+            assert theirs == _flat(ours[field]["description"]), (name, field)
+            assert "counted" in theirs, (name, field)
+            for phrase in _STALE_EFFORT_PHRASES:
+                assert phrase not in theirs, (name, field, phrase)
+    served = schemas["ThresholdEffort"]["properties"]
     ours = _schema(contract, "ThresholdEffort")["properties"]
-    for field in ("duration_s", "gap_pace_s_per_km", "gap_coverage", "gps_degraded_fraction", "active_blocks"):
+    for field in ("duration_s", "gap_pace_s_per_km", "held_pace_s_per_km", "gap_coverage", "gps_degraded_fraction"):
         theirs = _flat(served[field]["description"])
         print(f"  ThresholdEffort.{field}: {theirs}")
         assert theirs == _flat(ours[field]["description"]), field
-        assert "counted" in theirs, field
-        for phrase in _STALE_EFFORT_PHRASES:
-            assert phrase not in theirs, (field, phrase)
-    assert "remainder laps included" in _flat(served["active_blocks"]["description"])
+        assert "race" in theirs and "workout" not in theirs, field
 
 
 def test_a_tag_and_a_name_admitted_workout_validate_against_the_contract(contract: dict, declared_config) -> None:
@@ -389,6 +418,12 @@ def test_a_tag_and_a_name_admitted_workout_validate_against_the_contract(contrac
     both = _store_workout(datetime(2026, 9, 27, 7, 0, tzinfo=UTC), workout_name="Progression Run")
     determinant = _assert_valid(contract, _body())
     assert determinant["unavailable"] == "no_qualifying_effort" and determinant["efforts"] == []
+    assert [(c["session_id"], c["workout_name"], c["confirmed"]) for c in determinant["confirmations"]] == [
+        (tagged, None, False),
+        (named, "Progression Run", False),
+        (both, "Progression Run", False),
+    ]
+    # The admission is not served on a confirmation: the reader's rows carry it.
     assert [(w["session_id"], w["kind"], w["admitted_by"], w["workout_name"]) for w in workouts_read.read(NOW)] == [
         (tagged, "threshold_workout", ["tag"], None),
         (named, "threshold_workout", ["name"], "Progression Run"),
@@ -433,7 +468,15 @@ MUTATIONS = [
     ("string gap_coverage", lambda d: d["efforts"][0].update(gap_coverage="1"), "$.efforts[0].gap_coverage"),
     ("unknown reason", lambda d: d["excluded"][0].update(reason="too_hilly"), "$.excluded[0].reason"),
     ("unknown effort kind", lambda d: d["efforts"][0].update(kind="workout"), "$.efforts[0].kind"),
-    ("string active_blocks", lambda d: d["efforts"][0].update(active_blocks="1"), "$.efforts[0].active_blocks"),
+    ("string held pace", lambda d: d["efforts"][0].update(held_pace_s_per_km="4:20"), "$.efforts[0].held_pace_s_per_km"),
+    ("workout effort kind", lambda d: d["efforts"][0].update(kind="threshold_workout"), "$.efforts[0].kind"),
+    ("drop held pace", lambda d: d["efforts"][0].pop("held_pace_s_per_km"), "required property 'held_pace_s_per_km'"),
+    ("unknown b_source", lambda d: d.update(b_source="guessed"), "$.b_source"),
+    ("null b_used", lambda d: d.update(b_used=None), "$.b_used"),
+    ("unknown fallback reason", lambda d: d.update(b_fallback_reason="stale"), "$.b_fallback_reason"),
+    ("drop confirmations", lambda d: d.pop("confirmations"), "required property 'confirmations'"),
+    ("workout_check not a list", lambda d: d.update(workout_check={}), "$.workout_check"),
+    ("string confidence_capped", lambda d: d.update(confidence_capped="no"), "$.confidence_capped"),
     ("drop exclusion kind", lambda d: d["excluded"][0].pop("kind"), "required property 'kind'"),
     ("excluded not a list", lambda d: d.update(excluded={}), "$.excluded"),
     (
@@ -606,8 +649,9 @@ def test_contract_determinant_is_a_discriminated_one_of(contract: dict) -> None:
     assert (built_name["type"], [built_name["const"]]) == ("string", THRESHOLD_NAMES)
     # The oneOf changed a generated client's type for every entry, so the version was bumped
     # (0.6.0-draft, athlete 2026-10-29), together with the implemented /goal operations. The
-    # 200 body of POST /sessions for a monitoring file moved it again, to 0.7.0-draft.
-    assert contract["info"]["version"] == "0.7.0-draft"
+    # 200 body of POST /sessions for a monitoring file moved it again, to 0.7.0-draft; F043's
+    # races-only `efforts` moved it to 0.8.0-draft.
+    assert contract["info"]["version"] == "0.8.0-draft"
 
     visited, compared = contract_walk.walk(contract, served, RIEGEL_COMPONENTS)
     print(f"  walked {sorted(visited)}: {len(compared)} fields")

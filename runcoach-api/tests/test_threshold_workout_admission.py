@@ -207,7 +207,11 @@ def _rows(determinant: dict) -> list[dict]:
     an effort and on a qualified workout. Since F043 a qualified workout is in neither served list:
     it is read as the estimate's confirmation (``support/threshold_workouts_read.py``)."""
     workouts = [{**w, "reason": None} for w in workouts_read.read(NOW)]
-    rows = [{**e, "reason": None} for e in determinant["efforts"]] + workouts + list(determinant["excluded"])
+    # A race effort serves no admission field since F043 (efforts are races); it reads as null here.
+    for effort in determinant["efforts"]:
+        assert effort["kind"] == "race" and not {"admitted_by", "workout_name"} & set(effort), effort
+    races = [{**e, "admitted_by": None, "workout_name": None, "reason": None} for e in determinant["efforts"]]
+    rows = races + workouts + list(determinant["excluded"])
     return sorted(rows, key=lambda row: (_instant(row["start_time"]), row["session_id"]))
 
 

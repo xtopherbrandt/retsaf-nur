@@ -174,7 +174,7 @@ def test_episodes_is_in_the_top_level_tag_list(contract: dict) -> None:
 
 def test_info_version_is_unchanged(contract: dict) -> None:
     print(f"  info.version: {contract['info']['version']}")
-    assert contract["info"]["version"] == "0.7.0-draft"
+    assert contract["info"]["version"] == "0.8.0-draft"
 
 
 # ---------------------------------------------------------------------------

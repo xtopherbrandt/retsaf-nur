@@ -644,7 +644,7 @@ def test_ac8_the_contract_branch_mapping_and_trend_schema(contract: dict) -> Non
 
 
 def test_ac8_the_contract_version_stays_0_7_0_draft(contract: dict) -> None:
-    assert contract["info"]["version"] == "0.7.0-draft"
+    assert contract["info"]["version"] == "0.8.0-draft"
 
 
 def test_a_served_value_is_finite_and_rounded_input() -> None:

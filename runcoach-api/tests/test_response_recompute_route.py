@@ -347,7 +347,7 @@ def test_the_route_is_implemented_in_the_contract_with_404_and_422() -> None:
     # The tag's description names the operation; the version stays.
     tag = next(t for t in contract["tags"] if t["name"] == "State & Metrics")["description"]
     assert "recomputeSessionResponse" in tag
-    assert contract["info"]["version"] == "0.7.0-draft"
+    assert contract["info"]["version"] == "0.8.0-draft"
 
     # Placement and ASCII: the path comes right after /resting-hr (a path appended later may follow
     # it), the component sits right before GET /metrics/response's components (ResponseBand first,

@@ -18,6 +18,41 @@ is flat)` last instead of `course kept: None`; a new date or distance drops it. 
 required, nullable field; `info.version` is unchanged. `runcoach goal set --help` no longer shows
 RST double backticks.
 
+### Threshold pace from races converted to a 60-minute pace
+
+`GET /state`'s threshold pace is now the pace you could race for an hour, worked out from your
+tagged races of 20 minutes to 2 hours (it was 20 to 60 minutes, taken as run). Each race enters at
+the pace it would hold for 60 minutes along Riegel's line, `pace * (3600 / duration) ** (1 - 1 / b)`:
+a 20-minute 5K converts slower than it was run, a half marathon faster. The b is today's endurance
+exponent, the `riegel_exponent` entry served in the same response, when it is fitted, at least 1 and
+labelled `medium` or `high`; otherwise every race converts with the population 1.06, and the entry
+says why. One b serves the whole read, so when b moves, past values move with it.
+
+Why: 12 of the 17 efforts behind the old 4:25/km were Garmin Coach workouts, and 7 of them Goal Pace
+Runs targeted at the half's goal pace, so the threshold echoed the goal pace it is meant to check.
+Threshold workouts no longer set the value. A qualified workout within 3 % of the threshold before it
+confirms it: the value stays, the error narrows by a quarter of a race's weight, and the label cannot
+rise above the label just before the workout (only a race raises it). A workout more than 3 % off,
+or before any race, changes nothing. The workouts of the last 6 weeks are listed beside the estimate
+with their counted time, GAP pace, Garmin speed targets, whether they confirmed and how far off the
+threshold they ran. A workout alone gives no threshold: before the first race the estimate is
+`no_qualifying_effort`.
+
+### Migration required
+
+`contracts/openapi.yaml` `info.version` rises from `0.7.0-draft` to `0.8.0-draft`: a breaking change
+to `GET /state`. `functional_threshold_pace.efforts` now holds races only; its `kind` enum is `race`
+alone and its `active_blocks`, `admitted_by` and `workout_name` fields are gone (`excluded` keeps
+them). A qualified workout is in neither `efforts` nor `excluded`: read it in the new
+`confirmations` (every qualified workout, oldest first, with `confirmed`, `off_by` and
+`label_before`) and `workout_check` (the last 42 days, newest first, with `counted_s`, `targets`
+and `vs_threshold`). Each effort gains `held_pace_s_per_km`, its 60-minute pace. The entry gains
+`b_used`, `b_source` (`fitted` or `population`), `b_fallback_reason`, `confidence_capped` and
+`confidence_from_error`; `parameters` gains `held_s`, `band_min_s`, `band_max_s` (7200),
+`population_b`, `confirm_tolerance`, `confirm_noise_factor` and `workout_check_days`. A client reading
+workouts from `functional_threshold_pace.efforts` reads them from `confirmations` or `workout_check`
+instead. Nothing is stored: restart `runcoach-api serve` and the next read serves the new value.
+
 ## 2026-11-29 through 2026-11-30 — Sprint 032: A goal race's course, the response-rules pin, and the build-up report's leftovers
 
 `runcoach buildups`: a resting-HR window with no stored reading at all now prints
