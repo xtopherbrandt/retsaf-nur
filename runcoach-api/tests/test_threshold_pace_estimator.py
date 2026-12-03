@@ -507,6 +507,8 @@ def test_reasons_land_in_the_reference_order() -> None:
     ]
     assert result.efforts == ()
     assert [c.session_id for c in result.confirmations] == ["i"]
+    # The qualified workout's counted time A, served on the workout check list.
+    assert [(c.session_id, c.counted_s) for c in result.workout_check] == [("i", 590.0)]
     assert threshold_pace.workout_lap_reason(rows[0]) == "no_sustained_work"
     with pytest.raises(ValueError, match="lap_reason"):
         estimate([_workout("x", 0, 265.0, lap_reason="no_sustained")], _at(0), B)
