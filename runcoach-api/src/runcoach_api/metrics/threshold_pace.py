@@ -934,3 +934,37 @@ def active_block(
         gps_degraded_fraction=whole.degraded_m / whole.distance if whole.distance > 0.0 else None,
         unavailable=None,
     )
+
+
+B_FITTED = "fitted"
+B_POPULATION = "population"
+B_UNAVAILABLE = "b_unavailable"
+B_POPULATION_DEFAULT = "population_default"
+B_BELOW_ONE = "below_one"
+B_LOW_CONFIDENCE = "low_confidence"
+B_TRUSTED_CONFIDENCE = ("medium", "high")
+
+
+def choose_b(estimate: riegel_b.RiegelEstimate | None) -> tuple[float, str, str | None]:
+    """The b one read converts every race with (F043 reference section 2 item 3, R7 and R8):
+    ``(b, b_source, b_fallback_reason)``.
+
+    Today's fitted b, ``(value, "fitted", None)``, when the riegel entry is present, available, its
+    ``value`` finite, not the population default, at least 1, and labelled ``medium`` or ``high``.
+    Otherwise ``riegel_b.POPULATION_B`` with ``"population"`` and the first reason that applies:
+    ``b_unavailable`` (no entry, ``unavailable`` set, or a null or non-finite value),
+    ``population_default`` (also when it is ``low``), ``below_one`` (the flag or a value under 1),
+    ``low_confidence`` (any label but ``medium`` or ``high``). Pure: no store, no route.
+    """
+    value = None if estimate is None else _real(estimate.value)
+    if estimate is None or estimate.unavailable is not None or value is None:
+        reason = B_UNAVAILABLE
+    elif estimate.population_default:
+        reason = B_POPULATION_DEFAULT
+    elif estimate.below_one or value < 1:
+        reason = B_BELOW_ONE
+    elif estimate.confidence not in B_TRUSTED_CONFIDENCE:
+        reason = B_LOW_CONFIDENCE
+    else:
+        return value, B_FITTED, None
+    return riegel_b.POPULATION_B, B_POPULATION, reason
