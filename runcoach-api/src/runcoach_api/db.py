@@ -2310,8 +2310,10 @@ def read_workout_laps(conn: sqlite3.Connection, session_id: str) -> tuple[list[d
     """One session's stored laps ``ORDER BY lap_index`` and workout steps ``ORDER BY seq``, as the
     mappings ``threshold_pace.active_laps`` reads (``lap_index, start_t, end_t, timer_s,
     intensity, wkt_step_index``; ``step_index, intensity, duration_type, target_type,
-    workout_name``). Without ``target_type`` every stored step would read as no work step
-    (F027 reference section 3); ``workout_name`` is the name admission's input (section 2). Reps
+    workout_name, target_low, target_high``). Without ``target_type`` every stored step would read
+    as no work step (F027 reference section 3); ``workout_name`` is the name admission's input
+    (section 2); ``target_low`` and ``target_high`` (m/s for a speed target, as stored) are the
+    workout check list's targets (F043 reference section 4). Reps
     and ``active_blocks`` follow the order given, so the order is the lap index's, never the
     insertion order."""
     laps = [
@@ -2325,7 +2327,8 @@ def read_workout_laps(conn: sqlite3.Connection, session_id: str) -> tuple[list[d
     steps = [
         dict(r)
         for r in conn.execute(
-            "SELECT step_index, intensity, duration_type, target_type, workout_name FROM workout_steps"
+            "SELECT step_index, intensity, duration_type, target_type, workout_name, target_low, target_high"
+            " FROM workout_steps"
             " WHERE session_id = ? ORDER BY seq",
             (session_id,),
         )
@@ -2545,9 +2548,22 @@ def _read_threshold_workouts(
                 "gap_avg_pace_s_per_km": block.gap_pace_s_per_km,
                 "gap_coverage": block.gap_coverage,
                 "gps_degraded_fraction": block.gps_degraded_fraction,
+                "step_targets": _counted_step_targets(steps, block.step_indices),
             }
         )
     return named
+
+
+def _counted_step_targets(steps: list[dict], step_indices: Sequence[int]) -> list[dict]:
+    """The ``target_type``, ``target_low`` and ``target_high`` of each step row (in ``seq`` order)
+    whose ``step_index`` is a counted rep's (``ActiveBlock.step_indices``): the workout row's
+    ``step_targets``, which ``threshold_pace.workout_targets`` turns into the check list's paces."""
+    wanted = set(step_indices)
+    return [
+        {key: step.get(key) for key in ("target_type", "target_low", "target_high")}
+        for step in steps
+        if step.get("step_index") in wanted
+    ]
 
 
 def _read_threshold_races(

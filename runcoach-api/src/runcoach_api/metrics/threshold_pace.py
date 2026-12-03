@@ -105,7 +105,7 @@ import math
 from bisect import bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from statistics import NormalDist
 from types import MappingProxyType
 from typing import Any
@@ -228,6 +228,35 @@ class Confirmation:
 
 
 @dataclass(frozen=True)
+class PaceTarget:
+    """A step's speed target as paces in s/km: ``low_s_per_km`` the fast end (``1000 / high``),
+    ``high_s_per_km`` the slow end (``1000 / low``), from the stored m/s."""
+
+    low_s_per_km: float
+    high_s_per_km: float
+
+
+@dataclass(frozen=True)
+class WorkoutCheck:
+    """A qualified workout of the last ``WORKOUT_CHECK_DAYS`` days, listed beside the estimate for
+    display only (F043 reference section 4).
+
+    ``counted_s`` is the counted time ``A``; ``targets`` the distinct speed targets of the counted
+    reps' steps (``workout_targets``); ``confirmed`` the replay's; ``vs_threshold`` is
+    ``gap_pace_s_per_km / value - 1`` against the served value, ``None`` when the estimate is
+    unavailable or not finite."""
+
+    session_id: str
+    start_time: datetime
+    workout_name: str | None
+    counted_s: float
+    gap_pace_s_per_km: float
+    targets: tuple[PaceTarget, ...]
+    confirmed: bool
+    vs_threshold: float | None
+
+
+@dataclass(frozen=True)
 class Exclusion:
     """A running race or threshold workout at or before ``as_of`` that did not qualify, and why;
     ``admitted_by`` and ``workout_name`` as on ``Effort``."""
@@ -246,7 +275,8 @@ class ThresholdPace:
 
     ``confidence`` is the served label, the lower of ``confidence_from_error`` (the label ``P``
     gives) and the label cap; ``confidence_capped`` is true when the cap lowered it.
-    ``confirmations`` lists every qualified workout replayed, oldest first, also when unavailable."""
+    ``confirmations`` lists every qualified workout replayed, oldest first, also when unavailable;
+    ``workout_check`` those starting in ``(as_of - WORKOUT_CHECK_DAYS, as_of]``, newest first."""
 
     as_of: datetime
     efforts: tuple[Effort, ...]
@@ -264,6 +294,7 @@ class ThresholdPace:
     confirmations: tuple[Confirmation, ...] = ()
     confidence_capped: bool = False
     confidence_from_error: str | None = None
+    workout_check: tuple[WorkoutCheck, ...] = ()
 
 
 def _aware(value: Any, what: str) -> datetime:
@@ -488,6 +519,7 @@ def estimate(rows: Iterable[Mapping[str, Any]], as_of: datetime, b: float) -> Th
 
     efforts: list[Effort] = []
     confirmations: list[Confirmation] = []
+    counted: list[tuple[float, Mapping[str, Any]]] = []
     x: float | None = None
     variance = 0.0
     cap = "high"
@@ -496,6 +528,7 @@ def estimate(rows: Iterable[Mapping[str, Any]], as_of: datetime, b: float) -> Th
         pace = float(row["gap_avg_pace_s_per_km"])
         if row["kind"] != RACE:
             confirmations.append(_replay_workout(session_id, start, row, pace, x, variance, previous, cap))
+            counted.append((duration, row))
             if confirmations[-1].confirmed:
                 assert previous is not None
                 advanced = variance + Q_PER_DAY * _days(start, previous)
@@ -543,28 +576,36 @@ def estimate(rows: Iterable[Mapping[str, Any]], as_of: datetime, b: float) -> Th
             short_races_only=False,
             unavailable=NO_QUALIFYING_EFFORT,
             confirmations=tuple(confirmations),
+            workout_check=_workout_check(confirmations, counted, as_of, None),
         )
     assert previous is not None
     variance = variance + Q_PER_DAY * _days(as_of, previous)
     spread = Z * math.sqrt(variance)
     from_error = _label(variance)
     served = _cap_label(from_error, cap)
+    value = _pace_at(x)
+    interval_low = _pace_at(x + spread)
+    interval_high = _pace_at(x - spread)
+    error = math.sqrt(variance)
+    # The route serves a non-finite published number as estimate_not_finite: no value to compare.
+    finite = all(math.isfinite(n) for n in (value, interval_low, interval_high, error))
     return ThresholdPace(
         as_of=as_of,
         efforts=tuple(efforts),
         excluded=tuple(excluded),
         x=x,
         variance=variance,
-        value=_pace_at(x),
-        interval_low=_pace_at(x + spread),
-        interval_high=_pace_at(x - spread),
-        error=math.sqrt(variance),
+        value=value,
+        interval_low=interval_low,
+        interval_high=interval_high,
+        error=error,
         confidence=served,
         short_races_only=_short_races_only(efforts),
         unavailable=None,
         confirmations=tuple(confirmations),
         confidence_capped=served != from_error,
         confidence_from_error=from_error,
+        workout_check=_workout_check(confirmations, counted, as_of, value if finite else None),
     )
 
 
@@ -588,6 +629,67 @@ def _replay_workout(
     off_by = _off_by(pace, x)
     confirmed = off_by is not None and abs(off_by) <= CONFIRM_TOLERANCE
     return Confirmation(session_id, start, workout_name, pace, confirmed, off_by, _cap_label(_label(advanced), cap))
+
+
+SPEED_TARGET = "speed"
+"""The ``target_type`` of a step whose ``target_low``/``target_high`` are a speed range in m/s."""
+
+
+def workout_targets(step_targets: Iterable[Mapping[str, Any]] | None) -> tuple[PaceTarget, ...]:
+    """The distinct speed targets of ``step_targets`` (the counted reps' steps the reader put on the
+    workout row, each with ``target_type``, ``target_low`` and ``target_high``) as paces, ordered
+    fast to slow (F043 reference section 4).
+
+    A step contributes when its ``target_type`` is ``speed`` and both ends are real, finite numbers
+    above zero (``metrics.finite``: a bool or a string is refused), its pace too; a reversed pair is
+    ordered. ``low_s_per_km = 1000 / max`` (the fast end) and ``high_s_per_km = 1000 / min``. Any
+    other step (a heart-rate or open target, a missing or bad end, an unnamed type keeping the raw
+    unscaled number) contributes none. ``None`` reads as no steps."""
+    targets: set[PaceTarget] = set()
+    for step in step_targets or ():
+        if step.get("target_type") != SPEED_TARGET:
+            continue
+        low, high = _real(step.get("target_low")), _real(step.get("target_high"))
+        if low is None or high is None or low <= 0 or high <= 0:
+            continue
+        fast, slow = 1000 / max(low, high), 1000 / min(low, high)
+        if math.isfinite(fast) and math.isfinite(slow) and fast > 0:
+            targets.add(PaceTarget(fast, slow))
+    return tuple(sorted(targets, key=lambda target: (target.low_s_per_km, target.high_s_per_km)))
+
+
+def _workout_check(
+    confirmations: Sequence[Confirmation],
+    counted: Sequence[tuple[float, Mapping[str, Any]]],
+    as_of: datetime,
+    value: float | None,
+) -> tuple[WorkoutCheck, ...]:
+    """The qualified workouts starting in ``(as_of - WORKOUT_CHECK_DAYS, as_of]``, newest first,
+    from the replay's ``confirmations`` and each one's ``(counted time, row)``; ``vs_threshold``
+    against ``value`` (``None`` when the caller has no finite served value, or when the ratio is not
+    finite)."""
+    since = as_of - timedelta(days=WORKOUT_CHECK_DAYS)
+    listed: list[WorkoutCheck] = []
+    for confirmation, (counted_s, row) in zip(confirmations, counted, strict=True):
+        if not since < confirmation.start_time <= as_of:
+            continue
+        vs_threshold = None
+        if value is not None:
+            ratio = confirmation.gap_pace_s_per_km / value - 1
+            vs_threshold = ratio if math.isfinite(ratio) else None
+        listed.append(
+            WorkoutCheck(
+                session_id=confirmation.session_id,
+                start_time=confirmation.start_time,
+                workout_name=confirmation.workout_name,
+                counted_s=counted_s,
+                gap_pace_s_per_km=confirmation.gap_pace_s_per_km,
+                targets=workout_targets(row.get("step_targets")),
+                confirmed=confirmation.confirmed,
+                vs_threshold=vs_threshold,
+            )
+        )
+    return tuple(reversed(listed))
 
 
 # -- Admission by workout name (F027 reference section 2) ------------------------------------------
@@ -672,7 +774,9 @@ class ActiveLaps:
 class ActiveBlock:
     """Orders 8 to 11 on ``active_laps``' sustained reps: the counted time ``A``, the GAP pace, the
     block count and the window fractions over the counted windows; every number is ``None`` and the
-    windows empty when ``unavailable`` is set (``active_laps``' reason or this function's)."""
+    windows empty when ``unavailable`` is set (``active_laps``' reason or this function's).
+    ``step_indices`` are the counted reps' step indices, distinct, in lap order (empty when
+    unavailable): the steps whose targets the workout check list shows."""
 
     active_time_s: float | None
     gap_pace_s_per_km: float | None
@@ -681,6 +785,7 @@ class ActiveBlock:
     gap_coverage: float | None
     gps_degraded_fraction: float | None
     unavailable: str | None
+    step_indices: tuple[int, ...] = ()
 
 
 def _step_index(value: Any) -> int | None:
@@ -929,6 +1034,7 @@ def active_block(
         active_time_s=active_time,
         gap_pace_s_per_km=pace,
         active_blocks=_block_count([rep for rep, _total in counted]),
+        step_indices=tuple(dict.fromkeys(rep.step_index for rep, _total in counted)),
         windows=tuple(window for rep, _total in counted for window in rep.windows),
         gap_coverage=whole.graded_m / whole.distance if whole.distance > 0.0 else None,
         gps_degraded_fraction=whole.degraded_m / whole.distance if whole.distance > 0.0 else None,
