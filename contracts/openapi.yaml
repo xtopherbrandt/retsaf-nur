@@ -1228,13 +1228,9 @@ paths:
         error's message once in tied_unavailable. A store fault (a locked or corrupt file, a full
         disk) fails the request. The two halves of the read differ on purpose: an ordinary SQLite
         error in the threshold half gives threshold_unreadable, in the sessions half a 500 (ruling
-        R6). Each run's threshold converts every race of 20 minutes to 2 hours to its 60-minute
-        pace with one b for the whole read: the endurance exponent of GET /state's riegel_exponent
-        entry, read from the same store, when it is trusted, else the population b, 1.06; this
-        route serves no b field. The read recomputes the session features of every threshold
-        workout and every race the threshold or b reads on each request, so its cost grows with
-        their number (6.9-7.9 s per read on a copy of the athlete's store, re-timed 2026-12-03).
-        Computed on read from the saved rows; nothing is written. GET /state's running_economy entry reads the
+        R6). Each run's threshold converts every race of 20 minutes to 2 hours to its 60-minute pace with one b for the whole read: the endurance exponent of GET /state's riegel_exponent entry,
+        read from the same store, when it is trusted, else the population b, 1.06; this route serves no b field. The read recomputes the session features of every threshold workout and every race
+        the threshold or b reads on each request, so its cost grows with their number (6.9-7.9 s per read on a copy of the athlete's store, re-timed 2026-12-03). Computed on read from the saved rows; nothing is written. GET /state's running_economy entry reads the
         weekly EF of the fixed band, and the build-up report (GET /metrics/buildups) reads the weekly
         HR and EF of the fixed band; nothing reads either for a decision. 422 on ["query", "from"] or
         ["query", "to"] for a value that is not a YYYY-MM-DD calendar date, on ["query", "from"]
