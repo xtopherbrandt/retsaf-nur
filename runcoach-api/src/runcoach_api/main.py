@@ -3577,6 +3577,50 @@ def _response_window(first: datetime.date, last: datetime.date) -> tuple[str, st
     return _midnight_utc(low).isoformat(), _midnight_utc(high).isoformat()
 
 
+def _response_riegel_factory(
+    instant: datetime.datetime, zone: ZoneInfo, today: datetime.date, charts: list[load_chart.LoadChart]
+) -> Callable[[list], Callable[[dict], bool]]:
+    """The factory ``db.read_response_inputs`` calls on the snapshot's saved load rows (F043
+    reference section 2 item 3): it builds the load chart to ``today`` (``load_chart.build_chart``,
+    as ``_riegel_at`` does), appends it to ``charts`` and returns the Riegel predicate bound to the
+    instant, the chart's fitness lookup and the zone. A chart that cannot be built raises its own
+    ``ValueError``, which the reader carries as ``riegel_error`` (the population b), not a 500."""
+
+    def make_needs_features(load_rows: list) -> Callable[[dict], bool]:
+        chart = load_chart.build_chart(load_rows, zone, today)
+        charts.append(chart)
+        return functools.partial(riegel_b.needs_features, instant=instant, fitness=_riegel_fitness(chart), zone=zone)
+
+    return make_needs_features
+
+
+def _response_riegel_entry(
+    riegel_rows: list[dict], instant: datetime.datetime, chart: load_chart.LoadChart, zone: ZoneInfo
+) -> riegel_b.RiegelEstimate:
+    """The ``riegel_exponent`` entry at ``instant`` from the snapshot's Riegel rows, screened against
+    the chart's fitness lookup: the estimate ``_riegel_at`` builds for ``GET /state``."""
+    return riegel_b.estimate(riegel_rows, instant, _riegel_fitness(chart), zone)
+
+
+def _response_b(
+    inputs: db.ResponseInputs, charts: list[load_chart.LoadChart], instant: datetime.datetime, zone: ZoneInfo
+) -> float:
+    """The one b this read converts every race with (F043 reference section 2 item 3, R7 and R8):
+    ``threshold_pace.choose_b`` on the riegel entry built from the same snapshot. No entry (the
+    snapshot's Riegel half carried an ordinary fault, or building the entry raised one) is
+    ``b_unavailable``, so 1.06; a store fault propagates (F038 ruling R6's split)."""
+    entry: riegel_b.RiegelEstimate | None = None
+    if inputs.riegel_error is None and charts:
+        try:
+            entry = _response_riegel_entry(inputs.riegel_rows, instant, charts[0], zone)
+        except Exception as exc:
+            if db._is_store_fault(exc):
+                raise
+            entry = None
+    b, _source, _reason = threshold_pace.choose_b(entry)
+    return b
+
+
 @app.get(
     "/metrics/response",
     response_model=ResponseMetrics,
@@ -3642,10 +3686,16 @@ def get_response_metrics(
     in the threshold half gives ``threshold_unreadable``, in the sessions half a 500 (ruling R6).
 
     The rows are read once per request, the running sessions and the threshold rows in one
-    snapshot (``db.read_response_inputs``). The threshold read recomputes the session features of
-    every threshold workout and every 20-60 minute race on each request, so its cost grows with
-    their number (about 0.3-0.4 s each on a fixture store); at the release demo the route took
-    2.6-2.7 s per read on a copy of the athlete's store, inside the CLI's 30 s list timeout.
+    snapshot (``db.read_response_inputs``). Each run's threshold converts every race of 20 minutes
+    to 2 hours to its 60-minute pace with one b for the whole read (F043 reference section 2 item
+    3): ``threshold_pace.choose_b`` on the riegel entry built, as ``GET /state`` builds it, from the
+    saved loads and the tagged races of that same snapshot (``_response_b``); the route serves no b
+    field. An ordinary fault reading or building that entry converts with the population b (1.06);
+    a store fault fails the request. The read recomputes the session features of every threshold
+    workout and every race the threshold or b reads, each at most once, on each request, so its
+    cost grows with their number (about 0.3-0.4 s each on a fixture store); re-timed on 2026-12-03
+    on a copy of the athlete's store, the route took 6.9-7.9 s per read, against 6.7-6.9 s with the
+    b read switched off on the same machine at the same time, inside the CLI's 30 s list timeout.
     Computed on read; nothing is written. ``GET /state``'s ``running_economy`` entry reads the weekly
     EF of the fixed band, and the build-up report (``GET /metrics/buildups``) reads the weekly HR
     and EF of the fixed band; nothing reads either for a decision."""
@@ -3653,8 +3703,10 @@ def get_response_metrics(
     to_day = _query_since(to, "to")
     config = db._load_config_cached()
     zone = ZoneInfo(config.athlete_timezone)
+    now = _utcnow()
+    today = now.astimezone(zone).date()
     try:
-        first, last = _response_weeks.resolve_range(from_day, to_day, _today_in(zone))
+        first, last = _response_weeks.resolve_range(from_day, to_day, today)
     except _response_weeks.RangeError as exc:
         raise RequestValidationError(
             [
@@ -3667,10 +3719,17 @@ def get_response_metrics(
             ]
         ) from exc
     first_utc, last_utc = _response_window(first, last)
+    charts: list[load_chart.LoadChart] = []
     conn = db.get_connection()
     try:
         # A store last opened before this feature has no table: db reads every run not saved.
-        inputs = db.read_response_inputs(conn, first_utc, last_utc, config.threshold_workout_names)
+        inputs = db.read_response_inputs(
+            conn,
+            first_utc,
+            last_utc,
+            config.threshold_workout_names,
+            _response_riegel_factory(now, zone, today, charts),
+        )
     finally:
         conn.close()
     tied_unavailable = inputs.threshold_error
@@ -3678,7 +3737,10 @@ def get_response_metrics(
     if tied_unavailable is None:
         try:
             thresholds = _response_weeks.run_thresholds(
-                inputs.sessions, inputs.threshold_rows, rules_version=_steady_response.RULES_VERSION
+                inputs.sessions,
+                inputs.threshold_rows,
+                _response_b(inputs, charts, now, zone),
+                rules_version=_steady_response.RULES_VERSION,
             )
         except Exception as exc:
             # Ruling R6: an ordinary fault leaves the fixed band served; a store fault fails.

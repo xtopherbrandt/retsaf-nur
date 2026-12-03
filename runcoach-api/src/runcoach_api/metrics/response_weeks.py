@@ -56,7 +56,9 @@ computed body whose ``band`` list and ``band_minutes`` disagree.
 **The tied week** (F038 reference sections 2 to 4). ``run_thresholds`` gives each computed run on
 the current rules the threshold known just before it: ``threshold_pace.estimate`` over the
 threshold rows at the run's aware ``start_time`` less 1 us, so a qualifying race is never in its own
-threshold. The run is ``tied`` when that estimate is ``high`` or ``medium`` and its value, interval
+threshold. Every race is converted to its 60-minute pace with the one ``b`` the caller passes for
+the whole read (F043 reference section 2 item 3): computed on read, so nothing saved changes when
+b moves. The run is ``tied`` when that estimate is ``high`` or ``medium`` and its value, interval
 ends and error are all finite (as ``GET /state`` judges ``estimate_not_finite``), ``threshold_low``
 when it is ``low`` (the value kept for display, never used), else ``no_threshold``. A naive
 ``start_time`` is refused naming the session, and an error from ``estimate`` propagates.
@@ -157,11 +159,13 @@ class RunThreshold:
 def run_thresholds(
     sessions: Iterable[Mapping[str, Any]],
     threshold_rows: Iterable[Mapping[str, Any]],
+    b: float,
     *,
     rules_version: int,
 ) -> dict[str, RunThreshold]:
     """Each computed current-rules run's ``RunThreshold``, by session id: the estimate over
-    ``threshold_rows`` at its start less 1 us (module docstring, "The tied week")."""
+    ``threshold_rows`` at its start less 1 us, every race converted with ``b`` (module docstring,
+    "The tied week")."""
     rows = list(threshold_rows)
     result: dict[str, RunThreshold] = {}
     for session in sessions:
@@ -174,7 +178,7 @@ def run_thresholds(
             raise ValueError(
                 f"session {session_id!r} start_time is naive ({session['start_time']!r}); its threshold cannot be read"
             )
-        estimate = threshold_pace.estimate(rows, start - _JUST_BEFORE, threshold_pace.POPULATION_B)
+        estimate = threshold_pace.estimate(rows, start - _JUST_BEFORE, b)
         numbers = (estimate.value, estimate.interval_low, estimate.interval_high, estimate.error)
         if estimate.unavailable is not None or not all(n is not None and math.isfinite(n) for n in numbers):
             result[session_id] = RunThreshold(NO_THRESHOLD, None, None)

@@ -589,6 +589,8 @@ def _run(result, session_id):
 
 AC2_START = datetime(2026, 1, 5, 7, 0, tzinfo=UTC)
 US = timedelta(microseconds=1)
+#: A fitted b the route would trust (F043 reference section 6): every call below converts with it.
+B = 1.0391
 
 
 def _race_row(session_id, start, pace, duration=1200):
@@ -618,9 +620,9 @@ def test_f038_ac2_the_threshold_is_the_estimate_at_start_less_1_us():
     # A race ending its start exactly 1 us before the run is inside the run's threshold.
     rows = [*_two_races(), _race_row("r3", AC2_START - US, 240.0)]
     sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
-    entry = run_thresholds(sessions, rows, rules_version=V2)["run"]
-    expected = estimate(rows, AC2_START - US, POPULATION_B)
-    without_r3 = estimate(rows, AC2_START - 2 * US, POPULATION_B)
+    entry = run_thresholds(sessions, rows, B, rules_version=V2)["run"]
+    expected = estimate(rows, AC2_START - US, B)
+    without_r3 = estimate(rows, AC2_START - 2 * US, B)
     print(
         f"[slice compared] T={entry.threshold_s_km!r} expected={expected.value!r} without_r3={without_r3.value!r}"
     )
@@ -628,12 +630,24 @@ def test_f038_ac2_the_threshold_is_the_estimate_at_start_less_1_us():
     assert entry.threshold_s_km != without_r3.value
 
 
+def test_run_thresholds_converts_every_race_with_the_b_it_is_given():
+    # 1200 s races: their 60-minute pace depends on b, so a run's threshold moves with it.
+    rows = _two_races()
+    sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
+    fitted = run_thresholds(sessions, rows, B, rules_version=V2)["run"]
+    population = run_thresholds(sessions, rows, POPULATION_B, rules_version=V2)["run"]
+    print(f"[slice compared] b={B}: {fitted.threshold_s_km!r}; b={POPULATION_B}: {population.threshold_s_km!r}")
+    assert fitted.threshold_s_km == estimate(rows, AC2_START - US, B).value
+    assert population.threshold_s_km == estimate(rows, AC2_START - US, POPULATION_B).value
+    assert fitted.threshold_s_km < population.threshold_s_km
+
+
 def test_f038_ac2_a_qualifying_race_is_not_in_its_own_threshold():
     rows = [*_two_races(), _race_row("run", AC2_START, 240.0)]
     sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
-    entry = run_thresholds(sessions, rows, rules_version=V2)["run"]
-    before = estimate(rows, AC2_START - US, POPULATION_B)
-    with_itself = estimate(rows, AC2_START, POPULATION_B)
+    entry = run_thresholds(sessions, rows, B, rules_version=V2)["run"]
+    before = estimate(rows, AC2_START - US, B)
+    with_itself = estimate(rows, AC2_START, B)
     print(
         f"[slice compared] T={entry.threshold_s_km!r} before={before.value!r} with_itself={with_itself.value!r}"
     )
@@ -650,10 +664,10 @@ def test_f038_ac2_a_non_finite_estimate_is_no_threshold():
     # estimate_not_finite judges it). A 60-minute race, so its 60-minute pace is the pace run (a
     # shorter one converts slower, past float range, and is excluded).
     rows = [_race_row("huge", AC2_START - timedelta(days=1), 1.75e308, duration=3600)]
-    result = estimate(rows, AC2_START - US, POPULATION_B)
+    result = estimate(rows, AC2_START - US, B)
     assert math.isfinite(result.value) and not math.isfinite(result.interval_high)
     sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
-    entry = run_thresholds(sessions, rows, rules_version=V2)["run"]
+    entry = run_thresholds(sessions, rows, B, rules_version=V2)["run"]
     assert entry == RunThreshold("no_threshold", None, None)
 
 
@@ -661,13 +675,13 @@ def test_run_thresholds_a_non_finite_error_alone_is_no_threshold(monkeypatch):
     # Real rows cannot give a non-finite error with a finite interval (error is sqrt(P) and the
     # interval's ends are z sqrt(P) from x), so the seam is patched: the real two-race estimate
     # with only its error replaced.
-    real = estimate(_two_races(), AC2_START - US, POPULATION_B)
+    real = estimate(_two_races(), AC2_START - US, B)
     assert real.confidence == "medium"
     for bad in (math.inf, math.nan):
         patched = dataclasses.replace(real, error=bad)
         monkeypatch.setattr(rw.threshold_pace, "estimate", lambda rows, as_of, b, p=patched: p)
         sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
-        entry = run_thresholds(sessions, _two_races(), rules_version=V2)["run"]
+        entry = run_thresholds(sessions, _two_races(), B, rules_version=V2)["run"]
         print(f"[slice compared] error={bad!r} value={patched.value!r} entry={entry}")
         assert all(math.isfinite(n) for n in (patched.value, patched.interval_low, patched.interval_high))
         assert entry == RunThreshold("no_threshold", None, None)
@@ -678,8 +692,8 @@ def test_run_thresholds_low_keeps_the_value_and_none_has_none():
         _session("late", (AC2_START + timedelta(days=60)).isoformat(), _v2([300.0])),
         _session("first", (AC2_START - timedelta(days=30)).isoformat(), _v2([300.0])),
     ]
-    entries = run_thresholds(sessions, _two_races(), rules_version=V2)
-    low = estimate(_two_races(), AC2_START + timedelta(days=60) - US, POPULATION_B)
+    entries = run_thresholds(sessions, _two_races(), B, rules_version=V2)
+    low = estimate(_two_races(), AC2_START + timedelta(days=60) - US, B)
     assert low.confidence == "low"
     assert entries["late"] == RunThreshold("threshold_low", low.value, "low")
     assert entries["first"] == RunThreshold("no_threshold", None, None)
@@ -692,20 +706,20 @@ def test_run_thresholds_skips_older_rules_and_non_computed_rows():
         _session("none", AC2_START.isoformat(), None),
         _session("now", AC2_START.isoformat(), _v2([300.0])),
     ]
-    assert set(run_thresholds(sessions, _two_races(), rules_version=V2)) == {"now"}
+    assert set(run_thresholds(sessions, _two_races(), B, rules_version=V2)) == {"now"}
 
 
 def test_run_thresholds_refuses_a_naive_start_time():
     sessions = [_session("naive", "2026-01-05T07:00:00", _v2([300.0]))]
     with pytest.raises(ValueError, match="naive"):
-        run_thresholds(sessions, _two_races(), rules_version=V2)
+        run_thresholds(sessions, _two_races(), B, rules_version=V2)
 
 
 def test_run_thresholds_lets_an_estimate_error_propagate():
     rows = [{**_race_row("bad", AC2_START - timedelta(days=1), 260.0), "start_time": "2026-01-04T07:00:00"}]
     sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
     with pytest.raises(ValueError, match="bad"):
-        run_thresholds(sessions, rows, rules_version=V2)
+        run_thresholds(sessions, rows, B, rules_version=V2)
 
 
 # -- the band (AC3)

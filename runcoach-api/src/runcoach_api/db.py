@@ -4213,15 +4213,23 @@ class ResponseInputs:
     returns them (every ``body`` None on a store without the table), the threshold rows as
     ``read_threshold_effort_rows`` returns them (empty when they could not be read), and
     ``threshold_error``, the message of the ordinary fault that stopped the threshold read, else
-    None."""
+    None; then the Riegel rows (``_read_riegel_races``; empty unless asked for, or when they could
+    not be read) and ``riegel_error``, the message of the ordinary fault that stopped that read,
+    else None."""
 
     sessions: list[dict]
     threshold_rows: list[dict]
     threshold_error: str | None
+    riegel_rows: list[dict] = dataclasses.field(default_factory=list)
+    riegel_error: str | None = None
 
 
 def read_response_inputs(
-    conn: sqlite3.Connection, first_utc: str, last_utc: str, workout_names: Sequence[str]
+    conn: sqlite3.Connection,
+    first_utc: str,
+    last_utc: str,
+    workout_names: Sequence[str],
+    make_needs_features: Callable[[list[sqlite3.Row]], Callable[[dict], bool]] | None = None,
 ) -> ResponseInputs:
     """The running sessions in the UTC window and the threshold rows ``GET /metrics/response``
     reads, as one snapshot (F038 reference section 2).
@@ -4235,7 +4243,16 @@ def read_response_inputs(
     transaction: the rows ``read_threshold_effort_rows`` returns (its unreadable list is not
     kept). A fault of the store itself (``_is_store_fault``) propagates; any other ``Exception``
     is carried as ``threshold_error`` (its message, else its type's name) with no threshold rows.
-    A failing SELECT does not end a deferred transaction, so both halves read one snapshot."""
+    A failing SELECT does not end a deferred transaction, so every half reads one snapshot.
+
+    ``make_needs_features`` (F043 reference section 2 item 3) asks for the Riegel half, the b the
+    tied band converts races with: ``None``, the default, reads none. Given, and the threshold half
+    read, it runs third in the same transaction as ``read_state_inputs`` reads b:
+    ``read_session_load_rows``, then the caller's factory on those rows, which returns the Riegel
+    predicate, then ``_read_riegel_races``, each race's F013 features computed at most once and
+    shared with the threshold half. A store fault propagates; any other ``Exception`` (the factory's
+    included) is carried as ``riegel_error`` with no Riegel rows, so the caller falls back to the
+    population b."""
     conn.execute("BEGIN")
     try:
         try:
@@ -4246,16 +4263,29 @@ def read_response_inputs(
             sessions = _response_sessions_without_table(conn, first_utc, last_utc)
         threshold_rows: list[dict] = []
         threshold_error: str | None = None
+        features_by_session: dict[str, dict | None] = {}
+        named: set[str] = set()
         try:
-            threshold_rows, _unreadable, _named = _threshold_effort_rows_in(conn, workout_names, {})
+            threshold_rows, _unreadable, named = _threshold_effort_rows_in(conn, workout_names, features_by_session)
         except Exception as exc:
             if _is_store_fault(exc):
                 raise
             threshold_rows = []
             threshold_error = str(exc) or type(exc).__name__
+        riegel_rows: list[dict] = []
+        riegel_error: str | None = None
+        if make_needs_features is not None and threshold_error is None:
+            try:
+                needs_features = make_needs_features(read_session_load_rows(conn))
+                riegel_rows = _read_riegel_races(conn, named, needs_features, features_by_session)
+            except Exception as exc:
+                if _is_store_fault(exc):
+                    raise
+                riegel_rows = []
+                riegel_error = str(exc) or type(exc).__name__
     finally:
         conn.rollback()
-    return ResponseInputs(sessions, threshold_rows, threshold_error)
+    return ResponseInputs(sessions, threshold_rows, threshold_error, riegel_rows, riegel_error)
 
 
 def _response_body_or_text(text: str | None):

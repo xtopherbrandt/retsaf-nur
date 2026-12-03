@@ -52,7 +52,7 @@ from runcoach_api import db, main
 from runcoach_api.config import AppConfig
 from runcoach_api.ingestion.mapping import derive_session_id
 from runcoach_api.main import app
-from runcoach_api.metrics import steady_response
+from runcoach_api.metrics import steady_response, threshold_pace
 from runcoach_api.models import Context, Record, Session
 
 TESTS = Path(__file__).parent
@@ -232,11 +232,33 @@ def _ac2_store(client: TestClient) -> tuple[str, str, str, str]:
 # ---------------------------------------------------------------------------
 
 
-def test_ac2_a_runs_threshold_equals_state_at_the_instant_before_it(client: TestClient) -> None:
+def test_ac2_a_runs_threshold_equals_state_at_the_instant_before_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _race_1, _race_2, run, start = _ac2_store(client)
+    route_b: list[float] = []
+    real_b = main._response_b
+
+    def spy(*args, **kwargs):
+        route_b.append(real_b(*args, **kwargs))
+        return route_b[-1]
+
+    monkeypatch.setattr(main, "_response_b", spy)
     reply = _response(client)
     served = _run(reply, run)
     _body, entry = _state(client, _just_before(start))
+    # The threshold is the estimate just before the run with the route's own b (F043 AC7); the
+    # races are 60 minutes long, so GET /state agrees whatever b either read uses.
+    (b,) = route_b
+    conn = db.get_connection()
+    try:
+        rows, _unreadable = db.read_threshold_effort_rows(conn, [])
+    finally:
+        conn.close()
+    expected = threshold_pace.estimate(rows, _just_before(start), b)
+    print(f"  [slice compared] route b {b!r}: served {served['threshold_s_km']!r} estimate {expected.value!r}")
+    assert served["threshold_s_km"] == expected.value
+    assert served["threshold_confidence"] == expected.confidence
 
     assert entry["estimate"] is not None
     assert entry["estimate"]["confidence"] in ("medium", "high")

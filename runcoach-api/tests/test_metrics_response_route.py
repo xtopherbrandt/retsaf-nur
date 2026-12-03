@@ -1145,7 +1145,10 @@ def test_the_route_is_implemented_in_the_contract() -> None:
             "Each week's tied is the same reading on a band tied to threshold pace",
             "served beside the fixed band in tied_band",
             "the error's message once in tied_unavailable",
-            "recomputes the session features of every threshold workout and every 20-60 minute race",
+            # F043: races of 20 minutes to 2 hours, converted with one b per read; no b served.
+            "recomputes the session features of every threshold workout and every race the threshold or b reads",
+            "converts every race of 20 minutes to 2 hours to its 60-minute pace with one b for the whole read",
+            "serves no b field",
         ):
             assert phrase in flat.replace("``", ""), (label, phrase)
     for label, document in (("contract", op), ("served", served)):
