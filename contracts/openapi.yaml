@@ -2553,7 +2553,7 @@ components:
         every read (F032 reference sections 2 and 6). `status` is derived on read and never stored:
         `completed` when the race date is before the local date of the instant the projection is
         for, else `active`; a goal replaced by a later setGoal is never served.
-      required: [id, race, target_time_s, status, created_at, target, course_carried]
+      required: [id, race, target_time_s, status, created_at, target, course_carried, course_missing]
       properties:
         id: { type: string, description: "The stored row's id, as a string." }
         race: { $ref: "#/components/schemas/GoalRace" }
@@ -2564,6 +2564,7 @@ components:
           allOf: [{ $ref: "#/components/schemas/PaceTarget" }]
           description: "The projection at the instant used (`as_of`, else now); not stored."
         course_carried: { type: boolean, nullable: true, description: "On a setGoal re-set: true when the old goal's course was kept (the same race date and distance), false when it was dropped; null when the old goal had no course, and on every other operation." }
+        course_missing: { type: string, nullable: true, description: "The stored course id when no stored course has it (the projection is then flat and `target.course` null); a same-race setGoal re-set keeps it. Null on every other path." }
 
     GoalContractInput:
       type: object

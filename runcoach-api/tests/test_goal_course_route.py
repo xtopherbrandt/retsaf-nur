@@ -812,3 +812,101 @@ def test_goal_course_operations_match_the_contract(client: TestClient) -> None:
     broken = dict(attached, target=dict(attached["target"], course=dict(attached["target"]["course"])))
     broken["target"]["course"].pop("d_eq_m")
     assert contract_validate.validate(contract, ref, broken) != []
+
+
+# ---------------------------------------------------------------------------
+# course_missing: a goal whose stored course_id has no courses row
+# ---------------------------------------------------------------------------
+
+
+def _drop_course_row(course_id: str) -> None:
+    """Delete the ``courses`` row on a db connection, as a store restored without it would hold."""
+    conn = db_module.get_connection()
+    try:
+        conn.execute("DELETE FROM courses WHERE id=?", (course_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _goal_on_a_missing_course(client: TestClient) -> str:
+    seed._races(client, *E2)
+    course = _course(client, "C1")
+    _put_goal(client)
+    _attach(client, course["id"])
+    _drop_course_row(course["id"])
+    return course["id"]
+
+
+def test_get_goal_names_a_missing_course(client: TestClient) -> None:
+    """The active goal's ``course_id`` has no ``courses`` row: ``GET /goal`` is 200 with
+    ``course_missing`` the stored id, ``target.course`` null, ``flat_course`` first, and the projected
+    time of the same goal with no course (a preview without ``course_id``)."""
+    course_id = _goal_on_a_missing_course(client)
+    got = _get(client)
+    flat = _preview(client)
+    print(f"  missing {got['course_missing']!r}, course {got['target']['course']}, time {got['target']['projected_time_s']}")
+    assert got["course_missing"] == course_id
+    assert got["target"]["course"] is None
+    assert got["target"]["assumptions"][0] == "flat_course"
+    assert got["target"]["projected_time_s"] == flat["projected_time_s"]
+    assert got["target"]["projected_time_s"]["value"] == pytest.approx(FLAT_HALF, abs=TIME)
+    assert [row["course_id"] for row in _goal_rows()] == [course_id]
+
+
+def test_reset_same_race_keeps_the_missing_link(client: TestClient) -> None:
+    """A same-race re-set of that goal keeps the dangling link (ruling 2026-12-03): ``course_carried``
+    true, ``course_missing`` the id, and the new row's ``course_id`` the same id."""
+    course_id = _goal_on_a_missing_course(client)
+    reset = _put_goal(client, target=5500.0)
+    rows = _goal_rows()
+    print(f"  carried {reset['course_carried']}, missing {reset['course_missing']!r}, rows {[r['course_id'] for r in rows]}")
+    assert reset["course_carried"] is True
+    assert reset["course_missing"] == course_id
+    assert reset["target"]["course"] is None
+    assert reset["target"]["assumptions"][0] == "flat_course"
+    assert [row["course_id"] for row in rows] == [course_id, course_id]
+    assert rows[-1]["superseded_at"] is None
+    assert _get(client)["course_missing"] == course_id
+
+
+def test_reset_new_race_clears_course_missing(client: TestClient) -> None:
+    """A re-set of that goal with a new date drops the link: ``course_carried`` false,
+    ``course_missing`` null, the new row without a course."""
+    _goal_on_a_missing_course(client)
+    later = (NOW + timedelta(days=30)).date().isoformat()
+    reset = _put_goal(client, race_date=later)
+    print(f"  carried {reset['course_carried']}, missing {reset['course_missing']!r}")
+    assert reset["course_carried"] is False
+    assert reset["course_missing"] is None
+    assert _goal_rows()[-1]["course_id"] is None
+    assert _get(client)["course_missing"] is None
+
+
+def test_course_missing_is_null_on_every_other_path(client: TestClient) -> None:
+    """With a course present, or none, ``course_missing`` is null on ``GET /goal``, ``PUT /goal``,
+    ``PUT /goal/course`` and ``DELETE /goal/course``; detaching a missing course clears it too."""
+    seed._races(client, *E2)
+    course = _course(client, "C1")
+    seen: dict[str, object] = {}
+    seen["PUT /goal, no course"] = _put_goal(client)["course_missing"]
+    seen["GET /goal, no course"] = _get(client)["course_missing"]
+    seen["PUT /goal/course"] = _attach(client, course["id"])["course_missing"]
+    seen["GET /goal, present course"] = _get(client)["course_missing"]
+    seen["PUT /goal, present course kept"] = _put_goal(client, target=5500.0)["course_missing"]
+    response = client.delete("/goal/course")
+    assert response.status_code == 200, response.text
+    seen["DELETE /goal/course"] = response.json()["course_missing"]
+    response = client.delete("/goal/course")
+    assert response.status_code == 200, response.text
+    seen["DELETE /goal/course, no course"] = response.json()["course_missing"]
+    _attach(client, course["id"])
+    _drop_course_row(course["id"])
+    assert _get(client)["course_missing"] == course["id"]
+    response = client.delete("/goal/course")
+    assert response.status_code == 200, response.text
+    seen["DELETE /goal/course, missing course"] = response.json()["course_missing"]
+    seen["GET /goal after the detach"] = _get(client)["course_missing"]
+    for label, value in seen.items():
+        print(f"  {label}: {value!r}")
+    assert all(value is None for value in seen.values()), seen

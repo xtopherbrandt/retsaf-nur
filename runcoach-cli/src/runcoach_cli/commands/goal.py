@@ -14,7 +14,9 @@ FILE.gpx | --run DATE|ID | --course-id ID]`` previews on one (a file or run is a
 preview stores a course). ``runcoach goal set`` reads the goal before the set and, from the served
 ``course_carried``, prints ``course kept: <name>`` or ``course dropped: <name> (a different race)``
 last. ``runcoach goal`` and ``preview`` print ``course.course_line`` under the head when the body
-carries a course; the ``--run`` resolver and the refusals are ``course``'s.
+carries a course; a goal whose ``course_missing`` names a course the store does not hold prints
+"Course missing: <id> ..." there instead, and ``goal set`` then prints ``course missing: <id> (not in
+the store; the projection is flat)`` last. The ``--run`` resolver and the refusals are ``course``'s.
 
 ``<distance>`` is case-insensitive: ``5k``, ``10k``, ``half``, ``marathon`` (5000, 10000, 21097.5,
 42195 m) or a positive decimal number with ``km``, ``m`` or ``mi``, a space allowed between them
@@ -409,6 +411,14 @@ def _without(row: dict) -> str:
     )
 
 
+def _course_missing_line(course_id: str) -> str:
+    """Line 2 of a goal whose ``course_missing`` names a course the store does not hold."""
+    return (
+        f"Course missing: {_printable(course_id)} is not in the store; the projection is flat "
+        "(runcoach goal course --clear detaches it)"
+    )
+
+
 def _unavailable_line(reason: Any) -> str:
     words = UNAVAILABLE_WORDS[reason] if reason in UNAVAILABLE_WORDS else _string(reason, "unavailable")
     return f"Projection unavailable: {words}"
@@ -541,6 +551,11 @@ def _print(
             if not isinstance(body, dict):
                 raise ValueError("the body is not an object")
             lines = render(word, body["target"], body["status"], dated)
+            # A goal whose course is not in the store (``course_missing``) says so under the head; a
+            # body from before ``course_missing`` carries no key and prints as it did.
+            missing = body.get("course_missing")
+            if isinstance(missing, str):
+                lines.insert(1, _course_missing_line(missing))
         else:
             lines = render(word, body, dated=dated)
     except (json.JSONDecodeError, KeyError, TypeError, ValueError, ZoneInfoNotFoundError, OverflowError, OSError) as exc:
@@ -606,9 +621,10 @@ def set_goal(
     """Set the goal race (PUT /goal) and print it with its projected finish.
 
     A goal re-set with the same date and distance keeps its course, else drops it: the API says
-    which (``course_carried``) and the last line prints ``course kept: <name>`` or
-    ``course dropped: <name> (a different race)``. The response does not name a dropped course, so
-    the goal is read (GET /goal) before the set for its course's name.
+    which (course_carried) and the last line prints "course kept: <name>" or
+    "course dropped: <name> (a different race)". A kept course that is not in the store prints
+    "course missing: <id> (not in the store; the projection is flat)". The response does not name a
+    dropped course, so the goal is read (GET /goal) before the set for its course's name.
     """
     metres = parse_distance(distance)
     seconds = None if time is None else parse_time(time)
@@ -619,7 +635,10 @@ def set_goal(
     before = _course_name(_request(cfg, lambda: get_goal(cfg.api_url, None)))
     served = _print(_request(cfg, lambda: put_goal(cfg.api_url, body)), "Goal", contract=True)
     carried = served.get("course_carried")
-    if carried is True:
+    missing = served.get("course_missing")
+    if carried is True and isinstance(missing, str):
+        _write_utf8(f"course missing: {_printable(missing)} (not in the store; the projection is flat)")
+    elif carried is True:
         course = served["target"].get("course")
         kept = before if not isinstance(course, dict) or not isinstance(course.get("name"), str) else course["name"]
         _write_utf8(f"course kept: {_printable(str(kept))}")

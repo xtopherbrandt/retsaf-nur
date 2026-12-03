@@ -2642,10 +2642,13 @@ def _goal_contract(
     target: PaceTarget,
     reference_date: datetime.date,
     course_carried: bool | None = None,
+    course: dict | None = None,
 ) -> GoalContract:
     """The served goal: the row's id as a string, ``completed`` when the race date is before
     ``reference_date`` (the local date of the instant the projection is for), else ``active``;
-    ``course_carried`` as ``PUT /goal`` decided it, null on every other route."""
+    ``course_carried`` as ``PUT /goal`` decided it, null on every other route; ``course_missing``
+    the row's ``course_id`` when ``course`` (the courses row the projection read) is None, else
+    null."""
     completed = datetime.date.fromisoformat(row["race_date"]) < reference_date
     return GoalContract(
         id=str(row["id"]),
@@ -2655,6 +2658,7 @@ def _goal_contract(
         created_at=row["created_at"],
         target=target,
         course_carried=course_carried,
+        course_missing=row["course_id"] if row["course_id"] is not None and course is None else None,
     )
 
 
@@ -2677,7 +2681,9 @@ def set_goal(body: GoalContractInput) -> GoalContract:
     The course (F042 reference section 5): the snapshot reads the active goal and its course; the
     course carries over when ``race.date`` and ``race.distance_m`` both equal the active goal's
     (``course_carried`` true, the projection on the course), else it is dropped (false); null when
-    the old goal had none. The write re-reads the active row; when it is no longer the row the
+    the old goal had none. A carried ``course_id`` with no ``courses`` row is kept on the new row
+    (a restored store gets its hills back), projected flat and named by ``course_missing``. The
+    write re-reads the active row; when it is no longer the row the
     snapshot read, or its course is no longer the course the snapshot read (a ``PUT`` or ``DELETE
     /goal/course`` meanwhile), 409 ``goal_changed`` and nothing is stored.
     """
@@ -2719,7 +2725,7 @@ def set_goal(body: GoalContractInput) -> GoalContract:
             raise HTTPException(409, "goal_changed") from None
     finally:
         conn.close()
-    return _goal_contract(row, race, target, today, course_carried)
+    return _goal_contract(row, race, target, today, course_carried, course)
 
 
 @app.get(
@@ -2739,7 +2745,8 @@ def get_goal(as_of: str | None = Query(None)) -> GoalContract:
     ``completed`` when the race date is before the local date of that instant in
     ``athlete_timezone``, derived here and never written; a completed goal still serves its
     projection. No active row: 404 ``{"detail": "no_goal"}``. With a course attached (F042), the
-    projection is read on it and ``target.course`` serves it. Nothing is written.
+    projection is read on it and ``target.course`` serves it; a ``course_id`` with no ``courses`` row
+    is projected flat and named by ``course_missing``. Nothing is written.
     """
     config = db._load_config_cached()
     zone = ZoneInfo(config.athlete_timezone)
@@ -2759,7 +2766,7 @@ def get_goal(as_of: str | None = Query(None)) -> GoalContract:
         )
     finally:
         conn.close()
-    return _goal_contract(row, race, target, reference_date)
+    return _goal_contract(row, race, target, reference_date, course=course)
 
 
 # ---------------------------------------------------------------------------
@@ -3036,7 +3043,7 @@ def _set_course(course_id: str | None) -> GoalContract:
             raise HTTPException(409, "goal_changed") from None
     finally:
         conn.close()
-    return _goal_contract(stored, race, target, today)
+    return _goal_contract(stored, race, target, today, course=course)
 
 
 @app.put(

@@ -2924,6 +2924,10 @@ class GoalContract(BaseModel):
         description="On a `PUT /goal` re-set: true when the old goal's course was kept (the same race date and "
         "distance), false when it was dropped; null when the old goal had no course, and on every other route."
     )
+    course_missing: str | None = Field(
+        description="The stored `course_id` when no stored course has it (the projection is then flat and "
+        "`target.course` null); a same-race re-set keeps it. Null on every other path."
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -7,6 +7,17 @@ stored run courses keep their names. A run named "Run" on 2026-06-06 (the day in
 `athlete_timezone`) is now stored as "2026-06-06 Run", so `runcoach course` and `goal set`'s "course kept"
 line tell runs apart; a run with no name is named by its date alone.
 
+`GET /goal` and `PUT /goal` serve `course_missing`: the goal's stored course id when the store holds
+no course with that id (a store restored from a copy taken before the course was added), else null.
+Such a goal is projected flat, as before, and now says so: `runcoach goal` prints `Course missing: <id>
+is not in the store; the projection is flat (runcoach goal course --clear detaches it)` under the
+head. A `goal set` with the same race date and distance keeps the link, so a store that gets the
+course back gets its hills back, and prints `course missing: <id> (not in the store; the projection
+is flat)` last instead of `course kept: None`; a new date or distance drops it. `PUT` and `DELETE
+/goal/course` serve `course_missing` null. The field is added to the contract's `GoalContract` as a
+required, nullable field; `info.version` is unchanged. `runcoach goal set --help` no longer shows
+RST double backticks.
+
 ## 2026-11-29 through 2026-11-30 — Sprint 032: A goal race's course, the response-rules pin, and the build-up report's leftovers
 
 `runcoach buildups`: a resting-HR window with no stored reading at all now prints

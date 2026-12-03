@@ -357,6 +357,7 @@ def _goal_contract(target: dict, status: str = "active") -> dict:
         "created_at": "2026-10-14T12:00:00Z",
         "target": target,
         "course_carried": None,
+        "course_missing": None,
     }
 
 

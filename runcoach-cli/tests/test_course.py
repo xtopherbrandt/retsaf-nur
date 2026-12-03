@@ -570,3 +570,86 @@ def test_api_without_courses_exits_1(install_mock_client, tmp_path: Path) -> Non
         assert OLDER_API in result.stderr, (args, result.stderr)
         assert result.stdout == "", (args, result.stdout)
         assert "Traceback" not in result.output
+
+
+
+# ---------------------------------------------------------------------------
+# course_missing: the goal's course is not in the store
+# ---------------------------------------------------------------------------
+
+MISSING_LINE = "Course missing: c1 is not in the store; the projection is flat (runcoach goal course --clear detaches it)"
+SET_MISSING_LINE = "course missing: c1 (not in the store; the projection is flat)"
+
+
+def _missing(course_carried: bool | None = None) -> dict[str, Any]:
+    """``FITTED`` (flat, ``target.course`` null) on a goal whose ``course_id`` c1 has no stored course."""
+    body = _contract_with(FITTED, course_carried=course_carried)
+    body["course_missing"] = "c1"
+    return body
+
+
+def test_goal_shows_the_course_missing_line(install_mock_client) -> None:
+    """``runcoach goal`` on a goal whose course is not in the store: line 2 says so and names the way
+    to detach it; the flat projection's lines follow unchanged. A null ``course_missing`` adds no line."""
+    api, result = _invoke(install_mock_client, {"GET /goal": httpx.Response(200, json=_missing())}, ["goal"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [HEAD, MISSING_LINE, *FITTED_LINES]
+
+    absent = _contract_with(FITTED)
+    absent["course_missing"] = None
+    api, result = _invoke(install_mock_client, {"GET /goal": httpx.Response(200, json=absent)}, ["goal"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [HEAD, *FITTED_LINES]
+
+
+def test_goal_set_prints_course_missing_not_none(install_mock_client) -> None:
+    """``goal set`` re-setting the same race on a goal whose course is not in the store: the API keeps
+    the link (``course_carried`` true, ``course_missing`` c1) and the last line names it as missing,
+    never "course kept: None"."""
+    before = httpx.Response(200, json=_missing())
+    after = httpx.Response(200, json=_missing(course_carried=True))
+    api, result = _invoke(
+        install_mock_client,
+        {"GET /goal": before, "PUT /goal": after},
+        ["goal", "set", "half", "--date", "2027-04-11", "--time", "1:31:40"],
+    )
+    assert result.exit_code == 0, result.output
+    assert api.calls == ["GET /goal", "PUT /goal"]
+    assert result.stdout.splitlines() == [HEAD, MISSING_LINE, *FITTED_LINES, SET_MISSING_LINE]
+    assert "course kept" not in result.stdout and "None" not in result.stdout
+
+
+def test_an_older_body_without_course_missing_prints(install_mock_client) -> None:
+    """A body from an API before ``course_missing`` (no key at all) prints as before: on ``goal``,
+    and on ``goal set`` whether the course was kept or dropped."""
+    older = _contract_with(_on_course(_course()))
+    assert "course_missing" not in older
+    api, result = _invoke(install_mock_client, {"GET /goal": httpx.Response(200, json=older)}, ["goal"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == C1_GOAL_LINES
+
+    kept = _contract_with(_on_course(_course()), course_carried=True)
+    api, result = _invoke(
+        install_mock_client,
+        {"GET /goal": httpx.Response(200, json=older), "PUT /goal": httpx.Response(200, json=kept)},
+        ["goal", "set", "half", "--date", "2027-04-11", "--time", "1:31:40"],
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [*C1_GOAL_LINES, "course kept: C1"]
+
+    dropped = _contract_with(FITTED, course_carried=False)
+    api, result = _invoke(
+        install_mock_client,
+        {"GET /goal": httpx.Response(200, json=older), "PUT /goal": httpx.Response(200, json=dropped)},
+        ["goal", "set", "half", "--date", "2027-05-02"],
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [HEAD, *FITTED_LINES, "course dropped: C1 (a different race)"]
+
+
+def test_goal_set_help_has_no_rst_backticks() -> None:
+    """``runcoach goal set --help`` prints its docstring without RST double backticks."""
+    result = runner.invoke(app, ["goal", "set", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "course_carried" in result.output
+    assert "``" not in result.output
