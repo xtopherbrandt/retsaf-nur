@@ -138,8 +138,8 @@ def test_course_add_run_late_evening_against_app(
     assert result.exit_code == 0, result.output
     [stored] = client.get("/courses").json()
     print(f"  served course {stored}")
-    assert stored["source"] == "run" and stored["source_session_id"] == late and stored["name"] == "Late half"
-    assert result.stdout.splitlines()[0].startswith(f"Added course {stored['id']}  Late half (run): 21.00 km, ")
+    assert stored["source"] == "run" and stored["source_session_id"] == late and stored["name"] == "2026-06-06 Late half"
+    assert result.stdout.splitlines()[0].startswith(f"Added course {stored['id']}  2026-06-06 Late half (run): 21.00 km, ")
 
     # A minute later, so "newest first" is decided by created_at and not by the random id that
     # breaks a tie.
@@ -158,6 +158,10 @@ def test_course_add_run_late_evening_against_app(
     listed = _run("course")
     assert listed.exit_code == 0, listed.output
     assert [line.split("  ")[0] for line in listed.stdout.splitlines()] == [c["id"] for c in courses]
+    # The run course added with no name lists under the run's local date (2026-06-06, not the UTC
+    # day 2026-06-07) and its name; the named one under the name given.
+    assert listed.stdout.splitlines()[1].startswith(f"{stored['id']}  2026-06-06 Late half (run): 21.00 km, ")
+    assert listed.stdout.splitlines()[0].startswith(f"{courses[0]['id']}  Morning (run): ")
     assert _no_network == []
 
 
@@ -177,7 +181,7 @@ def test_goal_course_kept_and_dropped_against_app(
     body = client.get("/goal").json()
     course = body["target"]["course"]
     print(f"  served course {course}")
-    assert course is not None and course["name"] == "Late half"
+    assert course is not None and course["name"] == "2026-06-06 Late half"
     assert body["target"]["assumptions"][0] == "hills_by_grade_only"
     shown = _run("goal")
     assert shown.exit_code == 0, shown.output
@@ -185,20 +189,41 @@ def test_goal_course_kept_and_dropped_against_app(
 
     kept = _run("goal", "set", "half", "--date", RACE_DATE, "--time", "1:32:00")
     assert kept.exit_code == 0, kept.output
-    assert kept.stdout.splitlines()[-1] == "course kept: Late half"
+    assert kept.stdout.splitlines()[-1] == "course kept: 2026-06-06 Late half"
     assert client.get("/goal").json()["target"]["course"]["course_id"] == course["course_id"]
 
     dropped = _run("goal", "set", "half", "--date", "2027-05-02", "--time", "1:32:00")
     assert dropped.exit_code == 0, dropped.output
-    assert dropped.stdout.splitlines()[-1] == "course dropped: Late half (a different race)"
+    assert dropped.stdout.splitlines()[-1] == "course dropped: 2026-06-06 Late half (a different race)"
     assert client.get("/goal").json()["target"]["course"] is None
 
     attached = _run("goal", "course", "--course-id", course["course_id"])
     assert attached.exit_code == 0, attached.output
-    assert attached.stdout.splitlines()[1].startswith("Course Late half (run): ")
+    assert attached.stdout.splitlines()[1].startswith("Course 2026-06-06 Late half (run): ")
     cleared = _run("goal", "course", "--clear")
     assert cleared.exit_code == 0, cleared.output
     assert not cleared.stdout.splitlines()[1].startswith("Course ")
     assert client.get("/goal").json()["target"]["course"] is None
     assert late in {c["source_session_id"] for c in client.get("/courses").json()}
+    assert _no_network == []
+
+
+def test_goal_set_prints_the_dated_course_name(
+    cli_against_app: TestClient, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch, _no_network: list[Any]
+) -> None:
+    """A run course attached with ``goal course --run DATE`` and no name carries the run's local
+    date; a ``goal set`` re-set of the same race date and distance names it so on its last line."""
+    client = cli_against_app
+    _seed(client, isolated_data_dir, monkeypatch)
+
+    result = _run("goal", "set", "half", "--date", RACE_DATE, "--time", "1:31:40")
+    assert result.exit_code == 0, result.output
+    result = _run("goal", "course", "--run", "2026-06-06")
+    assert result.exit_code == 0, result.output
+    assert client.get("/goal").json()["target"]["course"]["name"] == "2026-06-06 Late half"
+
+    kept = _run("goal", "set", "half", "--date", RACE_DATE, "--time", "1:32:00")
+    print(f"  {kept.stdout.splitlines()[-1]!r}")
+    assert kept.exit_code == 0, kept.output
+    assert kept.stdout.splitlines()[-1] == "course kept: 2026-06-06 Late half"
     assert _no_network == []

@@ -3439,4 +3439,8 @@ class CourseFromRunInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     session_id: str = Field(min_length=1)
-    name: str | None = Field(None, max_length=200, description="The course's name; null takes the run's name.")
+    name: str | None = Field(
+        None,
+        max_length=200,
+        description="The course's name; null takes the run's local date and its name (the date alone for a run with none).",
+    )

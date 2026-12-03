@@ -68,7 +68,7 @@ OLDER_API = (
 NO_COURSES_LINE = "No courses. Add one with runcoach course add FILE.gpx or --run DATE|ID."
 GOAL_CHANGED_WORDS = "the goal changed while this ran; nothing was stored, run it again"
 RUN_HELP = "A run as the course: its local date YYYY-MM-DD (the API applies the athlete's timezone) or its session ID."
-NAME_HELP = "The course's name; absent, the file's or the run's own."
+NAME_HELP = "The course's name; absent, the file's, or for a run its local date and name."
 
 # One day's sessions fit one page; a page of 200 is the API's largest.
 PAGE_SIZE = 200

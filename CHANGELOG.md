@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+A run course added without a name is named by the run's local date and name;
+stored run courses keep their names. A run named "Run" on 2026-06-06 (the day in
+`athlete_timezone`) is now stored as "2026-06-06 Run", so `runcoach course` and `goal set`'s "course kept"
+line tell runs apart; a run with no name is named by its date alone.
+
 ## 2026-11-29 through 2026-11-30 — Sprint 032: A goal race's course, the response-rules pin, and the build-up report's leftovers
 
 `runcoach buildups`: a resting-HR window with no stored reading at all now prints

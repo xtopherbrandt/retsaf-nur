@@ -2894,6 +2894,14 @@ def add_course(
     return _store_course(row, response)
 
 
+def _run_course_default_name(session_id: str, run_name: str | None, start_time: str) -> str:
+    """A run course's name when none is given: the run's local date in ``athlete_timezone``, bucketed
+    as ``GET /sessions?on=`` buckets it, then the run's name, or the date alone for a run with none."""
+    zone = ZoneInfo(db._load_config_cached().athlete_timezone)
+    day, _instant = hrv_trend.local_day(session_id, start_time, zone)
+    return f"{day.isoformat()} {run_name}" if run_name else day.isoformat()
+
+
 @app.post(
     "/courses/from-run",
     response_model=Course,
@@ -2916,8 +2924,10 @@ def add_course_from_run(body: CourseFromRunInput, response: Response) -> Course:
     figures are the run's features: ``length_m`` its distance, ``hill_ratio`` = ``avg_pace /
     gap_avg_pace``, climb and descent its total ascent and descent, ``clamped_fraction`` its
     ``grade_clamped_fraction``, ``interpolated_fraction`` 0. The course holds the run's id in
-    ``source_session_id``: deleting the run leaves it. The name is ``name``, else the run's, else
-    its id. 201 for a new course, 200 with the stored one (its first name) for the same run again.
+    ``source_session_id``: deleting the run leaves it. The name is ``name`` as given, else the run's
+    local date in ``athlete_timezone`` and its name (``"2026-06-06 Late half"``), the date alone when
+    the run has no name. 201 for a new course, 200 with the stored one (its first name) for the same
+    run again.
     """
     conn = db.get_connection()
     try:
@@ -2944,14 +2954,14 @@ def add_course_from_run(body: CourseFromRunInput, response: Response) -> Course:
         if too_long is not None:
             raise _course_refused(too_long.code, too_long.detail)
         points = db.read_course_run_points(conn, body.session_id)
-        run_name = db.read_session_names(conn, [body.session_id]).get(body.session_id)
+        run_name, start_time = db.read_session_name_and_start(conn, body.session_id)
     finally:
         conn.close()
     values = {key: feature["value"] for key, feature in features["features"].items()}
     grid = _run_grid(points)
     net = 0.0 if grid is None else grid.elevation_m[-1] - grid.elevation_m[0]
     row = {
-        "name": body.name or run_name or body.session_id,
+        "name": body.name or _run_course_default_name(body.session_id, run_name, start_time),
         "source": "run",
         "source_session_id": body.session_id,
         "sha256": None,

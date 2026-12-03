@@ -2008,7 +2008,9 @@ paths:
         grade_clamped_fraction, interpolated_fraction 0, and its distance and stored altitude
         (with lat and lon when present) resampled to the 5 m grid as the stored profile. The
         course holds the run's id in source_session_id; deleting or re-importing the run
-        leaves it. `name` null takes the run's name, else its id. 201 with the Course; 200
+        leaves it. `name` null takes the run's local date in athlete_timezone (as
+        `GET /sessions?on=` buckets it) and its name, as "2026-06-06 Late half", or the date
+        alone for a run with no name; a given name is kept as given. 201 with the Course; 200
         with the stored one (its first name kept) for the same run again. 404
         `{"detail": "session_not_found"}` for an unknown session; 422
         `{"detail": {"code", "message", ...}}` with code `course_session_not_running` (with
@@ -5529,4 +5531,4 @@ components:
       additionalProperties: false
       properties:
         session_id: { type: string, minLength: 1 }
-        name: { type: string, nullable: true, maxLength: 200, description: "The course's name; null takes the run's name." }
+        name: { type: string, nullable: true, maxLength: 200, description: "The course's name; null takes the run's local date and its name (the date alone for a run with none)." }

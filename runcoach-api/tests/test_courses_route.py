@@ -60,6 +60,7 @@ def _load_by_path(name: str, path: Path):
 oracle = _load_by_path("course_oracle", HERE / "support" / "course_oracle.py")
 contract_validate = _load_by_path("contract_validate", HERE / "support" / "contract_validate.py")
 contract_walk = _load_by_path("contract_walk", HERE / "support" / "contract_walk.py")
+goal_seed = _load_by_path("goal_seed", HERE / "support" / "goal_seed.py")
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 HALF = oracle.HALF_D
@@ -553,7 +554,7 @@ def test_from_run_serves_the_runs_figures(client: TestClient) -> None:
     body = response.json()
     assert set(body) == COURSE_FIELDS
     assert body["source"] == "run" and body["source_session_id"] == session_id
-    assert body["name"] == "Hill loop"
+    assert body["name"] == "2026-11-01 Hill loop"
     assert body["length_m"] == f["distance_m"]
     assert body["hill_ratio"] == f["avg_pace_s_per_km"] / f["gap_avg_pace_s_per_km"]
     assert body["hill_ratio"] > 1.001  # the hill is priced, not a flat ratio
@@ -595,6 +596,73 @@ def test_from_run_twice_is_200_with_the_first_name(client: TestClient) -> None:
     assert first.status_code == 201 and second.status_code == 200
     assert second.json() == first.json()
     assert second.json()["name"] == "Hill course"
+    assert _course_count() == 1
+
+
+# 23:30 on 2026-06-06 in Vancouver (PDT, UTC-7) is 06:30 on 2026-06-07 in UTC: a name dated by the
+# UTC day would read 2026-06-07.
+LATE_RUN = datetime(2026, 6, 7, 6, 30, tzinfo=UTC)
+
+
+def _late_half(isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The store served under America/Vancouver, holding the flat 21 km run "Late half" at 23:30
+    local time on 2026-06-06."""
+    goal_seed._install_zone(isolated_data_dir, monkeypatch, "America/Vancouver")
+    return goal_seed._store(LATE_RUN, 21000.0, 5600.0, name="Late half")
+
+
+def test_run_course_default_name_is_local_date_and_run_name(
+    client: TestClient, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run added with no name is named ``"<local date> <run name>"``, the date the run's day in
+    ``athlete_timezone``, not its UTC day."""
+    session_id = _late_half(isolated_data_dir, monkeypatch)
+    response = _from_run(client, session_id)
+    print(f"  {response.status_code} {response.json().get('name')!r}")
+    assert response.status_code == 201, response.text
+    assert response.json()["name"] == "2026-06-06 Late half"
+    conn = db_module.get_connection()
+    try:
+        stored = db_module.read_course(conn, response.json()["id"])
+    finally:
+        conn.close()
+    assert stored["name"] == "2026-06-06 Late half"
+
+
+def test_run_course_explicit_name_is_kept(
+    client: TestClient, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A name given with the run is stored as given, with no date put before it."""
+    session_id = _late_half(isolated_data_dir, monkeypatch)
+    response = _from_run(client, session_id, "Morning")
+    print(f"  {response.status_code} {response.json().get('name')!r}")
+    assert response.status_code == 201, response.text
+    assert response.json()["name"] == "Morning"
+
+
+def test_run_course_without_a_name_is_named_by_date(client: TestClient) -> None:
+    """A run whose stored name is null is named by its local date alone (zone UTC here), never by
+    its session id."""
+    session_id = _store_run(_records(), name=None)
+    response = _from_run(client, session_id)
+    print(f"  {response.status_code} {response.json().get('name')!r}")
+    assert response.status_code == 201, response.text
+    assert response.json()["name"] == "2026-11-01"
+
+
+def test_run_course_added_again_keeps_its_first_name(
+    client: TestClient, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same run added again, with or without a name, is a 200 serving the stored course under
+    the name it was first given."""
+    session_id = _late_half(isolated_data_dir, monkeypatch)
+    first = _from_run(client, session_id)
+    again = _from_run(client, session_id)
+    renamed = _from_run(client, session_id, "Another name")
+    print(f"  {first.status_code} {first.json()['name']!r} / {again.status_code} / {renamed.status_code}")
+    assert first.status_code == 201 and again.status_code == 200 and renamed.status_code == 200
+    assert again.json() == first.json() == renamed.json()
+    assert again.json()["name"] == "2026-06-06 Late half"
     assert _course_count() == 1
 
 

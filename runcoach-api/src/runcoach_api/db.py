@@ -3357,6 +3357,14 @@ def read_session_names(conn: sqlite3.Connection, session_ids: Sequence[str]) -> 
     return {row["session_id"]: row["name"] for row in rows}
 
 
+def read_session_name_and_start(conn: sqlite3.Connection, session_id: str) -> tuple[str | None, str] | None:
+    """``(name, start_time)`` of one stored session, the row's ``name`` as saved at upload (null when
+    the file carried none) and its stored aware UTC ``start_time``; ``None`` for an unknown id.
+    Read-only."""
+    row = conn.execute("SELECT name, start_time FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    return None if row is None else (row["name"], row["start_time"])
+
+
 # ---------------------------------------------------------------------------
 # F030: Strava archive rows (``strava_activities``) and the per-row session lookup.
 # ---------------------------------------------------------------------------
