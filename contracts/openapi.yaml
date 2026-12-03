@@ -4802,7 +4802,7 @@ components:
         gain: { type: number }
     ThresholdConfirmation:
       type: object
-      description: "getState: a qualified threshold workout as the threshold replay read it, oldest first (F043 reference section 3): it confirms the threshold before it, or changes nothing; it never moves the value."
+      description: "getState: a qualified threshold workout as the threshold replay read it, oldest first (F043 reference section 3): it confirms the threshold before it, or changes nothing; it never enters the value, though a confirmation's narrower error makes the next race move the value less."
       required: [session_id, start_time, workout_name, gap_pace_s_per_km, confirmed, off_by, label_before]
       properties:
         session_id: { type: string }

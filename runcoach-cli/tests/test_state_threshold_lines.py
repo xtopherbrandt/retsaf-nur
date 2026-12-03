@@ -20,6 +20,7 @@ ends with ``TAIL``; a body with no ``riegel_exponent`` entry prints its older-AP
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 
 import httpx
@@ -249,7 +250,7 @@ def test_workout_check_line_matches_the_reference_example(install_mock_client) -
         GOAL_PACE_LINE,
     ], "\n".join(lines)
     # A header names the window and what the workouts do, once, before the first.
-    assert lines[-4] == "Threshold workouts of the last 42 days (they confirm threshold; races set it):"
+    assert lines[-4] == "Threshold workouts of the last 42 days (they confirm threshold, so the next race moves it less; only races set it):"
 
 
 def test_workout_line_without_a_speed_target(install_mock_client) -> None:
@@ -334,6 +335,45 @@ def test_b_line_names_fitted_or_the_fallback_reason(install_mock_client) -> None
     assert lines[1] == "Races converted to 60 minutes with b 1.06 (population: too few races to fit b)", "\n".join(lines)
 
 
+def test_heading_shows_the_served_error(install_mock_client) -> None:
+    """The heading prints the served ``error`` as a percent to one decimal, rounded half up, between
+    the interval and the label, so a capped label's "the error alone reads ..." names a number the
+    athlete can see. An older API's body without ``error``, a null error and a non-finite one print
+    the heading without the clause."""
+    lines = _lines(install_mock_client, _body(_entry()))
+    assert lines[0] == (
+        "Threshold pace 4:19/km (80 %: 4:12-4:26), error 2.2 %, high, from 2 races, the last on 2026-11-29"
+    ), "\n".join(lines)
+
+    capped = _entry(error=0.02595, confidence_capped=True, confidence_from_error="high")
+    capped["estimate"]["confidence"] = "medium"
+    assert _lines(install_mock_client, _body(capped))[0] == (
+        "Threshold pace 4:19/km (80 %: 4:12-4:26), error 2.6 %, medium (the error alone reads high; only a race "
+        "raises it), from 2 races, the last on 2026-11-29"
+    )
+    assert _lines(install_mock_client, _body(_entry(error=0.02249)))[0].startswith(
+        "Threshold pace 4:19/km (80 %: 4:12-4:26), error 2.2 %, high,"
+    )
+
+    without = "Threshold pace 4:19/km (80 %: 4:12-4:26), high, from 2 races, the last on 2026-11-29"
+    older = _entry()
+    del older["error"]
+    assert _lines(install_mock_client, _body(older))[0] == without
+    assert _lines(install_mock_client, _body(_entry(error=None)))[0] == without
+
+    for raw in ("NaN", "Infinity"):
+        text = json.dumps(_body(_entry(error=0.5))).replace('"error": 0.5', f'"error": {raw}', 1)
+        assert f'"error": {raw}' in text
+
+        def handler(request: httpx.Request, text: str = text) -> httpx.Response:
+            return httpx.Response(200, content=text.encode(), headers={"content-type": "application/json"})
+
+        install_mock_client(handler)
+        result = runner.invoke(app, ["state"])
+        assert result.exit_code == 0, result.output
+        assert result.stdout.splitlines()[0] == without, (raw, result.stdout)
+
+
 def test_capped_label_is_explained(install_mock_client) -> None:
     """``confidence_capped`` true: the heading names the served label and the label the error alone
     gives, and that only a race raises it; false or absent: the label alone."""
@@ -341,12 +381,12 @@ def test_capped_label_is_explained(install_mock_client) -> None:
     capped["estimate"]["confidence"] = "medium"
     lines = _lines(install_mock_client, _body(capped))
     assert lines[0] == (
-        "Threshold pace 4:19/km (80 %: 4:12-4:26), medium (the error alone reads high; only a race raises it), "
-        "from 2 races, the last on 2026-11-29"
+        "Threshold pace 4:19/km (80 %: 4:12-4:26), error 2.2 %, medium (the error alone reads high; only a race "
+        "raises it), from 2 races, the last on 2026-11-29"
     ), "\n".join(lines)
 
     lines = _lines(install_mock_client, _body(_entry()))
-    assert lines[0] == "Threshold pace 4:19/km (80 %: 4:12-4:26), high, from 2 races, the last on 2026-11-29"
+    assert lines[0] == "Threshold pace 4:19/km (80 %: 4:12-4:26), error 2.2 %, high, from 2 races, the last on 2026-11-29"
     # The heading counts races only: workouts confirm and are listed, never counted.
     listed = _entry(
         workout_check=[_check("w", "2026-12-01T15:00:00Z", "Goal Pace Run", 1200.0, 266.8, [], False, 0.03)],

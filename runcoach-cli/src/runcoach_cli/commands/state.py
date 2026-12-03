@@ -1,10 +1,11 @@
 """``runcoach state`` -- threshold pace, the endurance exponent, critical speed, running economy and
 durability from ``GET /state``, with the races, workouts and stretches used and excluded.
 
-The first line is the estimate: ``Threshold pace 4:19/km (80 %: 4:12-4:26), medium (the error alone
-reads high; only a race raises it), from 5 races, the last on 2026-11-29``, the interval fast end
-first; the bracket follows the label only when the API serves ``confidence_capped`` true (F043
-reference section 3). Since F043 only races set the value (reference section 2): the b line
+The first line is the estimate: ``Threshold pace 4:19/km (80 %: 4:12-4:26), error 2.6 %, medium (the
+error alone reads high; only a race raises it), from 5 races, the last on 2026-11-29``, the interval
+fast end first; the error is left out when the API serves none (or a null or non-finite one); the
+bracket follows the label only when the API serves ``confidence_capped`` true (F043 reference
+section 3). Since F043 only races set the value (reference section 2): the b line
 follows, ``Races converted to 60 minutes with b 1.0391 (fitted, high)`` (the label is the served
 ``riegel_exponent`` entry's) or ``... b 1.06 (population: too few races to fit b)``, then one line
 per race used (date, timer time, GAP pace as run and at 60 minutes to a tenth of a second, the gain
@@ -207,7 +208,10 @@ CAPPED_WORDS = "{label} (the error alone reads {from_error}; only a race raises 
 
 # The workout check list (F043 reference section 4): a header, then one line per workout, newest
 # first. ``{days}`` is the served ``workout_check_days``.
-WORKOUT_CHECK_HEADER = "Threshold workouts of the last {days} days (they confirm threshold; races set it):"
+WORKOUT_CHECK_HEADER = (
+    "Threshold workouts of the last {days} days (they confirm threshold, so the next race moves it less; "
+    "only races set it):"
+)
 DEFAULT_WORKOUT_CHECK_DAYS = 42
 
 RIEGEL_DETERMINANT = "riegel_exponent"
@@ -440,10 +444,20 @@ def _count(n: int, word: str) -> str:
 LABELS = ("low", "medium", "high")
 
 
+def _error_clause(det: dict) -> str:
+    """The served ``error`` as ``, error 2.6 %``: a percent to one decimal, rounded half up. Empty
+    when the body has no ``error`` (an older API) or it is null or not finite."""
+    error = det.get("error")
+    if error is None or (isinstance(error, float) and not math.isfinite(error)):
+        return ""
+    tenths = math.floor(_number(error, "error") * 1000 + 0.5)
+    return f", error {tenths / 10:.1f} %"
+
+
 def _estimate_line(det: dict, estimate: dict, efforts: list[dict], zone: ZoneInfo) -> str:
-    """The heading: value, interval, the served label (with the label the error alone gives when
-    the cap lowered it; read with ``.get``, so an API from before the cap prints the label alone)
-    and the races counted."""
+    """The heading: value, interval, the served error (read with ``.get``), the served label (with
+    the label the error alone gives when the cap lowered it; read with ``.get``, so an API from
+    before the cap prints the label alone) and the races counted."""
     value = _number(estimate["value"], "value")
     low = _number(estimate["interval"]["low"], "interval.low")
     high = _number(estimate["interval"]["high"], "interval.high")
@@ -468,7 +482,7 @@ def _estimate_line(det: dict, estimate: dict, efforts: list[dict], zone: ZoneInf
     ]
     last = max(efforts, key=lambda e: datetime.fromisoformat(e["start_time"]))
     return (
-        f"Threshold pace {format_pace(value)} (80 %: {_mss(low)}-{_mss(high)}), {label}, "
+        f"Threshold pace {format_pace(value)} (80 %: {_mss(low)}-{_mss(high)}){_error_clause(det)}, {label}, "
         f"from {' and '.join(parts)}, the last on {_date(last['start_time'], zone)}"
     )
 
@@ -1146,14 +1160,15 @@ def state(
     endurance exponent when it is at least 1 and medium or high, else the population 1.06; a line
     says which and why). Each race prints its pace as run and at 60 minutes.
 
-    Threshold workouts confirm it and are listed; only races set its value. A run is a threshold
+    Threshold workouts confirm it and are listed; only races enter its value. A run is a threshold
     workout when it is tagged Training in Garmin Connect or its workout name is listed in the API's
     threshold_workout_names. Only its work reps count: a work step with a target, held for at least
     4:50, within 10 % of the workout's fastest such rep; they must sum to at least 9:50. Warm-ups,
     recovery steps, cool-downs and shorter reps never count. A workout within 3 % of the threshold
-    before it confirms it: the error narrows, the value does not move, and the label never rises
-    (only a race raises it). The workouts of the last 42 days are listed with their counted time,
-    pace, step targets, how far off threshold they ran and whether they confirmed.
+    before it confirms it: the value stays, the error narrows so the next race moves it less, and
+    the label never rises (only a race raises it). The workouts of the last 42 days are listed
+    with their counted time, pace, step targets, how far off threshold they ran and whether they
+    confirmed.
 
     Each race used shows its weight: its share of today's estimate. The 80 % interval covers
     race-to-race scatter, not a biased input: a race read wrongly (one not run all-out) moves the

@@ -161,7 +161,7 @@ def test_estimate_line_prints_pace_interval_label_and_race_count(install_mock_cl
     _serve(install_mock_client, ESTIMATE_BODY)
     result = _run()
     assert result.exit_code == 0, result.output
-    assert _lines(result)[0] == "Threshold pace 4:22/km (80 %: 4:15-4:30), high, from 2 races, the last on 2026-09-20"
+    assert _lines(result)[0] == "Threshold pace 4:22/km (80 %: 4:15-4:30), error 2.2 %, high, from 2 races, the last on 2026-09-20"
 
 
 def test_estimate_line_says_one_race_in_the_singular(install_mock_client) -> None:
@@ -172,7 +172,7 @@ def test_estimate_line_says_one_race_in_the_singular(install_mock_client) -> Non
     _serve(install_mock_client, body)
     result = _run()
     assert result.exit_code == 0, result.output
-    assert _lines(result)[0] == "Threshold pace 4:30/km (80 %: 4:21-4:39), medium, from 1 race, the last on 2026-08-09"
+    assert _lines(result)[0] == "Threshold pace 4:30/km (80 %: 4:21-4:39), error 2.2 %, medium, from 1 race, the last on 2026-08-09"
 
 
 def test_pace_rounds_half_up(install_mock_client) -> None:
@@ -181,7 +181,7 @@ def test_pace_rounds_half_up(install_mock_client) -> None:
     body["determinants"][0]["estimate"].update(value=299.5, interval={"low": 298.5, "high": 359.5})
     _serve(install_mock_client, body)
     result = _run()
-    assert _lines(result)[0].startswith("Threshold pace 5:00/km (80 %: 4:59-6:00), high,")
+    assert _lines(result)[0].startswith("Threshold pace 5:00/km (80 %: 4:59-6:00), error 2.2 %, high,")
 
 
 def test_each_race_used_prints_date_duration_gap_gain_and_gps(install_mock_client) -> None:
@@ -234,7 +234,7 @@ def test_heading_counts_races_and_workouts(install_mock_client, races, workouts,
     _serve(install_mock_client, _mixed_body(races, workouts))
     result = _run()
     assert result.exit_code == 0, result.output
-    assert _lines(result)[0] == f"Threshold pace 4:22/km (80 %: 4:15-4:30), high, {words}, the last on {last}"
+    assert _lines(result)[0] == f"Threshold pace 4:22/km (80 %: 4:15-4:30), error 2.2 %, high, {words}, the last on {last}"
 
     if not races:
         return
@@ -249,7 +249,7 @@ def test_heading_counts_races_and_workouts(install_mock_client, races, workouts,
     assert result.exit_code == 0, result.output
     race_last = f"2026-08-{2 + 7 * (races - 1):02d}"
     assert _lines(result)[0] == (
-        f"Threshold pace 4:22/km (80 %: 4:15-4:30), high, from {_count_words(races)}, the last on {race_last}"
+        f"Threshold pace 4:22/km (80 %: 4:15-4:30), error 2.2 %, high, from {_count_words(races)}, the last on {race_last}"
     )
     assert sum(line.startswith("  2026-") for line in _lines(result)) == workouts
 
@@ -312,7 +312,7 @@ def test_a_workout_line(install_mock_client) -> None:
     _serve(install_mock_client, body)
     lines = _lines(_run())
     assert lines[2:-len(TAIL)] == [
-        "Threshold workouts of the last 42 days (they confirm threshold; races set it):",
+        "Threshold workouts of the last 42 days (they confirm threshold, so the next race moves it less; only races set it):",
         "  2026-09-30 Goal Pace Run  27:10 at 4:26.0/km  target 4:24-4:36  1.5 % faster than threshold  confirmed",
     ], "\n".join(lines)
     assert not any(line.startswith("Workout used") for line in lines)
@@ -607,7 +607,7 @@ def test_an_older_api_body_without_kind_still_renders(install_mock_client) -> No
     result = _run()
     assert result.exit_code == 0, result.output
     assert _lines(result) == [
-        "Threshold pace 4:22/km (80 %: 4:15-4:30), high, from 2 races, the last on 2026-09-20",
+        "Threshold pace 4:22/km (80 %: 4:15-4:30), error 2.2 %, high, from 2 races, the last on 2026-09-20",
         "Race used 2026-08-09: 0:41:40, GAP 4:30/km, gain 1.00, degraded GPS 0.0 %, weight 20 %",
         "Race used 2026-09-20: 0:41:40, GAP 4:20/km, gain 0.80, degraded GPS 3.1 %, weight 80 %",
         "Race excluded 2026-07-01: not 20 minutes to 2 hours long",
@@ -933,7 +933,8 @@ def test_state_help_states_the_admission_and_rep_rule() -> None:
     # it and are listed.
     assert "races of 20 minutes to 2 hours" in flat
     assert "60 minutes" in flat
-    assert "Threshold workouts confirm it and are listed; only races set its value." in flat
+    assert "Threshold workouts confirm it and are listed; only races enter its value." in flat
+    assert "the value stays, the error narrows so the next race moves it less" in flat
     assert "estimated from your tagged races and threshold workouts" not in flat
     # A recovery written as an active step with a target is a work step and can count: the help
     # names recovery steps, never "recoveries".

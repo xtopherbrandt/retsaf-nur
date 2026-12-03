@@ -2016,7 +2016,7 @@ class StravaActivity(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# GET /state (F024, F026): threshold pace from tagged races and threshold workouts
+# GET /state (F024, F026): threshold pace from tagged races, confirmed by threshold workouts
 #
 # Appended at the end so the lines cited above stay in place.
 # ---------------------------------------------------------------------------
@@ -2160,7 +2160,8 @@ _LABEL = Literal["low", "medium", "high"]
 
 class ThresholdConfirmation(BaseModel):
     """A qualified threshold workout as the replay read it, oldest first (F043 reference section 3): it
-    confirms the threshold before it, or changes nothing; it never moves the value."""
+    confirms the threshold before it, or changes nothing; it never enters the value, though a
+    confirmation's narrower error makes the next race move the value less."""
 
     session_id: str
     start_time: datetime.datetime

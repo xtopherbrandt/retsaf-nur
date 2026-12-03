@@ -378,7 +378,7 @@ def test_naive_inputs_are_refused() -> None:
         estimate([_race("a", 0, 270.0, start_time="2026-06-01T07:00:00")], _at(1), B)
 
 
-# --- threshold workouts confirm, never move (F043 reference section 3) -----------------------
+# --- threshold workouts confirm, never enter (F043 reference section 3) ----------------------
 
 
 def test_a_workout_alone_is_unavailable_and_listed() -> None:

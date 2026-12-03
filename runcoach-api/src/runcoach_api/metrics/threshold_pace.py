@@ -61,7 +61,7 @@ boundaries land on their stated side with no tolerance (one race and 42 days giv
 section 4). It is a display warning and changes no number. Before the first race the result is
 unavailable, ``no_qualifying_effort``, and every number is ``None``, also when workouts qualify.
 
-**Threshold workouts confirm, never move** (F043 reference section 3). A qualified workout at GAP
+**Threshold workouts confirm, never enter** (F043 reference section 3). A qualified workout at GAP
 pace ``w`` is read at its start with ``x`` and ``P`` advanced to it: it confirms when a race has
 entered and ``abs(w * exp(x) / 1000 - 1) <= CONFIRM_TOLERANCE``; then ``x`` is unchanged and
 ``P = P * 4R / (P + 4R)`` (noise ``CONFIRM_NOISE_FACTOR * R``). Otherwise nothing changes. The

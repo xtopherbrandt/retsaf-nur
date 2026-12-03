@@ -31,8 +31,9 @@ says why. One b serves the whole read, so when b moves, past values move with it
 Why: 12 of the 17 efforts behind the old 4:25/km were Garmin Coach workouts, and 7 of them Goal Pace
 Runs targeted at the half's goal pace, so the threshold echoed the goal pace it is meant to check.
 Threshold workouts no longer set the value. A qualified workout within 3 % of the threshold before it
-confirms it: the value stays, the error narrows by a quarter of a race's weight, and the label cannot
-rise above the label just before the workout (only a race raises it). A workout more than 3 % off,
+confirms it: the value stays, the error narrows by a quarter of a race's weight, so the next race
+moves the value less, and the label cannot rise above the label just before the workout (only a race
+raises it). A workout more than 3 % off,
 or before any race, changes nothing. The workouts of the last 6 weeks are listed beside the estimate
 with their counted time, GAP pace, Garmin speed targets, whether they confirmed and how far off the
 threshold they ran. A workout alone gives no threshold: before the first race the estimate is
