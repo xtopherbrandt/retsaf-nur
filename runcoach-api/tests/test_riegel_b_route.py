@@ -44,7 +44,7 @@ NOW = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
 
 FIVE_K = (datetime(2026, 9, 6, 7, 0, tzinfo=UTC), 5000.0, 252.0)  # 1260 s: in the threshold band
 TEN_K = (datetime(2026, 9, 13, 7, 0, tzinfo=UTC), 10000.0, 262.0)  # 2620 s: in the band
-HALF = (datetime(2026, 9, 20, 7, 0, tzinfo=UTC), 21000.0, 268.0)  # 5628 s: outside the band
+HALF = (datetime(2026, 9, 20, 7, 0, tzinfo=UTC), 21000.0, 268.0)  # 5628 s: in the band (20 minutes to 2 hours)
 MARATHON = (datetime(2026, 9, 27, 7, 0, tzinfo=UTC), 42000.0, 285.0)  # 11970 s: outside the band
 
 # F029 reference section 1, typed in from the reference (not read from the estimator).
@@ -555,7 +555,7 @@ def test_features_are_computed_once_per_race(monkeypatch: pytest.MonkeyPatch) ->
     read."""
     with TestClient(app) as client:
         five, marathon = _races(client, FIVE_K, MARATHON)
-        smart = _store(HALF[0], HALF[1], HALF[2], flags=["smart_recording"])
+        smart = _store(HALF[0], 30000.0, HALF[2], flags=["smart_recording"])  # 8040 s: out of the band
         _put_tags(client, [smart])
         _plant_every_load()
         reads: list[str] = []
@@ -613,8 +613,8 @@ def test_a_population_default_response_validates(contract: dict) -> None:
 def test_a_not_finite_response_validates(contract: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     """A race whose GAP pace is so small that its GAP-equivalent distance is infinite: b is
     unavailable, ``estimate``, ``error`` and ``t_multiplier`` null, the race listed with a null
-    GAP-equivalent distance, the parameters served. The race is outside the threshold band, so
-    threshold pace never reads it."""
+    GAP-equivalent distance, the parameters served. The race is inside the threshold band, where its
+    pace has no finite speed, so threshold pace excludes it and is served from the other two."""
     real = db_module._race_features
     with TestClient(app) as client:
         five, ten, half = _races(client, FIVE_K, TEN_K, HALF)
@@ -638,3 +638,4 @@ def test_a_not_finite_response_validates(contract: dict, monkeypatch: pytest.Mon
     assert math.isfinite(riegel["efforts"][0]["gap_equivalent_m"])
     assert riegel["parameters"] == REFERENCE_PARAMETERS
     assert threshold["unavailable"] is None
+    assert [(e["session_id"], e["reason"]) for e in threshold["excluded"]] == [(half, "gap_pace_unavailable")]

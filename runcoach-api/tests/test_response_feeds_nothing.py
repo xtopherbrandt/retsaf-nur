@@ -181,7 +181,9 @@ TABLE = "session_response"
 #: Two runs with run proof ``yes`` (``fixtures/README.md``); ``strap_run_hrv`` is a 1 Hz
 #: chest-strap run whose summary is ``computed`` with band minutes.
 RUNS = ("sample_run.fit", "strap_run_hrv.fit")
-#: The threshold band a tagged race must last in to qualify (``metrics/threshold_pace.py``).
+#: The durations a run is tagged a race in: 20 to 60 min, inside the threshold band (20 minutes to
+#: 2 hours, ``metrics/threshold_pace.py``), so ``sample_run`` is tagged and the 100-minute
+#: ``strap_run_hrv`` is not.
 RACE_BAND_S = (1200.0, 3600.0)
 #: A made-up zone with no daylight saving; not the athlete's.
 ZONE = "Asia/Tokyo"

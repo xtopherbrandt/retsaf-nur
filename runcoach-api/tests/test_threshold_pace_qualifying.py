@@ -47,6 +47,7 @@ from runcoach_api import db as db_module
 from runcoach_api import main as main_module
 from runcoach_api.ingestion.mapping import derive_session_id
 from runcoach_api.main import app
+from runcoach_api.metrics import riegel_b
 from runcoach_api.models import Context, Record, Session
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -179,8 +180,15 @@ def _assert_excluded_changes_nothing(store_race, reason: str) -> str:
     return race
 
 
+def _held(pace: float, duration_s: float) -> float:
+    """The 60-minute pace a lone race enters at (F043 reference section 2): ``GET /state`` converts
+    with the population b while one race cannot fit b, ``pace * (3600 / d) ** (1 - 1 / b)``."""
+    return pace * (3600.0 / duration_s) ** (1 - 1 / riegel_b.POPULATION_B)
+
+
 def _assert_qualifies(determinant: dict, race: str, *, duration_s: float, pace: float) -> dict:
-    """The race is the one effort used, with its section 2 duration and GAP pace, and nothing is excluded."""
+    """The race is the one effort used, with its section 2 duration and GAP pace, and nothing is
+    excluded; the estimate is its 60-minute pace."""
     print(f"  efforts {determinant['efforts']}; excluded {determinant['excluded']}")
     assert determinant["excluded"] == []
     assert _efforts(determinant) == [race]
@@ -189,7 +197,7 @@ def _assert_qualifies(determinant: dict, race: str, *, duration_s: float, pace: 
     assert effort["gap_pace_s_per_km"] == pytest.approx(pace, rel=1e-9)
     assert effort["gain"] == 1
     assert determinant["unavailable"] is None
-    assert determinant["estimate"]["value"] == pytest.approx(pace, rel=1e-9)
+    assert determinant["estimate"]["value"] == pytest.approx(_held(pace, duration_s), rel=1e-9)
     return effort
 
 
@@ -257,12 +265,13 @@ def _assert_real_race_qualifies(client: TestClient, race: str) -> tuple[dict, di
     assert effort["gap_coverage"] == features["gap_coverage"]
     assert effort["gps_degraded_fraction"] == features["gps_degraded_fraction"]
     assert effort["gain"] == 1
-    assert determinant["estimate"]["value"] == pytest.approx(effort["gap_pace_s_per_km"], rel=1e-12)
+    held = _held(effort["gap_pace_s_per_km"], effort["duration_s"])
+    assert determinant["estimate"]["value"] == pytest.approx(held, rel=1e-12)
     return determinant, features
 
 
 # ---------------------------------------------------------------------------
-# Section 2 row 2: the duration band, inclusive at 1200 and 3600 s
+# Section 2 row 2: the duration band, inclusive at 1200 and 7200 s (F043 ruling R2)
 # ---------------------------------------------------------------------------
 
 
@@ -276,24 +285,24 @@ def test_duration_1200_qualifies() -> None:
         _assert_qualifies(_ftp(client), race, duration_s=1200.0, pace=RACE_PACE)
 
 
-def test_duration_3600_qualifies() -> None:
-    race = _store(RACE_START, duration_s=3600.0)
+def test_duration_7200_qualifies() -> None:
+    race = _store(RACE_START, duration_s=7200.0)
     with TestClient(app) as client:
-        _assert_qualifies(_ftp(client), race, duration_s=3600.0, pace=RACE_PACE)
+        _assert_qualifies(_ftp(client), race, duration_s=7200.0, pace=RACE_PACE)
 
 
-def test_duration_3601_is_outside_threshold_band() -> None:
-    _assert_excluded_changes_nothing(lambda: _store(RACE_START, duration_s=3601.0), "outside_threshold_band")
+def test_duration_7201_is_outside_threshold_band() -> None:
+    _assert_excluded_changes_nothing(lambda: _store(RACE_START, duration_s=7201.0), "outside_threshold_band")
 
 
 def test_null_timer_falls_back_to_summary_duration() -> None:
     """With ``timer_time_s`` null the summary's ``duration_s`` is the duration (2000 s: in the band);
-    a stored timer comes first, so the same summary beside a 3700 s timer is out of the band."""
+    a stored timer comes first, so the same summary beside a 7300 s timer is out of the band."""
     fallback = _store(RACE_START, duration_s=2000.0, timer_time_s=None)
     assert _timer(fallback) is None
     with TestClient(app) as client:
         _assert_qualifies(_ftp(client), fallback, duration_s=2000.0, pace=RACE_PACE)
-        timed = _store(RACE_START + timedelta(days=7), duration_s=2000.0, timer_time_s=3700.0)
+        timed = _store(RACE_START + timedelta(days=7), duration_s=2000.0, timer_time_s=7300.0)
         determinant = _ftp(client)
     assert _efforts(determinant) == [fallback]
     assert _excluded(determinant) == [(timed, "outside_threshold_band")]
@@ -480,16 +489,16 @@ def test_paused_real_run_qualifies() -> None:
 
 
 def test_timer_in_band_elapsed_out_qualifies() -> None:
-    """Timer 3000 s, in the band; records from 0 to 4000 s with a 1000 s pause, so the elapsed time
-    (4000 s) is out of it. The race qualifies with duration 3000 s: the timer excludes pauses."""
+    """Timer 3000 s, in the band; records from 0 to 8000 s with a 5000 s pause, so the elapsed time
+    (8000 s) is out of it. The race qualifies with duration 3000 s: the timer excludes pauses."""
     speed = 1000.0 / RACE_PACE
-    moving = [*range(0, 1501), *range(2500, 4001)]
+    moving = [*range(0, 1501), *range(6500, 8001)]
     records = []
     for t in moving:
-        covered = t if t <= 1500 else t - 1000
+        covered = t if t <= 1500 else t - 5000
         records.append(Record(t=float(t), distance=covered * speed, speed=speed, altitude=100.0, heart_rate=150.0))
     race = _store(RACE_START, duration_s=3000.0, records=records)
-    assert records[-1].t - records[0].t > 3600
+    assert records[-1].t - records[0].t > 7200
     with TestClient(app) as client:
         _assert_qualifies(_ftp(client), race, duration_s=3000.0, pace=RACE_PACE)
 

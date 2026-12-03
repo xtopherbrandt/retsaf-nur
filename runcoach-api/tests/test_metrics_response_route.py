@@ -44,7 +44,7 @@ from runcoach_api import db, main
 from runcoach_api.config import AppConfig
 from runcoach_api.ingestion.mapping import derive_session_id
 from runcoach_api.main import app
-from runcoach_api.metrics import response_weeks, steady_response, threshold_pace
+from runcoach_api.metrics import response_weeks, riegel_b, steady_response, threshold_pace
 from runcoach_api.models import Context, Record, Session
 
 TESTS = Path(__file__).parent
@@ -290,7 +290,7 @@ def _expected_threshold(start_time: str) -> threshold_pace.ThresholdPace:
     finally:
         conn.close()
     start = datetime.datetime.fromisoformat(start_time)
-    return threshold_pace.estimate(rows, start - datetime.timedelta(microseconds=1))
+    return threshold_pace.estimate(rows, start - datetime.timedelta(microseconds=1), riegel_b.POPULATION_B)
 
 
 def _f037(reply: dict) -> dict:
@@ -822,7 +822,7 @@ def test_f038_ac13_an_estimate_fault_keeps_the_fixed_band(athlete, monkeypatch) 
     baseline = _get(**AC13_RANGE)
     message = "the estimate refused a row: été"
 
-    def failing(rows, as_of):
+    def failing(rows, as_of, b):
         raise ValueError(message)
 
     monkeypatch.setattr(response_weeks.threshold_pace, "estimate", failing)
@@ -855,7 +855,7 @@ def test_f038_ac13_a_naive_race_start_is_threshold_unreadable(athlete) -> None:
     finally:
         conn.close()
     with pytest.raises(ValueError) as refused:
-        threshold_pace.estimate(rows, datetime.datetime.fromisoformat(MONDAY_RUN[1]))
+        threshold_pace.estimate(rows, datetime.datetime.fromisoformat(MONDAY_RUN[1]), riegel_b.POPULATION_B)
     # F037's own read survives the row: it is outside the read window.
     _assert_unreadable(_get(**AC13_RANGE), baseline, str(refused.value))
 
@@ -899,7 +899,7 @@ def test_f038_ac13_a_keyboard_interrupt_is_not_caught(athlete, monkeypatch) -> N
     athlete("Europe/Berlin")
     _tied_store()
 
-    def interrupted(rows, as_of):
+    def interrupted(rows, as_of, b):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(response_weeks.threshold_pace, "estimate", interrupted)

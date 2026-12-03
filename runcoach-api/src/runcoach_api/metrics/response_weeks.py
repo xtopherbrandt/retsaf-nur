@@ -174,7 +174,7 @@ def run_thresholds(
             raise ValueError(
                 f"session {session_id!r} start_time is naive ({session['start_time']!r}); its threshold cannot be read"
             )
-        estimate = threshold_pace.estimate(rows, start - _JUST_BEFORE)
+        estimate = threshold_pace.estimate(rows, start - _JUST_BEFORE, threshold_pace.POPULATION_B)
         numbers = (estimate.value, estimate.interval_low, estimate.interval_high, estimate.error)
         if estimate.unavailable is not None or not all(n is not None and math.isfinite(n) for n in numbers):
             result[session_id] = RunThreshold(NO_THRESHOLD, None, None)

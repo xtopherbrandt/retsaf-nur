@@ -541,7 +541,7 @@ def test_timer_falls_back_to_duration() -> None:
 
 def test_stored_flags_exclude_without_a_record_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each stored flag alone and both (in either stored order, ``distance_regressed`` first): the
-    races are 3700 s long, out of the threshold band, so no path reads their records, and none is
+    races are 7300 s long, out of the threshold band, so no path reads their records, and none is
     read. A clean out-of-band race is read once (the counter counts), and an in-band race with the
     stored ``smart_recording`` flag is still read, by the threshold path (reference section 7)."""
     start = datetime(2026, 8, 2, 7, 0, tzinfo=UTC)
@@ -552,10 +552,10 @@ def test_stored_flags_exclude_without_a_record_read(monkeypatch: pytest.MonkeyPa
         (["smart_recording", "distance_regressed"], "distance_regressed"),
     )
     flagged = {
-        _store(start + timedelta(days=n), duration_s=3700.0, flags=flags): reason
+        _store(start + timedelta(days=n), duration_s=7300.0, flags=flags): reason
         for n, (flags, reason) in enumerate(cases)
     }
-    clean = _store(start + timedelta(days=10), duration_s=3700.0)
+    clean = _store(start + timedelta(days=10), duration_s=7300.0)
     in_band = _store(start + timedelta(days=11), duration_s=1800.0, flags=["smart_recording"])
     _plant_every_load(0.0)
     reads = _counted_reads(monkeypatch)

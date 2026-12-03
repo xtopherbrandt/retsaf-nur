@@ -2103,7 +2103,7 @@ def get_state(as_of: str | None = Query(None)) -> StateModel:
     finally:
         conn.close()
 
-    result = threshold_pace.estimate(at.threshold_rows, instant)
+    result = threshold_pace.estimate(at.threshold_rows, instant, riegel_b.POPULATION_B)
     return StateModel(
         as_of=result.as_of,
         timezone=zone.key,

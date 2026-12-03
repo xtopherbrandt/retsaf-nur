@@ -24,7 +24,10 @@ at 276 s/km dropped beside a fastest of 250.
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -35,6 +38,13 @@ from runcoach_api.main import app
 from runcoach_api.models import Context, Record, Session, SessionLap, SessionWorkoutStep
 
 NOW = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
+
+_READ_SPEC = importlib.util.spec_from_file_location(
+    "threshold_workouts_read", Path(__file__).parent / "support" / "threshold_workouts_read.py"
+)
+workouts_read = importlib.util.module_from_spec(_READ_SPEC)
+sys.modules["threshold_workouts_read"] = workouts_read
+_READ_SPEC.loader.exec_module(workouts_read)  # type: ignore[union-attr]
 START = datetime(2026, 8, 30, 7, 0, tzinfo=UTC)
 LATER = datetime(2026, 9, 6, 7, 0, tzinfo=UTC)
 LATEST = datetime(2026, 9, 13, 7, 0, tzinfo=UTC)
@@ -168,8 +178,9 @@ def _store(
 
 
 def _race(start: datetime, *, laps: bool = False, steps: list[dict] | None = None) -> str:
-    """A ``race``-tagged 1800 s run at 270 s/km, in the threshold band."""
-    return _store(start, tag=RACE, plan=[("race", 1800.0, 270.0, None)], laps=laps, steps=steps)
+    """A ``race``-tagged 3600 s run at 270 s/km, in the threshold band: a 60-minute race enters at
+    its own pace for any b (F043)."""
+    return _store(start, tag=RACE, plan=[("race", 3600.0, 270.0, None)], laps=laps, steps=steps)
 
 
 def _sql(statement: str, *params) -> None:
@@ -192,9 +203,16 @@ def _ftp(client: TestClient) -> dict:
 
 
 def _rows(determinant: dict) -> list[dict]:
-    """Every effort and exclusion, in start-time order, with ``reason`` None on an effort."""
-    rows = [{**e, "reason": None} for e in determinant["efforts"]] + list(determinant["excluded"])
-    return sorted(rows, key=lambda row: (row["start_time"], row["session_id"]))
+    """Every effort, qualified workout and exclusion, in start-time order, with ``reason`` None on
+    an effort and on a qualified workout. Since F043 a qualified workout is in neither served list:
+    it is read as the estimate's confirmation (``support/threshold_workouts_read.py``)."""
+    workouts = [{**w, "reason": None} for w in workouts_read.read(NOW)]
+    rows = [{**e, "reason": None} for e in determinant["efforts"]] + workouts + list(determinant["excluded"])
+    return sorted(rows, key=lambda row: (_instant(row["start_time"]), row["session_id"]))
+
+
+def _instant(value: str | datetime) -> datetime:
+    return value if isinstance(value, datetime) else datetime.fromisoformat(value)
 
 
 def _admission(row: dict) -> tuple[str, str | None, list[str] | None, str | None]:
@@ -220,13 +238,13 @@ def test_an_untagged_session_with_a_listed_name_is_admitted_by_name(declared_con
     workout = _store(START, tag=None, steps=_named())
     with TestClient(app) as client:
         determinant = _ftp(client)
-    assert determinant["excluded"] == []
-    [effort] = determinant["efforts"]
+    assert determinant["excluded"] == [] and determinant["efforts"] == []
+    [effort] = workouts_read.read(NOW)
     assert _admission({**effort, "reason": None}) == (WORKOUT, None, ["name"], STORED)
     assert effort["session_id"] == workout
     assert effort["duration_s"] == 1200.0 and effort["active_blocks"] == 1
     assert effort["gap_pace_s_per_km"] == pytest.approx(ACTIVE_PACE, rel=1e-9)
-    assert determinant["estimate"]["value"] == pytest.approx(ACTIVE_PACE, rel=1e-9)
+    assert determinant["unavailable"] == "no_qualifying_effort"  # a workout alone sets no value
 
 
 def test_a_tagged_session_is_admitted_by_tag(declared_config) -> None:
@@ -350,7 +368,7 @@ def test_races_carry_admitted_by_null(declared_config) -> None:
     ``admitted_by`` null and ``workout_name`` null."""
     declared_config(threshold_workout_names=NAMES)
     used = _race(START)
-    long = _store(LATER, tag=RACE, plan=[("race", 3601.0, 300.0, None)], laps=False)
+    long = _store(LATER, tag=RACE, plan=[("race", 7201.0, 300.0, None)], laps=False)
     with TestClient(app) as client:
         determinant = _ftp(client)
     assert _admission(_only(determinant, used)) == (RACE, None, None, None)

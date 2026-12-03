@@ -50,6 +50,7 @@ def _load_support(name: str):
 
 contract_validate = _load_support("contract_validate")
 contract_walk = _load_support("contract_walk")
+workouts_read = _load_support("threshold_workouts_read")
 
 
 @pytest.fixture(autouse=True)
@@ -271,8 +272,9 @@ def _store_workout(
 
 
 def test_estimate_and_unavailable_validate_against_the_contract(contract: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-    """F026: a race and a workout used, with every new exclusion reason beside them, validate; then
-    the workouts alone, none used, validate as ``no_qualifying_effort``."""
+    """F026: a race used and a qualified workout beside it, with every new exclusion reason, validate;
+    then the workouts alone, none used, validate as ``no_qualifying_effort``. Since F043 the
+    qualified workout is in neither served list: the estimate reads it as a confirmation."""
     race = _store(datetime(2026, 9, 6, 7, 0, tzinfo=UTC), pace=270.0, duration_s=2400.0)
     workout = _store_workout(datetime(2026, 9, 13, 7, 0, tzinfo=UTC))
     not_read = _store_workout(datetime(2026, 9, 14, 7, 0, tzinfo=UTC), laps="none")
@@ -292,6 +294,8 @@ def test_estimate_and_unavailable_validate_against_the_contract(contract: dict, 
     assert determinant["unavailable"] is None and determinant["estimate"] is not None
     assert [(e["session_id"], e["kind"], e["active_blocks"]) for e in determinant["efforts"]] == [
         (race, "race", None),
+    ]
+    assert [(w["session_id"], w["kind"], w["active_blocks"]) for w in workouts_read.read(NOW)] == [
         (workout, "threshold_workout", 1),
     ]
     assert determinant["parameters"]["workout_min_active_s"] == 590
@@ -376,14 +380,16 @@ def test_the_effort_descriptions_name_the_counted_reps(contract: dict) -> None:
 
 def test_a_tag_and_a_name_admitted_workout_validate_against_the_contract(contract: dict, declared_config) -> None:
     """A Training-tagged workout, an untagged run admitted by its listed workout name, and one
-    admitted by both: each used, each validating with its ``admitted_by`` and ``workout_name``."""
+    admitted by both: each qualifies with its ``admitted_by`` and ``workout_name``, and the body
+    validates. Since F043 workouts set no value (no race: ``no_qualifying_effort``) and are in neither
+    served list; the estimate reads them as confirmations."""
     declared_config(threshold_workout_names=["Progression Run"])
     tagged = _store_workout(datetime(2026, 9, 13, 7, 0, tzinfo=UTC))
     named = _store_workout(datetime(2026, 9, 20, 7, 0, tzinfo=UTC), tag=None, workout_name="Progression Run")
     both = _store_workout(datetime(2026, 9, 27, 7, 0, tzinfo=UTC), workout_name="Progression Run")
     determinant = _assert_valid(contract, _body())
-    assert determinant["unavailable"] is None and determinant["estimate"] is not None
-    assert [(e["session_id"], e["kind"], e["admitted_by"], e["workout_name"]) for e in determinant["efforts"]] == [
+    assert determinant["unavailable"] == "no_qualifying_effort" and determinant["efforts"] == []
+    assert [(w["session_id"], w["kind"], w["admitted_by"], w["workout_name"]) for w in workouts_read.read(NOW)] == [
         (tagged, "threshold_workout", ["tag"], None),
         (named, "threshold_workout", ["name"], "Progression Run"),
         (both, "threshold_workout", ["tag", "name"], "Progression Run"),

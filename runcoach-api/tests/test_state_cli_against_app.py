@@ -18,7 +18,8 @@ The file, by its row in ``fixtures/README.md``'s provenance table:
 ``sample_run.fit`` is a structured workout: uploaded with ``POST /sessions`` its laps and workout
 steps are stored, laps 1-7 name work steps 1 and 2 (one block) and their ``timer_s`` sum to
 2100 s, written by hand from the file in ``test_threshold_workout_qualifying.py``. Tagged
-``threshold_workout`` through ``PUT /race-tags``, it is the only effort used. Both reps count
+``threshold_workout`` through ``PUT /race-tags``, it qualifies; since F043 a workout only confirms
+the threshold a race set, so it is read as the estimate's confirmation. Both reps count
 because their GAP paces sit at a 1.0992 ratio, inside the 1.10 band by under a percent; this
 file pins the served shape, never the band.
 
@@ -103,6 +104,7 @@ def _load_support(name: str):
 
 against_app = _load_support("against_app")
 session_loads = _load_support("session_loads")
+workouts_read = _load_support("threshold_workouts_read")
 
 # The harness; cli_against_app is a fixture pytest finds here.
 cli_against_app = against_app.cli_against_app
@@ -220,57 +222,69 @@ def _cs(client: TestClient) -> dict[str, Any]:
 
 def test_state_against_the_app_prints_a_workout(cli_against_app: TestClient, _no_network: list[Any]) -> None:
     """With no workout name listed (what ``runcoach-api init`` writes), the tagged ``sample_run`` is
-    admitted by its tag alone and reads ``(tag)`` after the date."""
+    admitted by its tag alone. Since F043 a workout only confirms the threshold a race set, so a
+    tagged race (6,000 m in 30:00, flat, a week before) gives the value: the served entry and the
+    printed lines carry the race, and the workout, read after it as the estimate's confirmation,
+    keeps its tag admission, counted time and block, and prints no ``Workout used`` line."""
     client = cli_against_app
     workout, start, summary = _upload(client, "sample_run.fit")
     _tag_workout(client, workout, start, summary)
+    race_start = (start - timedelta(days=7)).replace(microsecond=0)
+    race = _store_race(race_start, 6000.0, 1800)
+    tagged = client.put(
+        "/race-tags",
+        json={
+            "items": [
+                {
+                    "connect_activity_id": 6001,
+                    "start_time": race_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "distance_m": 6000.0,
+                    "duration_s": 1800.0,
+                    "race": True,
+                }
+            ]
+        },
+    )
+    assert tagged.status_code == 200, tagged.text
+    assert [(i["outcome"], i["session_id"]) for i in tagged.json()["items"]] == [("tagged", race)]
 
     det, zone = _ftp(client)
     [effort] = det["efforts"]
-    assert (effort["session_id"], effort["kind"], effort["active_blocks"]) == (
-        workout,
-        "threshold_workout",
-        1,
-    )
-    assert (effort["admitted_by"], effort["workout_name"]) == (["tag"], "Easy Run")
-    assert effort["duration_s"] == pytest.approx(ACTIVE_S, abs=1e-9)
-    assert effort["gain"] == 1.0
-    assert effort["gps_degraded_fraction"] == 0.0
-    day = start.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d")
-    # One run gives one stretch (one run per length), so critical speed is unavailable.
-    cs = _cs(client)
-    [stretch] = cs["stretches"]
-    assert (cs["unavailable"], stretch["length_s"], stretch["session_id"], stretch["drop_reason"]) == (
-        "too_few_stretches",
-        1200,
-        workout,
-        None,
-    )
+    assert (effort["session_id"], effort["kind"], effort["active_blocks"]) == (race, "race", None)
+    assert effort["duration_s"] == 1800.0 and effort["gain"] == 1.0
+    assert det["excluded"] == []
+    [read] = workouts_read.read(NOW)
+    assert (read["session_id"], read["kind"], read["active_blocks"]) == (workout, "threshold_workout", 1)
+    assert (read["admitted_by"], read["workout_name"]) == (["tag"], "Easy Run")
+    assert read["duration_s"] == pytest.approx(ACTIVE_S, abs=1e-9)
+    assert read["gps_degraded_fraction"] == 0.0
+    assert read["off_by"] is not None and read["label_before"] is not None
+    race_day = race_start.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d")
 
     result = _run("state")
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
+    print("\n".join(lines))
     assert lines[0].startswith(f"Threshold pace {_mss(det['estimate']['value'])}/km (80 %: ")
-    assert lines[0].endswith(f", from 1 workout, the last on {day}")
-    assert lines[1:] == [
-        (
-            f"Workout used {day} (tag): 0:35:00 active in 1 block, GAP {_mss(effort['gap_pace_s_per_km'])}/km, "
-            "gain 1.00, degraded GPS 0.0 %, weight 100 %"
-        ),
-        *RIEGEL_NO_RACES,
-        "Critical speed unavailable: 1 stretch kept; 3 are needed",
-        f"Stretch 20:00 at {_mss(stretch['pace_s_per_km'])}/km, {day} Easy Run: kept",
-    ] + TAIL, result.stdout
+    assert lines[0].endswith(f", from 1 race, the last on {race_day}")
+    assert lines[1] == (
+        f"Race used {race_day}: 0:30:00, GAP {_mss(effort['gap_pace_s_per_km'])}/km, gain 1.00, "
+        "degraded GPS 0.0 %, weight 100 %"
+    )
+    assert lines[2].startswith("Endurance exponent b ")
+    assert not any(line.startswith("Workout used") for line in lines)
+    assert lines[-len(TAIL):] == TAIL
     assert _no_network == []
 
 
 def test_runcoach_state_against_the_app_shows_tag_and_name_workouts(
     cli_against_app: TestClient, declared_config, _no_network: list[Any]
 ) -> None:
-    """With ``Easy Run`` listed, the tagged ``sample_run`` reads ``(tag, name Easy Run)`` and the
-    untagged ``hilly_run_8k_fr945`` (2026-09-29) is admitted by name alone and reads ``(name Easy
-    Run)``: the route counts its one work rep of 2400 s, so both are used, the later one entering
-    with the served gain and taking its weight (the first keeps the rest)."""
+    """With ``Easy Run`` listed, the tagged ``sample_run`` is admitted by tag and name and the
+    untagged ``hilly_run_8k_fr945`` (2026-09-29) by name alone, its one work rep of 2400 s
+    counted. Since F043 workouts set no value: with no race the threshold is unavailable, both
+    workouts are read as the estimate's confirmations (none confirms) and no ``Workout used``
+    line prints."""
     client = cli_against_app
     declared_config(threshold_workout_names=["Easy Run"])
     workout, start, summary = _upload(client, "sample_run.fit")
@@ -278,8 +292,9 @@ def test_runcoach_state_against_the_app_shows_tag_and_name_workouts(
     named, named_start, _summary = _upload(client, "hilly_run_8k_fr945.fit")
 
     det, zone = _ftp(client)
-    assert det["excluded"] == []
-    [tagged, by_name] = det["efforts"]
+    assert det["excluded"] == [] and det["efforts"] == []
+    assert det["unavailable"] == "no_qualifying_effort"
+    [tagged, by_name] = workouts_read.read(NOW)
     assert (tagged["session_id"], tagged["admitted_by"], tagged["workout_name"]) == (workout, ["tag", "name"], "Easy Run")
     assert (by_name["session_id"], by_name["kind"], by_name["admitted_by"], by_name["workout_name"]) == (
         named,
@@ -288,9 +303,7 @@ def test_runcoach_state_against_the_app_shows_tag_and_name_workouts(
         "Easy Run",
     )
     assert (by_name["duration_s"], by_name["active_blocks"], by_name["gps_degraded_fraction"]) == (2400.0, 1, 0.0)
-    gain = by_name["gain"]
-    assert 0.0 < gain < 1.0
-    weight = int(Decimal(repr(gain * 100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    assert [(w["confirmed"], w["off_by"]) for w in (tagged, by_name)] == [(False, None), (False, None)]
     day = start.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d")
     named_day = named_start.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d")
     # Two runs give two stretches, the longest length taking the faster run at it.
@@ -305,17 +318,8 @@ def test_runcoach_state_against_the_app_shows_tag_and_name_workouts(
     result = _run("state")
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
-    assert lines[0].startswith(f"Threshold pace {_mss(det['estimate']['value'])}/km (80 %: ")
-    assert lines[0].endswith(f", from 2 workouts, the last on {named_day}")
+    assert lines[0].startswith("Threshold pace unavailable: ")
     assert lines[1:] == [
-        (
-            f"Workout used {day} (tag, name Easy Run): 0:35:00 active in 1 block, "
-            f"GAP {_mss(tagged['gap_pace_s_per_km'])}/km, gain 1.00, degraded GPS 0.0 %, weight {100 - weight} %"
-        ),
-        (
-            f"Workout used {named_day} (name Easy Run): 0:40:00 active in 1 block, "
-            f"GAP {_mss(by_name['gap_pace_s_per_km'])}/km, gain {gain:.2f}, degraded GPS 0.0 %, weight {weight} %"
-        ),
         *RIEGEL_NO_RACES,
         "Critical speed unavailable: 2 stretches kept; 3 are needed",
         f"Stretch 12:00 at {_mss(short['pace_s_per_km'])}/km, {named_day} Easy Run: kept",

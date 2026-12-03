@@ -37,7 +37,7 @@ from runcoach_api.models import Context, Record, Session, SessionLap, SessionWor
 LISTED = "Progression Run"
 NAMES = [LISTED]
 IN_BAND = 1800.0  # a 30-minute race: inside the threshold band
-HALF = 5400.0  # a 90-minute race: outside the threshold band
+LONG = 7800.0  # a 130-minute race: outside the threshold band (20 minutes to 2 hours)
 
 
 def _records(duration_s: float, pace: float = 270.0) -> list[Record]:
@@ -187,7 +187,7 @@ def _riegel(inputs: db_module.StateInputs, session_id: str) -> dict:
 
 def test_threshold_rows_are_unchanged_by_the_new_reader() -> None:
     _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))  # in band
-    _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=HALF)  # out of band
+    _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=LONG)  # out of band
     _store(datetime(2026, 8, 16, 7, 0, tzinfo=UTC), named=True)  # race-tagged, admitted by name
     _store(datetime(2026, 8, 23, 7, 0, tzinfo=UTC), tag="threshold_workout", named=True)
     bad = _store(datetime(2026, 8, 30, 7, 0, tzinfo=UTC))
@@ -218,7 +218,7 @@ def test_threshold_rows_are_unchanged_by_the_new_reader() -> None:
 
 def test_features_are_computed_at_most_once_per_session(computed: list[str]) -> None:
     five_k = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))
-    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=HALF)
+    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=LONG)
     inputs = _read(_accept_all)
     assert computed.count(five_k) == 1  # the threshold read's result is reused for Riegel
     assert computed.count(half) == 1  # out of the threshold band: computed once, for Riegel
@@ -256,7 +256,7 @@ def test_a_failed_computation_is_not_retried_for_riegel(
 
 
 def test_a_race_the_predicate_declines_is_never_read(computed: list[str]) -> None:
-    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=HALF)
+    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=LONG)
     inputs = _read(_decline_all)
     assert computed.count(half) == 0
     row = _riegel(inputs, half)
@@ -265,7 +265,7 @@ def test_a_race_the_predicate_declines_is_never_read(computed: list[str]) -> Non
 
 def test_the_predicate_sees_every_riegel_row_before_its_features() -> None:
     first = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))
-    second = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=HALF)
+    second = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=LONG)
     seen: list[tuple[str, bool]] = []
 
     def factory(_load_rows):
@@ -446,7 +446,7 @@ def test_a_row_the_predicate_writes_before_raising_is_rolled_back() -> None:
 
 
 def test_riegel_unreadable_rows_never_reach_threshold(computed: list[str]) -> None:
-    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=HALF)
+    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=LONG)
     _sql("UPDATE sessions SET quality_flags = 'not json' WHERE session_id = ?", half)
     inputs = _read(_accept_all)
     row = _riegel(inputs, half)
@@ -459,7 +459,7 @@ def test_riegel_unreadable_rows_never_reach_threshold(computed: list[str]) -> No
 
 
 def test_a_riegel_only_feature_failure_never_reaches_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
-    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=HALF)
+    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=LONG)
     monkeypatch.setattr(db_module, "_race_features", lambda _conn, _sid: None)
     inputs = _read(_accept_all)
     assert _riegel(inputs, half)["unreadable"] == "features_unavailable"
@@ -482,7 +482,7 @@ def test_a_null_start_time_cannot_be_stored() -> None:
 
 
 def test_an_empty_start_time_is_carried_as_stored() -> None:
-    session_id = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), duration_s=HALF)
+    session_id = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), duration_s=LONG)
     _sql("UPDATE sessions SET start_time = '' WHERE session_id = ?", session_id)
     inputs = _read(_decline_all)
     assert _riegel(inputs, session_id)["start_time"] == ""
@@ -503,7 +503,7 @@ def test_a_non_json_summary_with_a_null_timer_is_summary_unreadable(computed: li
 
 
 def test_flags_null_read_as_no_flags(computed: list[str]) -> None:
-    session_id = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), duration_s=HALF)
+    session_id = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), duration_s=LONG)
     _sql("UPDATE sessions SET quality_flags = 'null' WHERE session_id = ?", session_id)
     inputs = _read(_accept_all)
     row = _riegel(inputs, session_id)
@@ -667,7 +667,7 @@ def test_a_cs_row_the_predicate_declines_reads_no_records(record_calls: list[tup
 
 def test_a_cs_row_carries_flags_and_segments_from_one_record_read(record_calls: list[tuple[str, str]]) -> None:
     first = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), tag=None)
-    second = _store(datetime(2026, 8, 4, 7, 0, tzinfo=UTC), tag=None, duration_s=HALF)
+    second = _store(datetime(2026, 8, 4, 7, 0, tzinfo=UTC), tag=None, duration_s=LONG)
     record_calls.clear()  # the upload's own load computation read the records too
     inputs = _read_cs(lambda _row: True)
     for session_id in (first, second):
@@ -693,7 +693,7 @@ def test_cs_reuses_features_computed_earlier_in_the_snapshot(
     if shape == "threshold_race":
         session_id = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))
     elif shape == "riegel_only_race":
-        session_id = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), duration_s=HALF)
+        session_id = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), duration_s=LONG)
     else:
         session_id = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC), tag=None, named=True)
     record_calls.clear()  # the upload's own load computation read the records too
@@ -719,7 +719,7 @@ def test_threshold_paths_are_unchanged_without_cs(
     monkeypatch: pytest.MonkeyPatch, record_calls: list[tuple[str, str]]
 ) -> None:
     five_k = _store(datetime(2026, 8, 2, 7, 0, tzinfo=UTC))
-    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=HALF)
+    half = _store(datetime(2026, 8, 9, 7, 0, tzinfo=UTC), duration_s=LONG)
     _store(datetime(2026, 8, 16, 7, 0, tzinfo=UTC), tag=None, named=True)
     _store(datetime(2026, 8, 23, 7, 0, tzinfo=UTC), tag=None)
     race_args: list[tuple] = []

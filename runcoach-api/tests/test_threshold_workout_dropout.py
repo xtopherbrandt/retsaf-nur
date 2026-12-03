@@ -87,6 +87,7 @@ def _load_support(name: str):
 
 
 fit_patch = _load_support("fit_patch")
+workouts_read = _load_support("threshold_workouts_read")
 
 
 # ---------------------------------------------------------------------------
@@ -179,9 +180,11 @@ def _served_workout(client: TestClient, session_id: str) -> dict:
     response = client.get("/state")
     assert response.status_code == 200, response.text
     [determinant] = [d for d in response.json()["determinants"] if d["name"] == "functional_threshold_pace"]
-    print(f"  efforts {determinant['efforts']}\n  excluded {determinant['excluded']}")
-    assert determinant["excluded"] == []
-    [effort] = determinant["efforts"]
+    workouts = workouts_read.read(NOW)
+    print(f"  efforts {determinant['efforts']}\n  excluded {determinant['excluded']}\n  read {workouts}")
+    # Since F043 a qualified workout is in neither served list: it is the estimate's confirmation.
+    assert determinant["excluded"] == [] and determinant["efforts"] == []
+    [effort] = workouts
     assert effort["session_id"] == session_id
     return effort
 

@@ -32,6 +32,7 @@ from runcoach_api.metrics.response_weeks import (
     weekly,
 )
 from runcoach_api.metrics.steady_response import TIED_FROM_FRACTION, TIED_TO_FRACTION, in_band, in_tied_band
+from runcoach_api.metrics.riegel_b import POPULATION_B
 from runcoach_api.metrics.threshold_pace import estimate
 
 UTC = ZoneInfo("UTC")
@@ -618,8 +619,8 @@ def test_f038_ac2_the_threshold_is_the_estimate_at_start_less_1_us():
     rows = [*_two_races(), _race_row("r3", AC2_START - US, 240.0)]
     sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
     entry = run_thresholds(sessions, rows, rules_version=V2)["run"]
-    expected = estimate(rows, AC2_START - US)
-    without_r3 = estimate(rows, AC2_START - 2 * US)
+    expected = estimate(rows, AC2_START - US, POPULATION_B)
+    without_r3 = estimate(rows, AC2_START - 2 * US, POPULATION_B)
     print(
         f"[slice compared] T={entry.threshold_s_km!r} expected={expected.value!r} without_r3={without_r3.value!r}"
     )
@@ -631,8 +632,8 @@ def test_f038_ac2_a_qualifying_race_is_not_in_its_own_threshold():
     rows = [*_two_races(), _race_row("run", AC2_START, 240.0)]
     sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
     entry = run_thresholds(sessions, rows, rules_version=V2)["run"]
-    before = estimate(rows, AC2_START - US)
-    with_itself = estimate(rows, AC2_START)
+    before = estimate(rows, AC2_START - US, POPULATION_B)
+    with_itself = estimate(rows, AC2_START, POPULATION_B)
     print(
         f"[slice compared] T={entry.threshold_s_km!r} before={before.value!r} with_itself={with_itself.value!r}"
     )
@@ -646,9 +647,10 @@ def test_f038_ac2_a_qualifying_race_is_not_in_its_own_threshold():
 def test_f038_ac2_a_non_finite_estimate_is_no_threshold():
     # Real rows, no patch: a finite but absurd GAP pace overflows the interval's slow end, so the
     # estimate carries a finite value with an infinite interval_high (as GET /state's
-    # estimate_not_finite judges it).
-    rows = [_race_row("huge", AC2_START - timedelta(days=1), 1.75e308)]
-    result = estimate(rows, AC2_START - US)
+    # estimate_not_finite judges it). A 60-minute race, so its 60-minute pace is the pace run (a
+    # shorter one converts slower, past float range, and is excluded).
+    rows = [_race_row("huge", AC2_START - timedelta(days=1), 1.75e308, duration=3600)]
+    result = estimate(rows, AC2_START - US, POPULATION_B)
     assert math.isfinite(result.value) and not math.isfinite(result.interval_high)
     sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
     entry = run_thresholds(sessions, rows, rules_version=V2)["run"]
@@ -659,11 +661,11 @@ def test_run_thresholds_a_non_finite_error_alone_is_no_threshold(monkeypatch):
     # Real rows cannot give a non-finite error with a finite interval (error is sqrt(P) and the
     # interval's ends are z sqrt(P) from x), so the seam is patched: the real two-race estimate
     # with only its error replaced.
-    real = estimate(_two_races(), AC2_START - US)
+    real = estimate(_two_races(), AC2_START - US, POPULATION_B)
     assert real.confidence == "medium"
     for bad in (math.inf, math.nan):
         patched = dataclasses.replace(real, error=bad)
-        monkeypatch.setattr(rw.threshold_pace, "estimate", lambda rows, as_of, p=patched: p)
+        monkeypatch.setattr(rw.threshold_pace, "estimate", lambda rows, as_of, b, p=patched: p)
         sessions = [_session("run", AC2_START.isoformat(), _v2([300.0]))]
         entry = run_thresholds(sessions, _two_races(), rules_version=V2)["run"]
         print(f"[slice compared] error={bad!r} value={patched.value!r} entry={entry}")
@@ -677,7 +679,7 @@ def test_run_thresholds_low_keeps_the_value_and_none_has_none():
         _session("first", (AC2_START - timedelta(days=30)).isoformat(), _v2([300.0])),
     ]
     entries = run_thresholds(sessions, _two_races(), rules_version=V2)
-    low = estimate(_two_races(), AC2_START + timedelta(days=60) - US)
+    low = estimate(_two_races(), AC2_START + timedelta(days=60) - US, POPULATION_B)
     assert low.confidence == "low"
     assert entries["late"] == RunThreshold("threshold_low", low.value, "low")
     assert entries["first"] == RunThreshold("no_threshold", None, None)

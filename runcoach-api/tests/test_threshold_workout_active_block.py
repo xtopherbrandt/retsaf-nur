@@ -998,6 +998,13 @@ def test_parameters_carry_the_workout_bounds():
         "workout_min_active_s": 590,
         "workout_min_rep_s": 290,
         "workout_rep_band": 1.10,
+        "held_s": 3600,
+        "band_min_s": 1200,
+        "band_max_s": 7200,
+        "population_b": 1.06,
+        "confirm_tolerance": 0.03,
+        "confirm_noise_factor": 4,
+        "workout_check_days": 42,
     }
 
 

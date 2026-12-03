@@ -1,8 +1,9 @@
-"""Functional threshold pace from tagged races and threshold workouts (F024, F026, F027, spec/04
-section 4.3): the qualifier and the filter.
+"""Functional threshold pace from tagged races converted to a 60-minute pace, confirmed by threshold
+workouts (F024, F026, F027, F043, spec/04 section 4.3): the qualifier and the filter.
 
 **Pure, by design**, on the pattern of ``metrics/load_chart.py`` and ``metrics/hrv_trend.py``:
-``estimate`` takes plain candidate rows and an aware ``as_of`` instant and returns a frozen
+``estimate`` takes plain candidate rows, an aware ``as_of`` instant and the endurance exponent
+``b`` (a finite float above zero, chosen by the caller) and returns a frozen
 dataclass; it imports neither ``config`` nor ``db`` nor ``fastapi``. The route reads the candidate
 sessions and their F013 features and hands them over; the suites drive the computation with
 hand-built dicts and no database. Rows are read **by key**, so a ``sqlite3.Row``-derived dict and a
@@ -21,7 +22,8 @@ plain dict are interchangeable:
 ``threshold_workout_names``); the estimator filters and labels on ``kind`` and never reads
 ``activity_tag``. A row whose ``sport`` is not ``running`` or whose ``kind`` is neither is in
 neither ``efforts`` nor ``excluded``. ``admitted_by`` and ``workout_name`` are carried from the row
-onto each workout's ``Effort`` or ``Exclusion`` when the reader provides them.
+onto each workout's ``Exclusion`` when the reader provides them, and ``workout_name`` onto its
+``Confirmation``.
 
 **Which races qualify** (F024 reference section 2), checked in this order; the first that fails is
 the reason:
@@ -29,7 +31,7 @@ the reason:
 1. ``kind`` is ``race`` (the reader's decision from the tag).
 2. The duration ``d`` is ``timer_time_s``, or the summary ``duration_s`` when ``timer_time_s`` is
    ``None``; ``d`` must be a real number (a bool or a string is refused, not coerced), finite, and
-   ``1200 <= d <= 3600``. Otherwise ``outside_threshold_band``.
+   ``1200 <= d <= 7200`` (F043 ruling R2). Otherwise ``outside_threshold_band``.
 3. The flags hold neither ``distance_regressed`` nor ``smart_recording``, checked in that fixed
    order whatever order the flags arrive in. Otherwise the first of those two present.
 4. ``gap_avg_pace_s_per_km`` is a real number, finite and > 0, whose speed ``1000 / pace`` is finite
@@ -39,11 +41,16 @@ the reason:
 Degraded GPS never excludes: the fraction is carried on each effort for the athlete to judge.
 Rows whose ``start_time`` is after ``as_of`` are ignored entirely, qualifying or not.
 
-**The filter** (reference section 3, constants of section 1): in log speed ``y = ln(1000 / pace)``,
-efforts replayed in ``start_time`` then ``session_id`` order. The first sets ``x = y`` and
+**The conversion** (F043 reference section 2): a race enters at ``p60 = p * (HELD_S / d) **
+(1 - 1 / b)``, the pace held for 60 minutes along Riegel's line, its GAP pace ``p`` kept as run; a
+conversion with no usable pace (a ``b`` near 0) is ``gap_pace_unavailable``.
+
+**The filter** (F024 reference section 3, constants of section 1): in log speed
+``y = ln(1000 / p60)``, races replayed in ``start_time``, then (at one instant) races before
+workouts, then ``session_id`` order. The first race sets ``x = y`` and
 ``P = R``; each later one, ``dt`` fractional days after the previous, ``P += Q dt``,
 ``K = P / (P + R)``, ``x += K (y - x)``, ``P = (1 - K) P``; at ``as_of``, ``P += Q dt``. Each
-effort carries the gain it entered with (1 for the first). Published: pace ``1000 / exp(x)``, the
+race carries the gain it entered with (1 for the first). Published: pace ``1000 / exp(x)``, the
 80 % interval ``1000 / exp(x +- z sqrt(P))`` (fast end first, symmetric in log speed), ``error =
 sqrt(P)``, and the label: ``high`` while ``P <= R``, ``medium`` while ``P <= 4 R``, ``low`` above.
 Labels compare P with R and 4 R directly, never ``sqrt(P)`` with 0.05; in doubles the reference's
@@ -51,11 +58,19 @@ boundaries land on their stated side with no tolerance (one race and 42 days giv
 
 ``short_races_only`` is true when at least one race is used and every race used lasted under
 ``SHORT_RACE_S`` (a 20-30 min race reads threshold fast); workouts never set it (F026 reference
-section 4). It is a display warning and changes no number. With no qualifying effort the result is
-unavailable, ``no_qualifying_effort``, and every number is ``None``.
+section 4). It is a display warning and changes no number. Before the first race the result is
+unavailable, ``no_qualifying_effort``, and every number is ``None``, also when workouts qualify.
 
-**Threshold workouts** (F027 reference sections 3 and 4, which amend F026's). A workout enters the
-same filter with the same ``R``, at its session ``start_time``, with ``y`` from the GAP pace over
+**Threshold workouts confirm, never move** (F043 reference section 3). A qualified workout at GAP
+pace ``w`` is read at its start with ``x`` and ``P`` advanced to it: it confirms when a race has
+entered and ``abs(w * exp(x) / 1000 - 1) <= CONFIRM_TOLERANCE``; then ``x`` is unchanged and
+``P = P * 4R / (P + 4R)`` (noise ``CONFIRM_NOISE_FACTOR * R``). Otherwise nothing changes. The
+label cap: a race sets it to ``high``; a confirmation lowers it to the label ``P`` gave just before
+it; the served label is the lower of the label ``P`` gives at ``as_of`` and the cap
+(``_cap_label``). The interval and error stay from ``P``. Every qualified workout is a
+``Confirmation`` (in neither ``efforts`` nor ``excluded``); one that fails stays in ``excluded``.
+
+Which workouts qualify (F027 reference sections 3 and 4, which amend F026's): the GAP pace is over
 its counted reps' windows. Its row carries what the reader decided from its laps, steps and
 records, by key:
 
@@ -75,8 +90,7 @@ flag row above; orders 8 to 11, ``block_reason``, then ``A`` finite and at least
 ``workout_lap_reason`` decides orders 1 to 5, so the reader applies them before any record read
 with the estimator's own rule; order 2 (``laps_unreadable``) and order 6 (the record reasons) are
 the reader's, which lists them as unreadable entries. Each ``Effort`` and ``Exclusion`` carries its
-``kind``; a workout's ``duration_s`` is ``A`` and its ``active_blocks`` the count of runs of
-consecutive counted laps (``None`` for a race).
+``kind``.
 
 **The sustained work reps of a threshold workout** (F027 reference section 3, section 4 orders 3
 to 5 and 8 to 11), also pure: ``active_laps``, ``rep_paces`` and ``active_block`` read laps,
@@ -97,6 +111,7 @@ from types import MappingProxyType
 from typing import Any
 
 from runcoach_api.metrics import finite as _finite_screen
+from runcoach_api.metrics import riegel_b
 
 TYPICAL_ERROR = 0.025
 """sqrt(R): one race's typical error in log speed (2.5 % of speed; user ruling 2026-10-14)."""
@@ -114,7 +129,18 @@ HIGH_MAX_ERROR = TYPICAL_ERROR
 MEDIUM_MAX_ERROR = 2 * TYPICAL_ERROR
 SHORT_RACE_S = 1800
 BAND_MIN_S = 1200
-BAND_MAX_S = 3600
+BAND_MAX_S = 7200
+"""Races of 20 minutes to 2 hours, both ends inclusive (F043 ruling R2; 3600 before it)."""
+HELD_S = 3600
+"""A race enters at the pace it would hold for this many seconds (F043 ruling R3)."""
+POPULATION_B = riegel_b.POPULATION_B
+"""F029's population exponent, read, not copied: the b a caller falls back to (F043 ruling R8)."""
+CONFIRM_TOLERANCE = 0.03
+"""A qualified workout within 3 % of the threshold before it confirms it (F043 ruling R6, inclusive)."""
+CONFIRM_NOISE_FACTOR = 4
+"""A confirmation counts as an observation of noise ``4 R``: a quarter of a race (F043 ruling R6)."""
+WORKOUT_CHECK_DAYS = 42
+"""Workouts of the last 6 weeks are listed beside the estimate (F043 ruling R4)."""
 SECONDS_PER_DAY = 86400.0
 WORKOUT_MIN_ACTIVE_S = 590
 """A threshold workout's least counted time ``A`` in seconds (F027 reference section 4 order 10:
@@ -135,10 +161,17 @@ PARAMETERS: Mapping[str, float | int] = MappingProxyType(
         "workout_min_active_s": WORKOUT_MIN_ACTIVE_S,
         "workout_min_rep_s": WORKOUT_MIN_REP_S,
         "workout_rep_band": WORKOUT_REP_BAND,
+        "held_s": HELD_S,
+        "band_min_s": BAND_MIN_S,
+        "band_max_s": BAND_MAX_S,
+        "population_b": POPULATION_B,
+        "confirm_tolerance": CONFIRM_TOLERANCE,
+        "confirm_noise_factor": CONFIRM_NOISE_FACTOR,
+        "workout_check_days": WORKOUT_CHECK_DAYS,
     }
 )
-"""The F024 reference section 1 keys and values and F027's three workout bounds, served as the
-response's ``parameters``."""
+"""The F024 reference section 1 keys and values, F027's three workout bounds and F043's reference
+section 1 constants, served as the response's ``parameters``."""
 
 RUNNING = "running"
 RACE = "race"
@@ -155,13 +188,12 @@ ACTIVE_TIME_BELOW_MINIMUM = "active_time_below_minimum"
 
 @dataclass(frozen=True)
 class Effort:
-    """A qualifying race or threshold workout used by the filter, with the gain ``K`` it entered with.
+    """A qualifying race used by the filter, with the gain ``K`` it entered with.
 
-    For a workout, ``duration_s`` is its counted time ``A``, the GAP pace and the two fractions are
-    over its counted windows, and ``active_blocks`` counts runs of consecutive counted laps; a race's
-    ``active_blocks`` is ``None``. ``admitted_by`` (``tag``, ``name``, in that order) and
-    ``workout_name`` are the reader's admission record for a workout, ``None`` when the row carries
-    none and on every race."""
+    ``gap_pace_s_per_km`` is the pace as run and ``held_pace_s_per_km`` the 60-minute pace it entered
+    at (``p60``). Only races are efforts (``kind`` is ``race``, ``active_blocks``, ``admitted_by`` and
+    ``workout_name`` ``None``); a qualified workout is a ``Confirmation``. The workout fields stay so
+    the served shape is unchanged."""
 
     session_id: str
     start_time: datetime
@@ -174,6 +206,25 @@ class Effort:
     active_blocks: int | None
     admitted_by: tuple[str, ...] | None = None
     workout_name: str | None = None
+    held_pace_s_per_km: float | None = None
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    """A qualified threshold workout as the replay read it (F043 reference section 3).
+
+    ``confirmed`` when a race had entered and ``abs(w * exp(x) / 1000 - 1) <= CONFIRM_TOLERANCE``;
+    ``off_by`` is ``w * exp(x) / 1000 - 1`` against the threshold just before it (``None`` before the
+    first race or when not finite); ``label_before`` the served, capped label just before it
+    (``None`` before the first race)."""
+
+    session_id: str
+    start_time: datetime
+    workout_name: str | None
+    gap_pace_s_per_km: float
+    confirmed: bool
+    off_by: float | None
+    label_before: str | None
 
 
 @dataclass(frozen=True)
@@ -191,7 +242,11 @@ class Exclusion:
 
 @dataclass(frozen=True)
 class ThresholdPace:
-    """The estimate at ``as_of``; every number is ``None`` when ``unavailable`` is set."""
+    """The estimate at ``as_of``; every number is ``None`` when ``unavailable`` is set.
+
+    ``confidence`` is the served label, the lower of ``confidence_from_error`` (the label ``P``
+    gives) and the label cap; ``confidence_capped`` is true when the cap lowered it.
+    ``confirmations`` lists every qualified workout replayed, oldest first, also when unavailable."""
 
     as_of: datetime
     efforts: tuple[Effort, ...]
@@ -206,6 +261,9 @@ class ThresholdPace:
     short_races_only: bool
     unavailable: str | None
     parameters: Mapping[str, float | int] = field(default_factory=lambda: dict(PARAMETERS))
+    confirmations: tuple[Confirmation, ...] = ()
+    confidence_capped: bool = False
+    confidence_from_error: str | None = None
 
 
 def _aware(value: Any, what: str) -> datetime:
@@ -274,6 +332,41 @@ def _label(variance: float) -> str:
     return "low"
 
 
+_LABEL_RANK = {"low": 0, "medium": 1, "high": 2}
+
+
+def _cap_label(label_from_p: str, cap: str) -> str:
+    """The served label: the lower of the label ``P`` gives and the cap (F043 reference section 3)."""
+    return label_from_p if _LABEL_RANK[label_from_p] <= _LABEL_RANK[cap] else cap
+
+
+def held_pace(pace: float, duration: float, b: float) -> float:
+    """``p60 = pace * (HELD_S / duration) ** (1 - 1 / b)``: the pace held for ``HELD_S`` along
+    Riegel's line through a race of ``duration`` s at ``pace`` (F043 reference section 2 item 2).
+    A power past float range reads as ``inf`` rather than raising."""
+    try:
+        return pace * (HELD_S / duration) ** (1 - 1 / b)
+    except OverflowError:
+        return math.inf
+
+
+def _check_b(b: Any) -> float:
+    """``b`` as a float when it is a real, finite number above zero, else ``ValueError``."""
+    number = _real(b)
+    if number is None or number <= 0:
+        raise ValueError(f"b must be a finite number above zero, not {b!r}")
+    return number
+
+
+def _off_by(pace: float, x: float) -> float | None:
+    """``w * exp(x) / 1000 - 1`` in that float form, ``None`` when it is not finite."""
+    try:
+        ratio = pace * math.exp(x) / 1000 - 1
+    except OverflowError:
+        return None
+    return ratio if math.isfinite(ratio) else None
+
+
 def _days(later: datetime, earlier: datetime) -> float:
     return (later - earlier).total_seconds() / SECONDS_PER_DAY
 
@@ -335,22 +428,26 @@ def _exclusion(session_id: str, start: datetime, reason: str, row: Mapping[str, 
     return Exclusion(session_id, start, reason, row["kind"], admitted_by, workout_name)
 
 
-def estimate(rows: Iterable[Mapping[str, Any]], as_of: datetime) -> ThresholdPace:
-    """Qualify ``rows`` and replay the filter to ``as_of`` (an aware instant)."""
+def estimate(rows: Iterable[Mapping[str, Any]], as_of: datetime, b: float) -> ThresholdPace:
+    """Qualify ``rows`` and replay the filter to ``as_of`` (an aware instant), each race converted
+    to its 60-minute pace with the endurance exponent ``b`` (a real, finite number above zero, else
+    ``ValueError``: the caller chooses it and this is its guard)."""
+    b = _check_b(b)
     as_of = _aware(as_of, "as_of")
-    candidates: list[tuple[datetime, str, Mapping[str, Any]]] = []
+    candidates: list[tuple[datetime, int, str, Mapping[str, Any]]] = []
     for row in rows:
         if row.get("sport") != RUNNING or row.get("kind") not in KINDS:
             continue
         start = _aware(row["start_time"], f"session {row.get('session_id')!r} start_time")
         if start > as_of:
             continue
-        candidates.append((start, str(row["session_id"]), row))
-    candidates.sort(key=lambda item: (item[0], item[1]))
+        # At one instant races go before workouts, then session-id order (reference section 3).
+        candidates.append((start, 0 if row["kind"] == RACE else 1, str(row["session_id"]), row))
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
 
-    used: list[tuple[datetime, str, Mapping[str, Any], float, float]] = []
+    used: list[tuple[datetime, str, Mapping[str, Any], float, float, float | None]] = []
     excluded: list[Exclusion] = []
-    for start, session_id, row in candidates:
+    for start, _order, session_id, row in candidates:
         kind = row["kind"]
         if kind == RACE:
             duration = duration_of(row)
@@ -377,9 +474,61 @@ def estimate(rows: Iterable[Mapping[str, Any]], as_of: datetime) -> ThresholdPac
         if y is None:
             excluded.append(_exclusion(session_id, start, GAP_PACE_UNAVAILABLE, row))
             continue
-        used.append((start, session_id, row, duration, y))
+        if kind == RACE:
+            # The race enters at its 60-minute pace; a conversion past float range (a b near 0)
+            # leaves no usable pace.
+            held = held_pace(float(row["gap_avg_pace_s_per_km"]), duration, b)
+            y = _log_speed(held)
+            if y is None:
+                excluded.append(_exclusion(session_id, start, GAP_PACE_UNAVAILABLE, row))
+                continue
+            used.append((start, session_id, row, duration, y, held))
+        else:
+            used.append((start, session_id, row, duration, y, None))
 
-    if not used:
+    efforts: list[Effort] = []
+    confirmations: list[Confirmation] = []
+    x: float | None = None
+    variance = 0.0
+    cap = "high"
+    previous: datetime | None = None
+    for start, session_id, row, duration, y, held in used:
+        pace = float(row["gap_avg_pace_s_per_km"])
+        if row["kind"] != RACE:
+            confirmations.append(_replay_workout(session_id, start, row, pace, x, variance, previous, cap))
+            if confirmations[-1].confirmed:
+                assert previous is not None
+                advanced = variance + Q_PER_DAY * _days(start, previous)
+                cap = _cap_label(_label(advanced), cap)
+                variance = advanced * (CONFIRM_NOISE_FACTOR * R) / (advanced + CONFIRM_NOISE_FACTOR * R)
+                previous = start
+            continue
+        if x is None:
+            x, variance, gain = y, R, 1.0
+        else:
+            assert previous is not None
+            variance = variance + Q_PER_DAY * _days(start, previous)
+            gain = variance / (variance + R)
+            x = x + gain * (y - x)
+            variance = (1 - gain) * variance
+        cap = "high"
+        previous = start
+        efforts.append(
+            Effort(
+                session_id=session_id,
+                start_time=start,
+                duration_s=duration,
+                gap_pace_s_per_km=pace,
+                gap_coverage=row.get("gap_coverage"),
+                gps_degraded_fraction=row.get("gps_degraded_fraction"),
+                gain=gain,
+                kind=RACE,
+                active_blocks=None,
+                held_pace_s_per_km=held,
+            )
+        )
+
+    if x is None:
         return ThresholdPace(
             as_of=as_of,
             efforts=(),
@@ -393,40 +542,13 @@ def estimate(rows: Iterable[Mapping[str, Any]], as_of: datetime) -> ThresholdPac
             confidence=None,
             short_races_only=False,
             unavailable=NO_QUALIFYING_EFFORT,
-        )
-
-    efforts: list[Effort] = []
-    x = 0.0
-    variance = 0.0
-    previous: datetime | None = None
-    for start, session_id, row, duration, y in used:
-        if previous is None:
-            x, variance, gain = y, R, 1.0
-        else:
-            variance = variance + Q_PER_DAY * _days(start, previous)
-            gain = variance / (variance + R)
-            x = x + gain * (y - x)
-            variance = (1 - gain) * variance
-        previous = start
-        admitted_by, workout_name = _admission(row)
-        efforts.append(
-            Effort(
-                session_id=session_id,
-                start_time=start,
-                duration_s=duration,
-                gap_pace_s_per_km=float(row["gap_avg_pace_s_per_km"]),
-                gap_coverage=row.get("gap_coverage"),
-                gps_degraded_fraction=row.get("gps_degraded_fraction"),
-                gain=gain,
-                kind=row["kind"],
-                active_blocks=None if row["kind"] == RACE else row.get("active_blocks"),
-                admitted_by=admitted_by,
-                workout_name=workout_name,
-            )
+            confirmations=tuple(confirmations),
         )
     assert previous is not None
     variance = variance + Q_PER_DAY * _days(as_of, previous)
     spread = Z * math.sqrt(variance)
+    from_error = _label(variance)
+    served = _cap_label(from_error, cap)
     return ThresholdPace(
         as_of=as_of,
         efforts=tuple(efforts),
@@ -437,10 +559,35 @@ def estimate(rows: Iterable[Mapping[str, Any]], as_of: datetime) -> ThresholdPac
         interval_low=_pace_at(x + spread),
         interval_high=_pace_at(x - spread),
         error=math.sqrt(variance),
-        confidence=_label(variance),
+        confidence=served,
         short_races_only=_short_races_only(efforts),
         unavailable=None,
+        confirmations=tuple(confirmations),
+        confidence_capped=served != from_error,
+        confidence_from_error=from_error,
     )
+
+
+def _replay_workout(
+    session_id: str,
+    start: datetime,
+    row: Mapping[str, Any],
+    pace: float,
+    x: float | None,
+    variance: float,
+    previous: datetime | None,
+    cap: str,
+) -> Confirmation:
+    """A qualified workout read against the state just before it, ``P`` advanced to its start
+    (reference section 3). It confirms when a race has entered and it lies within
+    ``CONFIRM_TOLERANCE`` of the threshold; the caller applies the confirmation's update."""
+    workout_name = row.get("workout_name")
+    if x is None or previous is None:
+        return Confirmation(session_id, start, workout_name, pace, False, None, None)
+    advanced = variance + Q_PER_DAY * _days(start, previous)
+    off_by = _off_by(pace, x)
+    confirmed = off_by is not None and abs(off_by) <= CONFIRM_TOLERANCE
+    return Confirmation(session_id, start, workout_name, pace, confirmed, off_by, _cap_label(_label(advanced), cap))
 
 
 # -- Admission by workout name (F027 reference section 2) ------------------------------------------

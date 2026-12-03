@@ -9,8 +9,9 @@ has ten or more steady minutes, and it is from 2024; so the races' paces are cho
 run's tied band on its steady minutes, and the run's records stay the watch's own.
 
 **The races** are stored through ``db.persist`` with 1 Hz chest-strap records on flat ground at one
-GAP pace, as ``test_threshold_pace_qualifying.py`` builds them, 1500 s long (inside the 1200-3600 s
-threshold band), so each race's own row is ``computed`` too:
+GAP pace, as ``test_threshold_pace_qualifying.py`` builds them, 3600 s long (inside the 1200-7200 s
+threshold band; a 60-minute race enters threshold at its own pace for any b, F043), so each race's
+own row is ``computed`` too:
 
 - AC2: race 1 at 250 s/km on 2026-08-22 and race 2 at 290 s/km a week later, both tagged at
   persist. Race 2 is judged on race 1 alone (tied band about 284-313 s/km, which holds its 290 s/km
@@ -63,7 +64,7 @@ NOW = datetime.datetime(2026, 9, 8, 12, 0, tzinfo=datetime.UTC)
 FROM, TO = "2026-08-17", "2026-09-06"
 RUN_WEEK = "2026-08-31"
 RUN_FILE = "strap_run_hrv.fit"
-RACE_S = 1500.0
+RACE_S = 3600.0
 RACE_1 = (datetime.datetime(2026, 8, 22, 7, 0, tzinfo=datetime.UTC), 250.0)
 RACE_2 = (datetime.datetime(2026, 8, 29, 7, 0, tzinfo=datetime.UTC), 290.0)
 LATER_RACE = (datetime.datetime(2026, 8, 29, 7, 0, tzinfo=datetime.UTC), 272.0)

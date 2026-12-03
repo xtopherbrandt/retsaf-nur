@@ -78,7 +78,7 @@ def _store(
     start: datetime,
     *,
     pace: float = 270.0,
-    duration_s: float = 1800.0,
+    duration_s: float = 3600.0,  # a 60-minute race enters at its own pace for any b (F043)
     tag: str | None = "race",
     sport: str = "running",
     device: str = "fr945",
@@ -596,13 +596,13 @@ def test_the_summary_duration_counts_when_the_timer_is_null() -> None:
     assert [(e["session_id"], e["duration_s"]) for e in determinant["efforts"]] == [(race, 2000.0)]
 
 
-def test_races_of_exactly_1200_s_and_3600_s_are_read_and_used() -> None:
+def test_races_of_exactly_1200_s_and_7200_s_are_read_and_used() -> None:
     """The band is closed at both ends in the reader's pre-filter, as in the estimator."""
     short = _store(datetime(2026, 9, 6, 7, 0, tzinfo=UTC), duration_s=1200.0)
-    long = _store(datetime(2026, 9, 13, 7, 0, tzinfo=UTC), duration_s=3600.0)
+    long = _store(datetime(2026, 9, 13, 7, 0, tzinfo=UTC), duration_s=7200.0)
     with TestClient(app) as client:
         determinant = _ftp(_ok(client))
-    assert [(e["session_id"], e["duration_s"]) for e in determinant["efforts"]] == [(short, 1200.0), (long, 3600.0)]
+    assert [(e["session_id"], e["duration_s"]) for e in determinant["efforts"]] == [(short, 1200.0), (long, 7200.0)]
     assert determinant["excluded"] == []
 
 

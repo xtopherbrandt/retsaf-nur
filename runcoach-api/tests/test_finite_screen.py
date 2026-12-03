@@ -135,9 +135,9 @@ def test_duration_of_and_in_band_are_public() -> None:
 
     assert threshold_pace.in_band(1200) is True
     assert threshold_pace.in_band(1200.0) is True
-    assert threshold_pace.in_band(3600.0) is True
+    assert threshold_pace.in_band(7200.0) is True
     assert threshold_pace.in_band(1199.999) is False
-    assert threshold_pace.in_band(3600.001) is False
+    assert threshold_pace.in_band(7200.001) is False
     assert threshold_pace.in_band(None) is False
 
     # The store's reader applies the same rule, not a copy of it.
