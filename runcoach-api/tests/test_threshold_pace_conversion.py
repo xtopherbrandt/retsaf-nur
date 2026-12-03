@@ -212,6 +212,28 @@ def test_ac4_without_the_cap_the_label_reads_high(monkeypatch: pytest.MonkeyPatc
     assert result.confidence_capped is False
 
 
+def test_a_confirmations_label_before_is_the_capped_label() -> None:
+    """Reference section 3: ``label_before`` is the served, capped label just before a workout.
+    After the first confirmation the cap is ``medium``; three hours later P alone still gives
+    ``high`` (error 2.488 %, clear of the 2.5 % bar), so a second workout's ``label_before`` reads
+    ``medium`` only through the cap."""
+    second = 49.125  # three hours after the first workout
+    before_second = estimate(_ac4(), _at(second), B)
+    print("label_before premise:", before_second.error, before_second.confidence_from_error)
+    assert abs(before_second.error * 100 - 2.488) <= TOL
+    assert before_second.confidence_from_error == "high"
+    assert before_second.confidence == "medium"
+    result = estimate([*_ac4(), _workout("w2", second, 261.0)], _at(second), B)
+    print("label_before:", result.confirmations)
+    first, later = result.confirmations
+    assert (first.session_id, first.confirmed, first.label_before) == ("w", True, "medium")
+    assert (later.session_id, later.confirmed) == ("w2", True)
+    assert abs(later.off_by - 0.02407) <= 1e-5
+    assert later.label_before == "medium"
+    assert result.confidence == "medium" and result.confidence_from_error == "high"
+    _assert_against_oracle(result, _oracle([FIVE_K, HALF], [(49, 260.0), (second, 261.0)], second))
+
+
 # --- AC5: no confirmation, and workouts never in the value --------------------------------------
 
 
