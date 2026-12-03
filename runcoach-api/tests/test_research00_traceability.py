@@ -767,7 +767,7 @@ PINNED_SHA256 = {
     "REG-28/Pinned": "6f6a2e0e1e2d",
     "REG-29/Pinned": "6f6a2e0e1e2d",
     "REG-30/Pinned": "6f6a2e0e1e2d",
-    "REG-31/Pinned": "dcd9dd3c915e.88c5791ed487.6c48a4794dba",
+    "REG-31/Pinned": "dcd9dd3c915e.88c5791ed487.6c48a4794dba.a4729fde37f1",
     "REG-32/Pinned": "0dce9981d74c.c6a9b8ebb202.f0d3ccf75cb1.3776571e3026.a03d22903888.bcecd2f1c203.d89aba1f1c27.a99a36360c06.449d2aaf610a.dd7f54419317",
     "REG-33/Pinned": "d90c7d6ea813.60c897436887.648cbc80473b.24c86ce98046.81a06ec66892.3124d65c9604.a34d6a90fb58.fb19941ff787.527545f6a9f9.64b908c90bd9.ca1670f4f435.7e1dc2a966d6",
     "REG-34/Pinned": "9b5f549a5a9a.244454604b06.44fec3cc16c7.bc4e9c34de4b.9028df95eb7d.bbe582cb2898.15244fbd2317.2d0fd2633eac.008d76193573.90f8f619dd80.55f3cadb5105.4ce2932a5267.1435788e1aaf.2e4a1c4c2a1c.f3f920f53578.0eedd130d9c2",
@@ -1056,6 +1056,7 @@ HISTORY_SHA256 = {
     "H-49": "fa4816d454af",
     "H-50": "50dd066faf0c",
     "H-51": "79d11d648d0f",
+    "H-52": "5106f623b762",
     "## Retired IDs": "df75a433ff9c",
     "PRIN-16 retired": "44a1c18ceea9",
 }
@@ -1075,7 +1076,7 @@ REVIEW_PROSE_SHA256 = (
     "f525c1426b61", "e1042d5f25d3", "f2824d0fdaf4", "41d592e87044", "afe00eb5205d", "cab83feaf822",
     "78230d41eec8", "06eac0481428", "37bbe528e395", "0170e02e7fbe", "27ebe42c2ece", "69684bc1b792",
     "e0c704ade75f", "4dbe8c6399e8", "30018975880d", "4f70f94683e6", "f0fa02db486a", "4e648f2cf98a",
-    "983e328d28a2", "2b93e78ec588",
+    "983e328d28a2", "1aef4fbac06d", "b09b2679a53a", "23d6f6b7b5c8",
 )
 
 #: ``FROZEN_ROUNDS`` (review cycle 2, S1): each ``Round N:`` paragraph under ``## Rounds`` that a commit
@@ -1126,6 +1127,8 @@ FROZEN_ROUNDS = {
     "38": "f0fa02db486a",
     "39": "4e648f2cf98a",
     "40": "983e328d28a2",
+    "41": "1aef4fbac06d",
+    "42": "b09b2679a53a",
 }
 
 #: A second copy of ``FROZEN_ROUNDS``, as ``_NON_C_AUTHORITIES_PIN`` is of its map: a hand edit that
@@ -1173,6 +1176,8 @@ _FROZEN_ROUNDS_PIN = {
     "38": "f0fa02db486a",
     "39": "4e648f2cf98a",
     "40": "983e328d28a2",
+    "41": "1aef4fbac06d",
+    "42": "b09b2679a53a",
 }
 
 #: ``REVIEW_LINE_SHA256`` (S3): each verdict line of 00-meaning-review.md, label, verdict, judged digest
@@ -1349,7 +1354,7 @@ REVIEW_LINE_SHA256 = {
     "DOC-17": "ece275d2641d",
     "DOC-17/Scope": "9306e2d5632c",
     "DOC-17/Not": "bfafc2622828",
-    "DOC-18": "9fe701190438",
+    "DOC-18": "b7bf2ad40c08",
     "DOC-18/Scope": "6d7583bae7ec",
     "DOC-18/Not": "fc35a93d094d",
     "DOC-15": "c7b926b15355",
@@ -1552,9 +1557,9 @@ REVIEW_LINE_SHA256 = {
     "REG-30": "68540b955d5e",
     "REG-30/Scope": "75b457fa786c",
     "REG-30/Not": "a2f98f571260",
-    "REG-31": "b4d843004d31",
-    "REG-31/Scope": "6c5a2eebde08",
-    "REG-31/Not": "05612aca4f03",
+    "REG-31": "d932d20fca57",
+    "REG-31/Scope": "a9c305b91835",
+    "REG-31/Not": "49a2c6e33b18",
     "REG-32": "a0658e9b2c58",
     "REG-32/Scope": "d7bdffc049c6",
     "REG-32/Not": "106480f8fc9b",
@@ -4937,7 +4942,7 @@ def test_real_path_ac3_ac5_history_entries_retired_ids_and_arrows() -> None:
     print(f"[slice compared] {len(history_ids(history))} entries, retired listed {listed}, derived {derived}: "
           f"{errors[:10]}")
     assert errors == []
-    assert history_ids(history) == [f"H-{i:02d}" for i in range(1, 52)]
+    assert history_ids(history) == [f"H-{i:02d}" for i in range(1, 53)]
     assert listed == derived and listed
     assert not set(listed) & set(rule_ids(research))
 
