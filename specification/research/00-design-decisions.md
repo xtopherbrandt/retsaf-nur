@@ -397,7 +397,7 @@ Scope: every rule that research/00 names as a design invariant.
 Not: a heuristic default, which DOC-06 governs.
 Pinned: none
 
-**DOC-18.** Register rows MUST be ratified from the cited research, except the §3.1–§3.4 resolutions and the spec-introduced rows REG-10 to REG-15, REG-17 and REG-18 and the rules split off them, REG-25, REG-26, REG-28, REG-29 and REG-30, whose batches were ratified as H-04 and H-05 record, REG-31, as H-42, H-43 and H-44 record, and REG-32 to REG-35, as H-45 to H-51 record.
+**DOC-18.** Register rows MUST be ratified from the cited research, except the §3.1–§3.4 resolutions and the spec-introduced rows REG-10 to REG-15, REG-17 and REG-18 and the rules split off them, REG-25, REG-26, REG-28, REG-29 and REG-30, whose batches were ratified as H-04 and H-05 record, REG-31, as H-42 to H-44 and H-52 record, and REG-32 to REG-35, as H-45 to H-51 record.
 Scope: every row of the Part 3 register.
 Not: a row's tuning per athlete, which IND-01 governs.
 Pinned: none
@@ -559,12 +559,13 @@ Scope: every retention setting.
 Not: storage cost, which the rolling window of rule REG-29 tunes.
 Pinned: none
 
-**REG-31.** Threshold pace MUST be estimated by the spec/04 section 4.3 filter, with the spec-introduced constants of spec/04 section 4.3.4, from qualifying 20-60 min races and from the sustained work reps of threshold workouts admitted by the athlete's tag or a configured workout name: reps of at least 290 s each, within 10 % of the fastest, totalling at least 590 s.
-Scope: the threshold pace served, from `race` runs of 1200 to 3600 s or workouts admitted by tag or listed name, read over counted reps of 290 s or more within 10 % of the fastest, 590 s or more in all, none flagged `distance_regressed` or `smart_recording`, with a finite positive GAP pace; constants are engineering defaults, a workout's error is a race's, and unavailable before any such effort.
-Not: a population threshold pace before the first qualifying effort, which IND-03 asks for and IDEA-161 holds open; the blend with REG-34's CS fit by confidence, which IDEA-214 holds open; an effort excluded for degraded GPS, a per-record fraction and never a session flag; and a rep inferred from pace alone, which only the tag or listed name admits and the watch's targeted work steps mark.
+**REG-31.** Threshold pace MUST be estimated by the spec/04 section 4.3 filter, with the spec-introduced constants of spec/04 section 4.3.4, from qualifying races of 1200 to 7200 s, each converted to the pace held for 3600 s with the served endurance exponent b, or 1.06 when b is unavailable, the population default, below 1 or `low`; threshold workouts only confirm it.
+Scope: the threshold pace served, from `race` runs of 1200 to 7200 s, none flagged `distance_regressed` or `smart_recording`, with a finite positive GAP pace; a workout admitted by tag or listed name, read over counted reps of 290 s or more within 10 % of the fastest, 590 s or more in all, confirms within 3 % at a quarter of a race's weight; constants are engineering defaults.
+Not: a workout moving the value or raising the label, which only a race does; a population threshold pace before the first qualifying race, which IND-03 asks for and IDEA-161 holds open; the blend with REG-34's CS fit, which IDEA-214 holds open; an effort excluded for degraded GPS, a per-record fraction; and a rep inferred from pace alone, which only the tag or listed name admits.
 Pinned: runcoach-api/tests/test_threshold_pace_estimator.py::test_right_after_b_gain_is_0_8
 Pinned: runcoach-api/tests/test_threshold_workout_qualifying.py::test_active_time_599_600_and_7200
 Pinned: runcoach-api/tests/test_threshold_workout_active_block.py::test_counted_reps_at_589_99_and_590
+Pinned: runcoach-api/tests/test_threshold_pace_conversion.py::test_ac5_workouts_never_enter_the_value
 
 **REG-32.** The endurance exponent MUST be the weighted least-squares slope of log time on log GAP-equivalent distance over tagged races of the last 1095 days, faded in the last 182, passing the stream, grade-clamp and fitness-drop screens, with a Student's t interval if three or more by weight span a twofold ratio of that distance, else the population 1.06, error 0.05, z interval; no filter step.
 Scope: the endurance exponent served, from `race` runs not admitted as workouts by a listed name, weighted min(1, (1095 - age in days) / 182), with a finite positive time and GAP pace, flagged none of `distance_regressed`, `smart_recording` or `grade_clamped`, and whose CTL the day before is no more than 30 % below its value 28 days earlier, or unknown; constants are engineering defaults.
