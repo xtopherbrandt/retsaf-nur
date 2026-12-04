@@ -2064,6 +2064,9 @@ _WORKOUT_NAME_DESCRIPTION = (
     "A workout's stored workout name as written on its first step row that has one; null when none has, "
     "and for a race."
 )
+_WORKOUT_ONLY_NAME_DESCRIPTION = (
+    "The workout's stored workout name as written on its first step row that has one; null when none has."
+)
 
 
 class ThresholdEffort(BaseModel):
@@ -2165,7 +2168,7 @@ class ThresholdConfirmation(BaseModel):
 
     session_id: str
     start_time: datetime.datetime
-    workout_name: str | None = Field(description=_WORKOUT_NAME_DESCRIPTION)
+    workout_name: str | None = Field(description=_WORKOUT_ONLY_NAME_DESCRIPTION)
     gap_pace_s_per_km: float = Field(description="F013's grade-adjusted pace over the workout's counted reps' windows.")
     confirmed: bool = Field(
         description="True when a race had entered and the GAP pace was within `confirm_tolerance` of the threshold "
@@ -2193,7 +2196,7 @@ class ThresholdWorkoutCheck(BaseModel):
 
     session_id: str
     start_time: datetime.datetime
-    workout_name: str | None = Field(description=_WORKOUT_NAME_DESCRIPTION)
+    workout_name: str | None = Field(description=_WORKOUT_ONLY_NAME_DESCRIPTION)
     counted_s: float = Field(description="The counted time `A`: the counted reps' summed `timer_s`.")
     gap_pace_s_per_km: float = Field(description="F013's grade-adjusted pace over the workout's counted reps' windows.")
     targets: list[ThresholdTarget] = Field(

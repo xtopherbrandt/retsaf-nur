@@ -4807,7 +4807,7 @@ components:
       properties:
         session_id: { type: string }
         start_time: { type: string, format: date-time }
-        workout_name: { type: string, nullable: true, description: "A workout's stored workout name as written on its first step row that has one; null when none has, and for a race." }
+        workout_name: { type: string, nullable: true, description: "The workout's stored workout name as written on its first step row that has one; null when none has." }
         gap_pace_s_per_km: { type: number, description: "F013's grade-adjusted pace over the workout's counted reps' windows." }
         confirmed: { type: boolean, description: "True when a race had entered and the GAP pace was within `confirm_tolerance` of the threshold just before it: the error then narrows (noise `confirm_noise_factor` R) and the value is unchanged." }
         off_by: { type: number, nullable: true, description: "`gap_pace * exp(x) / 1000 - 1` against the threshold just before it (positive: slower); null before the first race or when not finite." }
@@ -4826,7 +4826,7 @@ components:
       properties:
         session_id: { type: string }
         start_time: { type: string, format: date-time }
-        workout_name: { type: string, nullable: true, description: "A workout's stored workout name as written on its first step row that has one; null when none has, and for a race." }
+        workout_name: { type: string, nullable: true, description: "The workout's stored workout name as written on its first step row that has one; null when none has." }
         counted_s: { type: number, description: "The counted time `A`: the counted reps' summed `timer_s`." }
         gap_pace_s_per_km: { type: number, description: "F013's grade-adjusted pace over the workout's counted reps' windows." }
         targets:

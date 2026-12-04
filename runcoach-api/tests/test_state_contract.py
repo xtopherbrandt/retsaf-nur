@@ -347,6 +347,9 @@ def test_the_contract_lists_admission_fields_reason_and_bounds(contract: dict) -
     for name in ("ThresholdConfirmation", "ThresholdWorkoutCheck"):
         ours = _flat(_schema(contract, name)["properties"]["workout_name"]["description"])
         assert ours == _flat(served[name]["properties"]["workout_name"]["description"]), name
+        # Neither holds a race, so the description names no race case.
+        print(f"  {name}.workout_name: {ours}")
+        assert "race" not in ours, name
     for name in ("ThresholdExclusion",):
         schema = _schema(contract, name)
         for field in ("admitted_by", "workout_name"):
