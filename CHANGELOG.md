@@ -43,8 +43,9 @@ threshold they ran. A workout alone gives no threshold: before the first race th
 The tied band in `GET /metrics/response` (`runcoach response`, F038) now reads this converted
 threshold just before each run, so a week whose runs had no race in the months before reads
 `threshold_low` with no tied band, even where workouts used to give one. On the athlete's store of
-2026-12-03 every week from 2026-06-01 to 2026-11-23 reads so; ten of them, from 2026-09-21, showed a
-tied band before. Nothing saved changes.
+2026-12-03 every week from 2026-06-01 to 2026-11-23 reads so; eight of them (2026-09-07, the six
+weeks from 2026-09-21 to 2026-10-26, and 2026-11-16) showed a tied band before. Nothing saved
+changes.
 
 ### Migration required
 
