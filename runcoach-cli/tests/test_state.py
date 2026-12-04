@@ -312,7 +312,7 @@ def test_a_workout_line(install_mock_client) -> None:
     _serve(install_mock_client, body)
     lines = _lines(_run())
     assert lines[2:-len(TAIL)] == [
-        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against today's threshold):",
+        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against the threshold above):",
         "  2026-09-30 Goal Pace Run  27:10 at 4:26.0/km  target 4:24-4:36  1.5 % faster than threshold  confirmed",
     ], "\n".join(lines)
     assert not any(line.startswith("Workout used") for line in lines)
@@ -933,7 +933,7 @@ def test_state_help_states_the_admission_and_rep_rule() -> None:
     # it and are listed.
     assert "races of 20 minutes to 2 hours" in flat
     assert "60 minutes" in flat
-    assert "Threshold workouts confirm it and are listed; only races enter its value." in flat
+    assert "Threshold workouts are listed beside it; only races enter its value." in flat
     assert "the value stays, the error narrows so the next race moves it less" in flat
     assert "estimated from your tagged races and threshold workouts" not in flat
     # A recovery written as an active step with a target is a work step and can count: the help

@@ -299,7 +299,7 @@ def test_state_against_the_app_prints_a_workout(cli_against_app: TestClient, _no
             f"Race used {race_day}: 0:30:00, GAP {_tenths(effort['gap_pace_s_per_km'])}/km -> "
             f"{_tenths(effort['held_pace_s_per_km'])}/km at 60 min, gain 1.00, degraded GPS 0.0 %, weight 100 %"
         ),
-        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against today's threshold):",
+        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against the threshold above):",
         check_line,
     ], result.stdout
     assert lines[5].startswith("Endurance exponent b ")
@@ -377,7 +377,7 @@ def test_runcoach_state_against_the_app_shows_tag_and_name_workouts(
     assert lines[0] == THRESHOLD_UNAVAILABLE_LINE, result.stdout
     assert lines[1:] == [
         "Races converted to 60 minutes with b 1.06 (population: b could not be fitted from the races)",
-        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against today's threshold):",
+        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against the threshold above):",
         f"  {named_day} Easy Run  40:00 at {_tenths(check['gap_pace_s_per_km'])}/km  "
         + (f"target {targets}" if targets else "no speed target"),
         *RIEGEL_NO_RACES,
@@ -501,7 +501,7 @@ def test_ac4_store_prints_through_the_app(
         "Races converted to 60 minutes with b 1.0391 (fitted, high)",
         f"Race used {day[0]}: 0:20:00, GAP 4:00.0/km -> 4:10.1/km at 60 min, gain 1.00, degraded GPS 0.0 %, weight 20 %",
         f"Race used {day[1]}: 1:30:00, GAP 4:20.0/km -> 4:16.1/km at 60 min, gain 0.80, degraded GPS 0.0 %, weight 80 %",
-        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against today's threshold):",
+        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against the threshold above):",
         f"  {day[2]} Goal Pace Run  20:00 at 4:20.0/km  target 4:24-4:35  2.0 % slower than threshold  confirmed",
     ], result.stdout
     assert _no_network == []

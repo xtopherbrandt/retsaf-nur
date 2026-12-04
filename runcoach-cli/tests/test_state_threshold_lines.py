@@ -250,7 +250,7 @@ def test_workout_check_line_matches_the_reference_example(install_mock_client) -
         GOAL_PACE_LINE,
     ], "\n".join(lines)
     # A header names the window and what the workouts do, once, before the first.
-    assert lines[-4] == "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against today's threshold):"
+    assert lines[-4] == "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against the threshold above):"
 
 
 def test_workout_line_without_a_speed_target(install_mock_client) -> None:

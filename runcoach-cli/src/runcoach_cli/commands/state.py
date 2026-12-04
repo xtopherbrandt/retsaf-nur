@@ -211,7 +211,7 @@ CAPPED_WORDS = "{label} (the error alone reads {from_error}; only a race raises 
 # first. ``{days}`` is the served ``workout_check_days``.
 WORKOUT_CHECK_HEADER = (
     "Threshold workouts of the last {days} days (one within 3 % of the threshold before it confirms it, so "
-    "the next race moves it less; only races set it; each % is against today's threshold):"
+    "the next race moves it less; only races set it; each % is against the threshold above):"
 )
 DEFAULT_WORKOUT_CHECK_DAYS = 42
 
@@ -1161,7 +1161,7 @@ def state(
     endurance exponent when it is at least 1 and medium or high, else the population 1.06; a line
     says which and why). Each race prints its pace as run and at 60 minutes.
 
-    Threshold workouts confirm it and are listed; only races enter its value. A run is a threshold
+    Threshold workouts are listed beside it; only races enter its value. A run is a threshold
     workout when it is tagged Training in Garmin Connect or its workout name is listed in the API's
     threshold_workout_names. Only its work reps count: a work step with a target, held for at least
     4:50, within 10 % of the workout's fastest such rep; they must sum to at least 9:50. Warm-ups,
