@@ -192,8 +192,8 @@ class Effort:
 
     ``gap_pace_s_per_km`` is the pace as run and ``held_pace_s_per_km`` the 60-minute pace it entered
     at (``p60``). Only races are efforts (``kind`` is ``race``, ``active_blocks``, ``admitted_by`` and
-    ``workout_name`` ``None``); a qualified workout is a ``Confirmation``. The workout fields stay so
-    the served shape is unchanged."""
+    ``workout_name`` ``None``); a qualified workout is a ``Confirmation``. The workout fields are
+    kept here internally and are not served: ``GET /state`` serves only ``main._RACE_EFFORT_FIELDS``."""
 
     session_id: str
     start_time: datetime
