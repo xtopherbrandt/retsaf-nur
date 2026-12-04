@@ -15,7 +15,8 @@ head. A `goal set` with the same race date and distance keeps the link, so a sto
 course back gets its hills back, and prints `course missing: <id> (not in the store; the projection
 is flat)` last instead of `course kept: None`; a new date or distance drops it. `PUT` and `DELETE
 /goal/course` serve `course_missing` null. The field is added to the contract's `GoalContract` as a
-required, nullable field; `info.version` is unchanged. `runcoach goal set --help` no longer shows
+required, nullable field; the contract's version rises with the threshold change below (see Migration
+required). `runcoach goal set --help` no longer shows
 RST double backticks.
 
 ### Threshold pace from races converted to a 60-minute pace
@@ -39,12 +40,19 @@ with their counted time, GAP pace, Garmin speed targets, whether they confirmed 
 threshold they ran. A workout alone gives no threshold: before the first race the estimate is
 `no_qualifying_effort`.
 
+The tied band in `GET /metrics/response` (`runcoach response`, F038) now reads this converted
+threshold just before each run, so a week whose runs had no race in the months before reads
+`threshold_low` with no tied band, even where workouts used to give one. On the athlete's store of
+2026-12-03 every week from 2026-06-01 to 2026-11-23 reads so; ten of them, from 2026-09-21, showed a
+tied band before. Nothing saved changes.
+
 ### Migration required
 
 `contracts/openapi.yaml` `info.version` rises from `0.7.0-draft` to `0.8.0-draft`: a breaking change
 to `GET /state`. `functional_threshold_pace.efforts` now holds races only; its `kind` enum is `race`
-alone and its `active_blocks`, `admitted_by` and `workout_name` fields are gone (`excluded` keeps
-them). A qualified workout is in neither `efforts` nor `excluded`: read it in the new
+alone and its `active_blocks`, `admitted_by` and `workout_name` fields are gone. `excluded` keeps
+`admitted_by` and `workout_name`; `active_blocks`, which `excluded` never served, is no longer served
+anywhere. A qualified workout is in neither `efforts` nor `excluded`: read it in the new
 `confirmations` (every qualified workout, oldest first, with `confirmed`, `off_by` and
 `label_before`) and `workout_check` (the last 42 days, newest first, with `counted_s`, `targets`
 and `vs_threshold`). Each effort gains `held_pace_s_per_km`, its 60-minute pace. The entry gains
