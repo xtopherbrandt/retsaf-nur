@@ -312,7 +312,7 @@ def test_a_workout_line(install_mock_client) -> None:
     _serve(install_mock_client, body)
     lines = _lines(_run())
     assert lines[2:-len(TAIL)] == [
-        "Threshold workouts of the last 42 days (they confirm threshold, so the next race moves it less; only races set it):",
+        "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against today's threshold):",
         "  2026-09-30 Goal Pace Run  27:10 at 4:26.0/km  target 4:24-4:36  1.5 % faster than threshold  confirmed",
     ], "\n".join(lines)
     assert not any(line.startswith("Workout used") for line in lines)
@@ -793,8 +793,8 @@ def test_estimate_not_finite_prints_words_and_the_races_used(install_mock_client
     assert result.exit_code == 0, result.output
     lines = _lines(result)
     assert lines[0] == (
-        "Threshold pace unavailable: a race's or workout's grade-adjusted pace is out of range, so the estimate "
-        "could not be computed. Check the races and workouts used below."
+        "Threshold pace unavailable: a race's grade-adjusted pace is out of range, so the estimate "
+        "could not be computed. Check the races used below."
     )
     assert lines[1].startswith("Race used 2026-08-09: 0:41:40, GAP ")
     assert "estimate_not_finite" not in result.stdout

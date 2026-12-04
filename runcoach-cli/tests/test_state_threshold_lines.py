@@ -250,7 +250,7 @@ def test_workout_check_line_matches_the_reference_example(install_mock_client) -
         GOAL_PACE_LINE,
     ], "\n".join(lines)
     # A header names the window and what the workouts do, once, before the first.
-    assert lines[-4] == "Threshold workouts of the last 42 days (they confirm threshold, so the next race moves it less; only races set it):"
+    assert lines[-4] == "Threshold workouts of the last 42 days (one within 3 % of the threshold before it confirms it, so the next race moves it less; only races set it; each % is against today's threshold):"
 
 
 def test_workout_line_without_a_speed_target(install_mock_client) -> None:
@@ -300,9 +300,9 @@ def test_race_line_shows_pace_as_run_and_at_60_minutes(install_mock_client) -> N
 
 B_LINES = {
     "b_unavailable": "b 1.06 (population: the endurance exponent could not be read)",
-    "population_default": "b 1.06 (population: too few races to fit b)",
+    "population_default": "b 1.06 (population: b could not be fitted from the races)",
     "below_one": "b 1.06 (population: the fitted b reads below 1)",
-    "low_confidence": "b 1.06 (population: the fitted b is low)",
+    "low_confidence": "b 1.06 (population: the fitted b is labelled low)",
 }
 
 
@@ -332,7 +332,7 @@ def test_b_line_names_fitted_or_the_fallback_reason(install_mock_client) -> None
         b_used=1.06, b_source="population", b_fallback_reason="population_default",
     )
     lines = _lines(install_mock_client, _body(unavailable))
-    assert lines[1] == "Races converted to 60 minutes with b 1.06 (population: too few races to fit b)", "\n".join(lines)
+    assert lines[1] == "Races converted to 60 minutes with b 1.06 (population: b could not be fitted from the races)", "\n".join(lines)
 
 
 def test_heading_shows_the_served_error(install_mock_client) -> None:
@@ -446,3 +446,31 @@ def test_short_race_line_reads_converted(install_mock_client) -> None:
     assert lines[1] == SHORT_LINE, "\n".join(lines)
     assert "likely reads fast" not in "\n".join(lines)
     assert SHORT_LINE not in _lines(install_mock_client, _body(_entry()))
+
+
+def test_the_workout_header_reads_the_served_window(install_mock_client) -> None:
+    """The header prints the served ``parameters.workout_check_days`` and falls back to 42 only when
+    the key is absent (an API from before F043): a served 28 prints 28. The workout's line is the
+    reference section 4 example, unchanged by the window."""
+    row = _check("w-gp", "2026-11-20T15:00:00Z", "Goal Pace Run", 1200.0, 266.8, [(263.9, 276.4)], False, 0.0296)
+    served = _entry(workout_check=[row], parameters={**PARAMETERS, "workout_check_days": 28})
+    lines = _lines(install_mock_client, _body(served))
+    assert lines[-2].startswith("Threshold workouts of the last 28 days ("), "\n".join(lines)
+    assert lines[-1] == GOAL_PACE_LINE
+    absent = {key: value for key, value in PARAMETERS.items() if key != "workout_check_days"}
+    lines = _lines(install_mock_client, _body(_entry(workout_check=[row], parameters=absent)))
+    assert lines[-2].startswith("Threshold workouts of the last 42 days ("), "\n".join(lines)
+    assert lines[-1] == GOAL_PACE_LINE
+
+
+def test_a_pace_on_a_half_tenth_rounds_up(install_mock_client) -> None:
+    """A pace prints rounded half up to a tenth of a second. 250.25 and 250.75 s/km are exact binary
+    fractions, so ``pace * 10`` lands exactly on .5: half up gives 4:10.3 and 4:10.8, half to even
+    would give 4:10.2 and 4:10.8, so the first tells the two rules apart."""
+    entry = _entry()
+    entry["efforts"][0].update(gap_pace_s_per_km=250.25, held_pace_s_per_km=250.75)
+    lines = _lines(install_mock_client, _body(entry))
+    assert lines[2] == (
+        "Race used 2026-10-26: 0:20:20, GAP 4:10.3/km -> 4:10.8/km at 60 min, gain 1.00, degraded GPS 0.0 %, "
+        "weight 20 %"
+    ), "\n".join(lines)

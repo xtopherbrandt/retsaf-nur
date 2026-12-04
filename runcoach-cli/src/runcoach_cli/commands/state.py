@@ -1,15 +1,16 @@
 """``runcoach state`` -- threshold pace, the endurance exponent, critical speed, running economy and
 durability from ``GET /state``, with the races, workouts and stretches used and excluded.
 
-The first line is the estimate: ``Threshold pace 4:19/km (80 %: 4:12-4:26), error 2.6 %, medium (the
-error alone reads high; only a race raises it), from 5 races, the last on 2026-11-29``, the interval
-fast end first; the error is left out when the API serves none (or a null or non-finite one); the
-bracket follows the label only when the API serves ``confidence_capped`` true (F043 reference
-section 3). Since F043 only races set the value (reference section 2): the b line
-follows, ``Races converted to 60 minutes with b 1.0391 (fitted, high)`` (the label is the served
-``riegel_exponent`` entry's) or ``... b 1.06 (population: too few races to fit b)``, then one line
-per race used (date, timer time, GAP pace as run and at 60 minutes to a tenth of a second, the gain
-it entered with, its degraded-GPS percentage and its weight), then one per race or workout excluded
+The first line is the estimate, in this shape (illustrative figures, not an athlete's):
+``Threshold pace 4:30/km (80 %: 4:21-4:39), error 2.6 %, medium (the error alone reads high; only a
+race raises it), from 3 races, the last on <date>``, the interval fast end first; the error is left
+out when the API serves none (or a null or non-finite one); the bracket follows the label only when
+the API serves ``confidence_capped`` true (F043 reference section 3). Since F043 only races set the
+value (reference section 2): the b line follows, ``Races converted to 60 minutes with b 1.0391
+(fitted, high)`` (the label is the served ``riegel_exponent`` entry's) or ``... b 1.06 (population:
+b could not be fitted from the races)``, then one line per race used (date, timer time, GAP pace as
+run and at 60 minutes to a tenth of a second, the gain it entered with, its degraded-GPS percentage
+and its weight), then one per race or workout excluded
 (date, a workout's admission, and the reason in words), then the workouts of the last 42 days
 (reference section 4) under a header, one line each, newest first:
 ``  2026-11-20 Goal Pace Run  20:00 at 4:26.8/km  target 4:24-4:36  3.0 % slower than threshold``,
@@ -183,8 +184,8 @@ UNAVAILABLE_LINES = {
         "threshold_workout_names) confirm it once a race has set it, and are listed."
     ),
     "estimate_not_finite": (
-        "Threshold pace unavailable: a race's or workout's grade-adjusted pace is out of range, so the "
-        "estimate could not be computed. Check the races and workouts used below."
+        "Threshold pace unavailable: a race's grade-adjusted pace is out of range, so the "
+        "estimate could not be computed. Check the races used below."
     ),
 }
 
@@ -198,9 +199,9 @@ SHORT_RACES_LINE = (
 B_LINE = "Races converted to 60 minutes with b {b} ({source})"
 B_FALLBACK_WORDS = {
     "b_unavailable": "the endurance exponent could not be read",
-    "population_default": "too few races to fit b",
+    "population_default": "b could not be fitted from the races",
     "below_one": "the fitted b reads below 1",
-    "low_confidence": "the fitted b is low",
+    "low_confidence": "the fitted b is labelled low",
 }
 
 # The heading's words when the label cap lowered the served label (F043 reference section 3).
@@ -209,8 +210,8 @@ CAPPED_WORDS = "{label} (the error alone reads {from_error}; only a race raises 
 # The workout check list (F043 reference section 4): a header, then one line per workout, newest
 # first. ``{days}`` is the served ``workout_check_days``.
 WORKOUT_CHECK_HEADER = (
-    "Threshold workouts of the last {days} days (they confirm threshold, so the next race moves it less; "
-    "only races set it):"
+    "Threshold workouts of the last {days} days (one within 3 % of the threshold before it confirms it, so "
+    "the next race moves it less; only races set it; each % is against today's threshold):"
 )
 DEFAULT_WORKOUT_CHECK_DAYS = 42
 
