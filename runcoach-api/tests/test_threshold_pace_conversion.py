@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import random
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -234,6 +235,73 @@ def test_a_confirmations_label_before_is_the_capped_label() -> None:
     _assert_against_oracle(result, _oracle([FIVE_K, HALF], [(49, 260.0), (second, 261.0)], second))
 
 
+def test_a_confirmation_while_high_keeps_the_cap_high() -> None:
+    """A 60-minute race at 250 and, at the same instant, a workout at 250: P just before the workout is
+    R (``high``), so the cap the confirmation sets is ``high``, not ``medium``; P after is
+    R * 4R / 5R = 0.8 R, so the served label is ``high`` and not capped (reference section 3: the cap
+    is the label just before)."""
+    result = estimate([_race("r", 0, 250.0), _workout("w", 0, 250.0)], _at(0), B)
+    [confirmation] = result.confirmations
+    print("cap after a high confirmation:", confirmation, result.confidence, result.variance / threshold_pace.R)
+    assert confirmation.confirmed is True and confirmation.label_before == "high"
+    assert abs(result.variance / threshold_pace.R - 0.8) <= 1e-12
+    assert result.confidence_from_error == "high"
+    assert result.confidence == "high"
+    assert result.confidence_capped is False
+
+
+_LABEL_RANK = {"low": 0, "medium": 1, "high": 2}
+
+
+def _random_history(rng: random.Random) -> tuple[list[dict], float]:
+    """A random history of races and qualified workouts and the day to read it on: 1 to 4 races of
+    20 minutes to 2 hours, 0 to 8 workouts, gaps of 0 to 120 days (some at one instant), workout paces
+    within 3 % of the race paces and beyond, a few before the first race."""
+    rows: list[dict] = []
+    day = 0.0
+    base_pace = rng.uniform(230.0, 290.0)
+    for index in range(rng.randint(1, 4)):
+        day += rng.choice((0.0, rng.uniform(0.0, 120.0)))
+        pace = base_pace * rng.uniform(0.95, 1.05)
+        rows.append(_race(f"r{index}", day, pace, duration=rng.choice((1200, 2400, 3600, 5400, 7200))))
+    last = day
+    for index in range(rng.randint(0, 8)):
+        if rng.random() < 0.2:
+            when = rows[rng.randrange(len(rows))]["start_time"]
+            workout_day = (datetime.fromisoformat(when) - BASE).total_seconds() / 86400
+        else:
+            workout_day = rng.uniform(-10.0, last + 60.0)
+        off = rng.choice((rng.uniform(-0.03, 0.03), rng.uniform(-0.10, 0.10)))
+        rows.append(_workout(f"w{index}", workout_day, base_pace * (1 + off)))
+    latest = max((datetime.fromisoformat(r["start_time"]) - BASE).total_seconds() / 86400 for r in rows)
+    return rows, latest + rng.choice((0.0, rng.uniform(0.0, 150.0)))
+
+
+def test_the_cap_never_serves_below_the_races_only_label() -> None:
+    """Reference section 3: a confirmation only narrows the error and the cap is the label just before
+    it, so the served label is never below the label the same races give with the workouts removed.
+    Seeded, a few hundred random histories (gaps, paces within and beyond 3 %, same-instant pairs);
+    each must confirm at least sometimes for the property to say anything, so the count is asserted."""
+    rng = random.Random(20261203)
+    confirmed_histories = 0
+    capped = 0
+    for _ in range(400):
+        rows, as_of_day = _random_history(rng)
+        with_workouts = estimate(rows, _at(as_of_day), B)
+        races_only = estimate([r for r in rows if r["kind"] == "race"], _at(as_of_day), B)
+        confirmed_histories += any(c.confirmed for c in with_workouts.confirmations)
+        capped += with_workouts.confidence_capped
+        assert _LABEL_RANK[with_workouts.confidence] >= _LABEL_RANK[races_only.confidence], (
+            rows,
+            as_of_day,
+            with_workouts.confidence,
+            races_only.confidence,
+        )
+    print("histories with a confirmation:", confirmed_histories, "capped:", capped)
+    assert confirmed_histories >= 100
+    assert capped >= 5
+
+
 # --- AC5: no confirmation, and workouts never in the value --------------------------------------
 
 
@@ -338,7 +406,12 @@ def test_b_must_be_finite_and_above_zero() -> None:
     # The check is the caller's guard: it holds with no row at all.
     with pytest.raises(ValueError, match="b"):
         estimate([], _at(0), 0.0)
-    assert estimate(rows, _at(0), 1e-3).unavailable in (None, "no_qualifying_effort")
+    # A tiny b is accepted, not refused: 3 ** (1 - 1 / 0.001) underflows to 0, so the race has no
+    # usable 60-minute pace and is excluded, leaving no race.
+    tiny = estimate(rows, _at(0), 1e-3)
+    print("b 1e-3:", tiny.unavailable, tiny.excluded)
+    assert tiny.unavailable == "no_qualifying_effort"
+    assert [(e.session_id, e.reason) for e in tiny.excluded] == [("a", "gap_pace_unavailable")]
 
 
 def test_a_conversion_that_overflows_is_gap_pace_unavailable_never_raises() -> None:

@@ -189,6 +189,31 @@ def test_a_non_speed_or_bad_target_gives_none(step: dict, expected: tuple) -> No
     assert tp.workout_targets(None) == ()
 
 
+def test_a_non_positive_high_end_gives_no_target() -> None:
+    """Reference section 4: a step whose target is not above zero contributes none, at either end.
+    The parametrized test above drives only the low end at 0 and -1; with the high end at 0 a screen
+    on the low end alone divides by zero, and at -1 it serves a target whose slow end is -1000 s/km."""
+    for high in (0.0, -1.0, -3.7914):
+        step = {"target_type": "speed", "target_low": 3.6301, "target_high": high}
+        assert tp.workout_targets([step]) == (), high
+        rows = [_race("race", _days_before(30), 260.0), _workout("w", _days_before(2), 262.0, step_targets=[step])]
+        [check] = tp.estimate(rows, AS_OF, B).workout_check
+        print("high end", high, "->", check.targets)
+        assert check.targets == ()
+
+
+def test_a_subnormal_speed_target_gives_no_target() -> None:
+    """A speed target whose ends are finite and above zero but subnormal converts to an infinite pace
+    (1000 / 5e-324 is inf in float division): reference section 4 says a target with no usable pace
+    gives none, and JSON cannot carry inf."""
+    step = {"target_type": "speed", "target_low": 5e-324, "target_high": 3.7914}
+    assert tp.workout_targets([step]) == ()
+    rows = [_race("race", _days_before(30), 260.0), _workout("w", _days_before(2), 262.0, step_targets=[step])]
+    [check] = tp.estimate(rows, AS_OF, B).workout_check
+    print("subnormal target:", check.targets)
+    assert check.targets == ()
+
+
 # ---------------------------------------------------------------------------
 # vs_threshold
 # ---------------------------------------------------------------------------
@@ -224,6 +249,37 @@ def test_vs_threshold_is_null_when_unavailable() -> None:
     print(numbers)
     assert absurd.unavailable is None and not all(math.isfinite(n) for n in numbers)
     [check] = absurd.workout_check
+    assert check.vs_threshold is None
+
+
+def test_vs_threshold_reads_the_served_value_not_the_threshold_before_the_workout() -> None:
+    """A 60-minute race at 250 (it enters at 250 for any b), a workout at 255 two days later, then a
+    second 60-minute race at 240 a day after it: the served value moves below 250, and reference
+    section 4's ``vs_threshold`` is ``GAP / value - 1`` against that served value, not the workout's
+    ``off_by`` against the threshold before it (255 / 250 - 1 = 0.02)."""
+    rows = [
+        _race("r1", _days_before(3), 250.0),
+        _workout("w", _days_before(1), 255.0),
+        _race("r2", _days_before(0), 240.0),
+    ]
+    result = tp.estimate(rows, AS_OF, B)
+    [check] = result.workout_check
+    print("vs_threshold after a later race:", result.value, check.vs_threshold, result.confirmations[0].off_by)
+    assert result.value < 249.0
+    assert abs(result.confirmations[0].off_by - 0.02) <= 1e-12
+    assert abs(check.vs_threshold - (255.0 / result.value - 1)) <= 1e-12
+    assert check.vs_threshold > 0.025
+
+
+def test_vs_threshold_that_overflows_is_null() -> None:
+    """A race at GAP 1e-300 s/km (absurd, but finite with a finite speed, so it qualifies) gives a
+    finite value of 1e-300; a workout at 1e10 s/km is then 1e310 times slower, an infinite ratio:
+    served null, never inf (reference section 4: null when not finite)."""
+    rows = [_race("race", _days_before(3), 1e-300), _workout("w", _days_before(1), 1e10)]
+    result = tp.estimate(rows, AS_OF, B)
+    print("overflowing ratio:", result.value, [c.vs_threshold for c in result.workout_check])
+    assert result.unavailable is None and math.isfinite(result.value)
+    [check] = result.workout_check
     assert check.vs_threshold is None
 
 
