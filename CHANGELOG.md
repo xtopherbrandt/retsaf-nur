@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-03 through 2026-12-04 — Sprint 033: Threshold pace from converted races, and a run course's name and missing course
+
 A run course added without a name is named by the run's local date and name;
 stored run courses keep their names. A run named "Run" on 2026-06-06 (the day in
 `athlete_timezone`) is now stored as "2026-06-06 Run", so `runcoach course` and `goal set`'s "course kept"
