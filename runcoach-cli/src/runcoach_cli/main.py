@@ -9,6 +9,7 @@ from runcoach_cli.commands import (
     ingest,
     init,
     loads,
+    paces,
     profile,
     response,
     resting_hr,
@@ -32,6 +33,7 @@ def callback() -> None:
 app.command(name="init")(init.init)
 app.command(name="status")(status.status)
 app.command(name="state")(state.state)
+app.command(name="paces")(paces.paces)  # AC-8
 app.command(name="ingest")(ingest.ingest)
 app.command(name="sessions")(sessions.sessions)
 app.command(name="resting-hr")(resting_hr.resting_hr)
