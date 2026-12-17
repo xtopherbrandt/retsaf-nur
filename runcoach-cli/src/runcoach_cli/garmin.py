@@ -76,6 +76,43 @@ class GarminClient(Protocol):
         ...
 
 
+@runtime_checkable
+class GarminWorkoutClient(Protocol):
+    """The workout writes and reads the send command makes. Each raises only ``GarminError``."""
+
+    def upload_workout(self, body: dict[str, Any]) -> dict[str, Any]:
+        """``upload_workout``: create a workout from ``body``; returns the created workout."""
+        ...
+
+    def get_workout(self, workout_id: int) -> dict[str, Any]:
+        """``get_workout_by_id``: the workout as Garmin holds it."""
+        ...
+
+    def list_workouts(self, start: int, limit: int) -> list[dict[str, Any]]:
+        """``get_workouts``: up to ``limit`` workouts from offset ``start``."""
+        ...
+
+    def schedule_workout(self, workout_id: int, day: date) -> dict[str, Any]:
+        """``schedule_workout``: put the workout on ``day`` in the Garmin calendar."""
+        ...
+
+    def scheduled(self, year: int, month: int) -> list[dict[str, Any]]:
+        """``get_calendar``: the month's ``calendarItems`` (``month`` is 1-12; the adapter shifts it)."""
+        ...
+
+    def unschedule(self, schedule_id: int) -> None:
+        """``unschedule_workout``: remove one calendar entry."""
+        ...
+
+    def delete_workout(self, workout_id: int) -> None:
+        """``delete_workout``: delete the workout from the account."""
+        ...
+
+    def update_workout(self, workout_id: int, body: dict[str, Any]) -> None:
+        """``update_workout``: replace the workout's definition with ``body``."""
+        ...
+
+
 def token_dir() -> Path:
     """The Garmin token directory: ``garmin`` beside the CLI config file (``~/.runcoach/garmin``).
 
