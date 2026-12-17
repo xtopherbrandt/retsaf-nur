@@ -1312,6 +1312,39 @@ paths:
           description: "A malformed or unreal date, from after to, or to after the local today; the detail names the parameter and the dates"
           content: { application/json: { schema: { type: object } } }
 
+  /paces:
+    get:
+      tags: [State & Metrics]
+      operationId: getPaces
+      summary: Today's training paces, by zone and by workout type, from the current anchors
+      x-readiness: implemented
+      x-owner-spec: "spec/05 5.2.2 (intensity spec: an anchor plus a relative range); runcoach-api F044"
+      x-story: [view-state]
+      description: >
+        F044. Computed on read from the current anchors; nothing is stored or written. `zones` holds the
+        three pace zones from threshold pace (zone 1 slower than 84 % of threshold speed, zone 2 from
+        there to threshold, zone 3 faster), empty without a threshold. `types` holds one row per workout
+        type (spec/05 5.2.5's `workout_type` values plus `speed`): the anchor it rests on, the range
+        relative to it and the resolved range in s/km, a band of 2, 3 or 5 % by the anchor's label
+        applied in speed, or `unavailable` with its reason. `anchors` always holds three entries, in this
+        order: `threshold_pace` (as `GET /state` serves it), `race_line` (the race line at 5000 m, from the
+        endurance exponent's races) and `goal_race_pace` (the active goal's target time over its
+        distance, else its projected finish pace); an anchor not served has a null value, label and
+        source race. The race line and goal anchors name the most recent race the endurance exponent
+        was fitted from.
+        Garmin Coach's latest step target for a type is shown beside its row, display only: no field
+        reads it. A missing anchor makes its rows unavailable and the reply is still 200. A load chart
+        that cannot be built is a 500 with the chart's message, as on `GET /state`.
+      responses:
+        "200":
+          description: The zones, one row per workout type and the three anchors
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PacesResponse" }
+        "500":
+          description: "The load chart could not be built; the detail is the chart's message"
+          content: { application/json: { schema: { type: object } } }
+
   # -------------------------------------------------------- Decisions & Changes
   /changes:
     get:
@@ -2814,6 +2847,109 @@ components:
         calibrated_max_m: { type: number }
         population_b: { type: number }
         tie_slack: { type: number }
+
+    PacesResponse:
+      type: object
+      description: "`GET /paces` 200 (F044): today's zones and each workout type's pace from the current anchors, with Garmin Coach's latest target beside each type for display. Computed on read; nothing is stored."
+      required: [as_of, zones, types, anchors]
+      properties:
+        as_of: { type: string, format: date-time, description: "The instant the paces are for." }
+        zones:
+          type: array
+          items: { $ref: "#/components/schemas/PaceZone" }
+          description: "The three zones by threshold pace, zone 1 first; empty without a threshold."
+        types:
+          type: array
+          items: { $ref: "#/components/schemas/PaceTypeRow" }
+          description: "One row per workout type."
+        anchors:
+          type: array
+          items: { $ref: "#/components/schemas/PaceAnchor" }
+          description: "Always three entries: `threshold_pace`, `race_line`, `goal_race_pace`; one not served has a null value."
+
+    PaceZone:
+      type: object
+      description: "One of three pace zones from the threshold pace: zone 1 below 84 % of threshold speed, zone 2 from there to threshold, zone 3 faster than threshold."
+      required: [zone, slow_s_per_km, fast_s_per_km]
+      properties:
+        zone: { type: integer, description: "The zone number, 1 to 3." }
+        slow_s_per_km: { type: number, nullable: true, description: "The zone's slow end in s/km; null on zone 1, which has no slow end." }
+        fast_s_per_km: { type: number, nullable: true, description: "The zone's fast end in s/km; null on zone 3, which has no fast end." }
+
+    PaceTypeRow:
+      type: object
+      description: >
+        Today's pace for one workout type: the anchor it rests on, the range relative to it and the
+        resolved range, or `unavailable` with the reason. Easy, long run and recovery are zone 1 (84 %
+        of threshold speed); tempo is the threshold pace; VO2max is the race line at 3-5 km widened by
+        the band and clamped between the mile race line (fast end) and tempo's fast end (slow end, while
+        threshold is served); speed reps and strides are the mile race line or faster, by effort; hill
+        repeats carry RPE only; race pace is the active goal's target time over its distance, else the
+        projected finish pace. A band of p % is applied in speed: fast end = pace / (1 + p), slow end =
+        pace / (1 - p).
+      required: [type, anchor_type, relative, fast_s_per_km, slow_s_per_km, faster_than_s_per_km, rpe, confidence, band_pct, status, reason, garmin]
+      properties:
+        type:
+          type: string
+          enum: [recovery, easy, long_run, tempo, vo2max_intervals, speed, hill_repeats, race_pace]
+          description: "spec/05 5.2.5's `workout_type`, plus `speed` for speed reps and strides."
+        anchor_type:
+          type: string
+          nullable: true
+          enum: [threshold_pace, race_line, goal_race_pace, rpe]
+          description: "The anchor the row rests on (spec/05 5.2.2 plus `race_line`); `rpe` on hill repeats."
+        relative: { type: number, nullable: true, description: "The row's pace as a fraction of the anchor's speed: 0.84 on recovery, easy and long run, 1.00 on tempo and race pace; null on VO2max, speed and hill repeats." }
+        fast_s_per_km: { type: number, nullable: true, description: "The range's fast end in s/km; null on hill repeats and speed." }
+        slow_s_per_km: { type: number, nullable: true, description: "The range's slow end in s/km; null when the row has no slow end (speed, hill repeats)." }
+        faster_than_s_per_km: { type: number, nullable: true, description: "On the speed row, the mile race line: run at this pace or faster; null on every other row." }
+        rpe: { type: string, nullable: true, description: "The rated effort, a range or a point (\"2-3\" on recovery, \"9\" on speed); null when not set." }
+        confidence: { type: string, nullable: true, enum: [high, medium, low], description: "The anchor's served confidence label; null when the row is unavailable or has no anchor." }
+        band_pct: { type: integer, nullable: true, description: "The band applied to the anchor, by its label: 2 at `high`, 3 at `medium`, 5 at `low`; null on rows with no band (speed, hill repeats)." }
+        status: { type: string, enum: [ok, unavailable], description: "`unavailable` when the row's anchor is not served; the pace fields are then null." }
+        reason:
+          type: string
+          nullable: true
+          enum: [no_threshold, no_race_line, no_goal, anchors_disagree]
+          description: "Why the row is unavailable: `no_threshold` or `no_race_line` when that anchor is not served; `no_goal` on race pace without an active goal; `anchors_disagree` on VO2max when its clamp inverts (the mile race line slower than tempo's fast end). Null when `status` is `ok`."
+        garmin:
+          allOf: [{ $ref: "#/components/schemas/GarminPaceTarget" }]
+          nullable: true
+          description: "Garmin Coach's latest target for this type, display only; null when none is stored."
+
+    GarminPaceTarget:
+      type: object
+      description: "Garmin Coach's latest step speed target for a workout type, dated, display only: no computed field reads it. Speed and VO2max show the fastest active step of the latest session, every other type its first active step. Shown beside an unavailable row too."
+      required: [low_s_per_km, high_s_per_km, date, workout_name]
+      properties:
+        low_s_per_km: { type: number, description: "The fast end, `1000 / target_high` m/s." }
+        high_s_per_km: { type: number, description: "The slow end, `1000 / target_low` m/s." }
+        date: { type: string, format: date, description: "The session's local day in `athlete_timezone`." }
+        workout_name: { type: string, description: "The Garmin Coach workout name the target was read from." }
+
+    PaceAnchor:
+      type: object
+      description: "An anchor the paces are computed from, with its label and the race it rests on."
+      required: [name, value_s_per_km, confidence, source_race]
+      properties:
+        name:
+          type: string
+          enum: [threshold_pace, race_line, goal_race_pace]
+          description: "`threshold_pace` (F043), `race_line` (F029; the value is the race line at 5000 m) or `goal_race_pace` (F032: target time over distance, else the projected finish pace)."
+        value_s_per_km: { type: number, nullable: true, description: "The anchor's pace in s/km; null when it is not served." }
+        confidence: { type: string, nullable: true, enum: [high, medium, low], description: "The anchor's served label; null when it is not served." }
+        source_race:
+          allOf: [{ $ref: "#/components/schemas/SourceRace" }]
+          nullable: true
+          description: "The most recent race behind the anchor (for `goal_race_pace`, the race line's: the most recent race the endurance exponent was fitted from); null when the anchor is not served or has no race."
+
+    SourceRace:
+      type: object
+      description: "The most recent race behind an anchor."
+      required: [date, distance_m, time_s]
+      properties:
+        date: { type: string, format: date, description: "The race's local day." }
+        distance_m: { type: number, description: "The race distance in metres." }
+        time_s: { type: number, description: "The race's elapsed time in seconds." }
 
     GapToGoal:
       type: object
