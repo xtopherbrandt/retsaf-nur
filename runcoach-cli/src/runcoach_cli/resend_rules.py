@@ -20,11 +20,14 @@ def moved(sent: list[tuple[float, float]], today: list[tuple[float, float]]) -> 
     if len(sent) != len(today):
         return True
     for (s_one, s_two), (t_one, t_two) in zip(sent, today):
-        if abs(float(s_one) - float(t_one)) > MOVED_MPS:
-            return True
-        if abs(float(s_two) - float(t_two)) > MOVED_MPS:
+        if _over(s_one, t_one) or _over(s_two, t_two):
             return True
     return False
+
+
+def _over(a: float, b: float) -> bool:
+    # Rounded to 1e-6 m/s so float noise never puts exactly 1 mm/s over the line (AC-1).
+    return round(abs(float(a) - float(b)), 6) > MOVED_MPS
 
 
 def copy_state(

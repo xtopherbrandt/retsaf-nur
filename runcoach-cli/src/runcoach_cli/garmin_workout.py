@@ -139,7 +139,8 @@ def with_targets(garmin: dict[str, Any], targets: list[tuple[float, float]]) -> 
 def _num_differs(a: Any, b: Any) -> bool:
     if a is None or b is None:
         return a is not b
-    return abs(float(a) - float(b)) > READBACK_TOLERANCE_MPS
+    # Rounded to 1e-6 m/s so float noise never puts exactly 1 mm/s over the line.
+    return round(abs(float(a) - float(b)), 6) > READBACK_TOLERANCE_MPS
 
 
 def difference(sent: dict[str, Any], read: dict[str, Any]) -> str | None:
