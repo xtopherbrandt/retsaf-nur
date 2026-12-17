@@ -4312,6 +4312,40 @@ def _served_anchor(name: str, anchor: _paces.Anchor | None, source: SourceRace |
     )
 
 
+def _resolved_paces(
+    conn: sqlite3.Connection, instant: datetime.datetime, zone: ZoneInfo, today: datetime.date
+) -> tuple[_paces.Paces, list[PaceAnchor]]:
+    """Today's resolved paces and the three served anchors, as ``GET /paces`` serves them.
+
+    Reads b and the load chart through ``_riegel_at``, the goal through ``_goal_anchor`` and the
+    Garmin targets on ``conn``; the caller owns and closes the connection. One b per read, as
+    ``GET /state`` converts every race with the b it serves. Nothing is written.
+    """
+    at = _riegel_at(conn, instant, zone, today)
+    goal, goal_reason, goal_from_target = _goal_anchor(conn, at, instant, zone, today)
+    garmin = _garmin_targets(conn, zone)
+
+    b = threshold_pace.choose_b(at.estimate)
+    result = threshold_pace.estimate(at.threshold_rows, instant, b[0])
+    determinant = _threshold_determinant(result, at.threshold_unreadable, b)
+    threshold = None
+    if determinant.unavailable is None:
+        threshold = _paces.Anchor("threshold_pace", result.value, result.confidence, None)
+    race_line = _race_line(at)
+    race_source = _source_race(at.estimate.efforts, at, zone)
+
+    resolved = _paces.resolve(threshold, race_line, goal, garmin, goal_reason)
+    line_anchor = None
+    if race_line is not None:
+        line_anchor = _paces.Anchor("race_line", race_line.k5_s_per_km, race_line.confidence, None)
+    anchors = [
+        _served_anchor("threshold_pace", threshold, _source_race(result.efforts, at, zone)),
+        _served_anchor("race_line", line_anchor, race_source),
+        _served_anchor("goal_race_pace", goal, None if goal_from_target else race_source),
+    ]
+    return resolved, anchors
+
+
 @app.get(
     "/paces",
     response_model=PacesResponse,
@@ -4344,33 +4378,124 @@ def get_paces() -> PacesResponse:
 
     conn = db.get_connection()
     try:
-        at = _riegel_at(conn, instant, zone, today)
-        goal, goal_reason, goal_from_target = _goal_anchor(conn, at, instant, zone, today)
-        garmin = _garmin_targets(conn, zone)
+        resolved, anchors = _resolved_paces(conn, instant, zone, today)
     finally:
         conn.close()
-
-    # One b per read, as GET /state converts every race with the b it serves.
-    b = threshold_pace.choose_b(at.estimate)
-    result = threshold_pace.estimate(at.threshold_rows, instant, b[0])
-    determinant = _threshold_determinant(result, at.threshold_unreadable, b)
-    threshold = None
-    if determinant.unavailable is None:
-        threshold = _paces.Anchor("threshold_pace", result.value, result.confidence, None)
-    race_line = _race_line(at)
-    race_source = _source_race(at.estimate.efforts, at, zone)
-
-    resolved = _paces.resolve(threshold, race_line, goal, garmin, goal_reason)
-    line_anchor = None
-    if race_line is not None:
-        line_anchor = _paces.Anchor("race_line", race_line.k5_s_per_km, race_line.confidence, None)
     return PacesResponse(
         as_of=instant,
         zones=[PaceZone(zone=n, slow_s_per_km=slow, fast_s_per_km=fast) for n, slow, fast in resolved.zones],
         types=[_served_row(row) for row in resolved.rows],
-        anchors=[
-            _served_anchor("threshold_pace", threshold, _source_race(result.efforts, at, zone)),
-            _served_anchor("race_line", line_anchor, race_source),
-            _served_anchor("goal_race_pace", goal, None if goal_from_target else race_source),
-        ],
+        anchors=anchors,
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /workouts/shapes/{name} (F045)
+#
+# A named workout's step tree with each work step's pace read from the row
+# GET /paces serves, through the same _resolved_paces. Read-only.
+# ---------------------------------------------------------------------------
+
+from runcoach_api.metrics import workouts as _workouts
+from runcoach_api.schemas import (
+    ShapeIntensity,
+    ShapeKnobs,
+    ShapeQuantity,
+    ShapeStep,
+    ShapeTarget,
+    WorkoutShapeResponse,
+)
+
+
+def _served_step(step: _workouts.Step, anchor_type: str | None) -> ShapeStep:
+    """One node of the step tree in spec/05 5.2 segment form, its role as ``resolve_shape`` gives it;
+    a repeat node holds its children, with no quantity and no intensity."""
+    if step.children:
+        return ShapeStep(
+            role=step.role,
+            quantity=None,
+            repeat=step.repeat,
+            children=[_served_step(child, anchor_type) for child in step.children],
+            intensity=None,
+        )
+    intensity = None
+    if step.role == "work":
+        target = None
+        if step.fast_s_per_km is not None and step.slow_s_per_km is not None:
+            target = ShapeTarget(fast_s_per_km=step.fast_s_per_km, slow_s_per_km=step.slow_s_per_km)
+        intensity = ShapeIntensity(anchor_type=anchor_type, row=step.row, resolved_target=target)
+    quantity = None if step.seconds is None else ShapeQuantity(kind="time", value=step.seconds)
+    return ShapeStep(role=step.role, quantity=quantity, repeat=step.repeat, children=[], intensity=intensity)
+
+
+@app.get(
+    "/workouts/shapes/{name}",
+    response_model=WorkoutShapeResponse,
+    operation_id="getWorkoutShape",
+    tags=["Workouts"],
+    responses={
+        404: {"description": "No workout shape has this name (tempo and vo2max are served)"},
+        422: {"description": "A knob outside its range or not of this shape, or a date before today; "
+              "the detail names it"},
+        500: {"description": "The load chart could not be built; the detail is the chart's message"},
+    },
+)
+def get_workout_shape(
+    name: str,
+    work_s: int | None = None,
+    reps: int | None = None,
+    rep_s: int | None = None,
+    recovery_s: int | None = None,
+    date: datetime.date | None = None,
+) -> WorkoutShapeResponse:
+    """A workout shape (F045, ``tempo`` or ``vo2max``) with its work steps at today's paces.
+
+    The knobs are checked by ``metrics.workouts.check_knobs`` (an unknown name is a 404, a knob
+    out of range or foreign to the shape a 422 naming the range). ``date``, a local day, may not be
+    before today in ``athlete_timezone`` (422). The paces are ``GET /paces``'s rows, built by
+    ``_resolved_paces`` on one read connection, and ``resolve_shape`` copies the shape's row
+    unrounded onto each work step; an unavailable row makes the shape ``unavailable`` with the
+    row's reason. ``anchors_line`` names the most recent source race among the anchors the
+    shape's row rests on. Nothing is written.
+    """
+    # AC-3: knob ranges and past dates are refused before any read.
+    knobs = _workouts.Knobs(work_s=work_s, reps=reps, rep_s=rep_s, recovery_s=recovery_s)
+    try:
+        _workouts.check_knobs(name, knobs)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"no workout shape named {name}") from None
+    except _workouts.KnobError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    config = db._load_config_cached()
+    zone = ZoneInfo(config.athlete_timezone)
+    instant = _utcnow()
+    today = instant.astimezone(zone).date()
+    if date is not None and date < today:
+        raise HTTPException(
+            status_code=422, detail=f"date {date.isoformat()} is before today ({today.isoformat()})"
+        )
+
+    # AC-12: one read connection, closed in finally; nothing is written.
+    conn = db.get_connection()
+    try:
+        resolved, anchors = _resolved_paces(conn, instant, zone, today)
+    finally:
+        conn.close()
+
+    # AC-1, AC-2: the shape's steps at the served row's floats.
+    shape = _workouts.resolve_shape(name, knobs, resolved)
+    row = next(r for r in resolved.rows if r.type == _workouts.SHAPE_ROWS[name])
+    sources = [a.source_race for a in anchors if a.name == row.anchor_type and a.source_race is not None]
+    latest = max(sources, key=lambda s: s.date, default=None)
+    line = _workouts.anchors_line(None if latest is None else (latest.distance_m, latest.date, latest.time_s))
+    return WorkoutShapeResponse(
+        name=shape.name,
+        status=shape.status,
+        reason=shape.reason,
+        anchors_line=line,
+        today=today,
+        date=date,
+        knobs=ShapeKnobs(**dataclasses.asdict(shape.knobs)),
+        steps=[_served_step(step, row.anchor_type) for step in shape.steps],
     )
