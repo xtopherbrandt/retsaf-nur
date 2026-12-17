@@ -408,6 +408,21 @@ def get_paces(base_url: str) -> httpx.Response:
         raise ApiUnreachableError(base_url) from exc
 
 
+def get_workout_shape(base_url: str, name: str, params: dict[str, str | int]) -> httpx.Response:
+    """Call GET {base_url}/workouts/shapes/{name} with ``params`` as the query string (work_s, reps,
+    rep_s, recovery_s, date) and return the raw response.
+
+    The shape's paces come from the same anchors GET /paces builds from, so the call gets
+    ``STATE_TIMEOUT``. Only network-layer failures are translated into ApiUnreachableError; status
+    and body are the caller's job.
+    """
+    # AC-4, AC-5: the CLI reads the workout's steps and targets from this reply.
+    try:
+        return client.get(f"{base_url}/workouts/shapes/{name}", params=params, timeout=STATE_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
 def put_goal(base_url: str, body: dict) -> httpx.Response:
     """Send ``body`` (the race and an optional goal time) as the JSON body of PUT {base_url}/goal and
     return the raw response.
