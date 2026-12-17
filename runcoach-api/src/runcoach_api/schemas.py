@@ -3665,5 +3665,8 @@ class CourseFromRunInput(BaseModel):
     name: str | None = Field(
         None,
         max_length=200,
-        description="The course's name; null takes the run's local date and its name (the date alone for a run with none).",
+        description=(
+            "The course's name, kept as given; absent or null, and an empty name takes the default too,"
+            " the course is named by the run's local date and its name (the date alone for a run with none)."
+        ),
     )

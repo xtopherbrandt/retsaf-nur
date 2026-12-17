@@ -2937,10 +2937,12 @@ def add_course(
 
 def _run_course_default_name(session_id: str, run_name: str | None, start_time: str) -> str:
     """A run course's name when none is given: the run's local date in ``athlete_timezone``, bucketed
-    as ``GET /sessions?on=`` buckets it, then the run's name, or the date alone for a run with none."""
+    as ``GET /sessions?on=`` buckets it, then the run's name stripped, or the date alone for a run with
+    none or a whitespace-only one; cut to the 200 characters a given name may hold."""
     zone = ZoneInfo(db._load_config_cached().athlete_timezone)
     day, _instant = hrv_trend.local_day(session_id, start_time, zone)
-    return f"{day.isoformat()} {run_name}" if run_name else day.isoformat()
+    name = (run_name or "").strip()
+    return (f"{day.isoformat()} {name}" if name else day.isoformat())[:200]
 
 
 @app.post(
@@ -2965,10 +2967,10 @@ def add_course_from_run(body: CourseFromRunInput, response: Response) -> Course:
     figures are the run's features: ``length_m`` its distance, ``hill_ratio`` = ``avg_pace /
     gap_avg_pace``, climb and descent its total ascent and descent, ``clamped_fraction`` its
     ``grade_clamped_fraction``, ``interpolated_fraction`` 0. The course holds the run's id in
-    ``source_session_id``: deleting the run leaves it. The name is ``name`` as given, else the run's
-    local date in ``athlete_timezone`` and its name (``"2026-06-06 Late half"``), the date alone when
-    the run has no name. 201 for a new course, 200 with the stored one (its first name) for the same
-    run again.
+    ``source_session_id``: deleting the run leaves it. The name is ``name`` as given, else (absent,
+    null or empty: an empty name takes the default) the run's local date in ``athlete_timezone`` and
+    its name (``"2026-06-06 Late half"``), the date alone when the run has no name. 201 for a new
+    course, 200 with the stored one (its first name) for the same run again.
     """
     conn = db.get_connection()
     try:

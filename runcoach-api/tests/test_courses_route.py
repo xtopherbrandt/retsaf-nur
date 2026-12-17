@@ -666,6 +666,35 @@ def test_run_course_added_again_keeps_its_first_name(
     assert _course_count() == 1
 
 
+def test_from_run_default_name_stripped_and_capped(
+    client: TestClient, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default name strips the run's name, so a whitespace-only run name gives the local date
+    alone, and is cut to the 200 characters a given name may hold (IDEA-263 item 5)."""
+    goal_seed._install_zone(isolated_data_dir, monkeypatch, "America/Vancouver")
+    blank_id = goal_seed._store(LATE_RUN, 21000.0, 5600.0, name="   ")
+    long_id = goal_seed._store(LATE_RUN - timedelta(hours=1), 21000.0, 5600.0, name="x" * 195)
+    blank = _from_run(client, blank_id)
+    long = _from_run(client, long_id)
+    print(f"  {blank.status_code} {blank.json().get('name')!r} / {long.status_code} {len(long.json()['name'])}")
+    assert blank.status_code == 201, blank.text
+    assert blank.json()["name"] == "2026-06-06"
+    assert long.status_code == 201, long.text
+    assert long.json()["name"] == ("2026-06-06 " + "x" * 195)[:200]
+    assert len(long.json()["name"]) == 200
+
+
+def test_from_run_empty_name_takes_the_default(
+    client: TestClient, isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A given empty name takes the default, as absent or null does (athlete, planning 2026-12-16)."""
+    session_id = _late_half(isolated_data_dir, monkeypatch)
+    response = _from_run(client, session_id, "")
+    print(f"  {response.status_code} {response.json().get('name')!r}")
+    assert response.status_code == 201, response.text
+    assert response.json()["name"] == "2026-06-06 Late half"
+
+
 def test_from_run_partly_graded_is_422_naming_the_share(client: TestClient) -> None:
     """A run with a stretch without altitude (coverage below 1) is 422 ``course_run_not_graded``
     with the share served; a run that spans no distance (coverage unavailable) names a null share.
