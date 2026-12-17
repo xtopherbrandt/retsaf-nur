@@ -1185,7 +1185,7 @@ def read_latest_step_targets(
         f"""
         SELECT w.workout_name, w.session_id, s.start_time, w.seq, w.target_low, w.target_high
         FROM workout_steps AS w JOIN sessions AS s ON s.session_id = w.session_id
-        WHERE w.workout_name IN ({placeholders}) AND s.sport = 'running'
+        WHERE w.workout_name IN ({placeholders}) AND s.{_SPORT_IS_RUNNING}
           AND w.intensity = 'active' AND w.target_type = 'speed'
           AND w.target_low IS NOT NULL AND w.target_high IS NOT NULL
         """,

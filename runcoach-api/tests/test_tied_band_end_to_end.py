@@ -236,7 +236,7 @@ def test_ac2_a_runs_threshold_equals_state_at_the_instant_before_it(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _race_1, _race_2, run, start = _ac2_store(client)
-    route_b: list[float] = []
+    route_b: list[tuple[float, str, str | None]] = []
     real_b = main._response_b
 
     def spy(*args, **kwargs):
@@ -249,7 +249,7 @@ def test_ac2_a_runs_threshold_equals_state_at_the_instant_before_it(
     _body, entry = _state(client, _just_before(start))
     # The threshold is the estimate just before the run with the route's own b (F043 AC7); the
     # races are 60 minutes long, so GET /state agrees whatever b either read uses.
-    (b,) = route_b
+    ((b, _b_source, _b_reason),) = route_b
     conn = db.get_connection()
     try:
         rows, _unreadable = db.read_threshold_effort_rows(conn, [])
