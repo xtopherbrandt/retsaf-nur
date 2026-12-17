@@ -208,12 +208,14 @@ B_FALLBACK_WORDS = {
 CAPPED_WORDS = "{label} (the error alone reads {from_error}; only a race raises it)"
 
 # The workout check list (F043 reference section 4): a header, then one line per workout, newest
-# first. ``{days}`` is the served ``workout_check_days``.
+# first. ``{days}`` is the served ``workout_check_days`` and ``{tolerance}`` the served
+# ``confirm_tolerance`` as a percentage printed with ``:g``, so the shipped 0.03 prints "3".
 WORKOUT_CHECK_HEADER = (
-    "Threshold workouts of the last {days} days (one within 3 % of the threshold before it confirms it, so "
-    "the next race moves it less; only races set it; each % is against the threshold above):"
+    "Threshold workouts of the last {days} days (one within {tolerance} % of the threshold before it confirms "
+    "it, so the next race moves it less; only races set it; each % is against the threshold above):"
 )
 DEFAULT_WORKOUT_CHECK_DAYS = 42
+DEFAULT_CONFIRM_TOLERANCE = 0.03
 
 RIEGEL_DETERMINANT = "riegel_exponent"
 
@@ -1104,10 +1106,13 @@ def _workout_check_lines(det: dict, zone: ZoneInfo) -> list[str]:
         raise ValueError("workout_check is not a list")
     if not rows:
         return []
-    parameters = det.get("parameters")
-    served = parameters.get("workout_check_days") if isinstance(parameters, dict) else None
+    parameters = det.get("parameters") if isinstance(det.get("parameters"), dict) else {}
+    served = parameters.get("workout_check_days")
     days = DEFAULT_WORKOUT_CHECK_DAYS if served is None else _number(served, "workout_check_days")
-    return [WORKOUT_CHECK_HEADER.format(days=f"{days:g}")] + [_workout_check_line(row, zone) for row in rows]
+    served = parameters.get("confirm_tolerance")
+    tolerance = DEFAULT_CONFIRM_TOLERANCE if served is None else _number(served, "confirm_tolerance")
+    header = WORKOUT_CHECK_HEADER.format(days=f"{days:g}", tolerance=f"{tolerance * 100:g}")
+    return [header] + [_workout_check_line(row, zone) for row in rows]
 
 
 def _threshold_lines(body: dict, zone: ZoneInfo) -> list[str]:

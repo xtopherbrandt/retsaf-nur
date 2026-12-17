@@ -463,6 +463,20 @@ def test_the_workout_header_reads_the_served_window(install_mock_client) -> None
     assert lines[-1] == GOAL_PACE_LINE
 
 
+def test_workout_check_header_reads_served_confirm_tolerance(install_mock_client) -> None:
+    """The header's tolerance is the served ``parameters.confirm_tolerance`` printed with ``:g``: 0.05
+    prints 5 %, the shipped 0.03 prints 3 % exactly (0.03 * 100 is 3.0000000000000004) and 0.035
+    prints 3.5 %; an absent key falls back to 0.03, as the days fall back to 42."""
+    row = _check("w-gp", "2026-11-20T15:00:00Z", "Goal Pace Run", 1200.0, 266.8, [(263.9, 276.4)], False, 0.0296)
+    for served, words in ((0.05, "5 %"), (0.03, "3 %"), (0.035, "3.5 %")):
+        entry = _entry(workout_check=[row], parameters={**PARAMETERS, "confirm_tolerance": served})
+        lines = _lines(install_mock_client, _body(entry))
+        assert f"(one within {words} of the threshold before it confirms it" in lines[-2], "\n".join(lines)
+    absent = {key: value for key, value in PARAMETERS.items() if key != "confirm_tolerance"}
+    lines = _lines(install_mock_client, _body(_entry(workout_check=[row], parameters=absent)))
+    assert "(one within 3 % of the threshold before it confirms it" in lines[-2], "\n".join(lines)
+
+
 def test_a_pace_on_a_half_tenth_rounds_up(install_mock_client) -> None:
     """A pace prints rounded half up to a tenth of a second. 250.25 and 250.75 s/km are exact binary
     fractions, so ``pace * 10`` lands exactly on .5: half up gives 4:10.3 and 4:10.8, half to even
