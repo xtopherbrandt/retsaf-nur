@@ -39,7 +39,7 @@ import json
 import math
 import sqlite3
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -1159,6 +1159,47 @@ def get_session_detail(conn: sqlite3.Connection, session_id: str) -> dict | None
         # F030: the linked strava_activities row not deleted in Strava, or null.
         "strava": _session_strava(conn, session_id),
     }
+
+
+def read_latest_step_targets(
+    conn: sqlite3.Connection, workout_names: Iterable[str], fastest: Collection[str] = ()
+) -> dict[str, tuple[str, str, float, float]]:
+    """The latest stored Garmin step target per workout name (F044), read-only.
+
+    For each name, the latest running session (by its parsed ``start_time`` instant) holding a
+    ``workout_steps`` row with that exact ``workout_name``, ``intensity = 'active'``,
+    ``target_type = 'speed'`` and both ``target_low`` and ``target_high`` set. The value is
+    ``(session_id, start_time as stored, target_low m/s, target_high m/s)`` of one such step of that
+    session: for a name in ``fastest``, the step with the highest ``target_high`` (a tie goes to the
+    lowest ``seq``); for every other name, the first by ``seq``. A name with no such step is absent.
+
+    ``start_time`` is parsed with ``datetime.fromisoformat`` before ordering, so rows stored with
+    different UTC offsets order by instant, not by text. One SELECT; writes nothing and opens no
+    transaction. The caller owns ``conn``.
+    """
+    names = list(dict.fromkeys(workout_names))
+    if not names:
+        return {}
+    placeholders = ", ".join("?" for _ in names)
+    rows = conn.execute(
+        f"""
+        SELECT w.workout_name, w.session_id, s.start_time, w.seq, w.target_low, w.target_high
+        FROM workout_steps AS w JOIN sessions AS s ON s.session_id = w.session_id
+        WHERE w.workout_name IN ({placeholders}) AND s.sport = 'running'
+          AND w.intensity = 'active' AND w.target_type = 'speed'
+          AND w.target_low IS NOT NULL AND w.target_high IS NOT NULL
+        """,
+        names,
+    ).fetchall()
+    fastest_names = set(fastest)
+    best: dict[str, tuple] = {}
+    for name, session_id, start_time, seq, low, high in rows:
+        # Latest session first (session_id breaks an equal instant), then the step rule.
+        step_key = (high, -seq) if name in fastest_names else (-seq,)
+        key = (datetime.fromisoformat(start_time), session_id, step_key)
+        if name not in best or key > best[name][0]:
+            best[name] = (key, (session_id, start_time, float(low), float(high)))
+    return {name: value for name, (_, value) in best.items()}
 
 
 def read_hrv_rows(conn: sqlite3.Connection, start_iso: str, end_iso: str) -> list[sqlite3.Row]:
