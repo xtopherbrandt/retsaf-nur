@@ -424,3 +424,33 @@ def test_get_state_waits_120_seconds_and_the_list_call_keeps_30(install_mock_cli
     assert list_timeout == {"connect": 30.0, "read": 30.0, "write": 30.0, "pool": 30.0}
     assert api_client.STATE_TIMEOUT == 120.0
     assert api_client.LIST_TIMEOUT == 30.0
+
+
+# ---------------------------------------------------------------------------
+# GET /paces, today's training paces (F044)
+# ---------------------------------------------------------------------------
+
+
+def test_get_paces_gets_paces_with_the_state_timeout_and_wraps_transport_errors(install_mock_client) -> None:
+    # AC-8: `runcoach paces` reads GET /paces; the call replays the same anchors /state does, so it
+    # carries the state call's 120 s timeout. The raw reply comes back unchanged, non-2xx included.
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(503, json={"detail": "busy"})
+
+    install_mock_client(handler)
+
+    response = api_client.get_paces("http://example.test")
+
+    assert response.status_code == 503
+    assert [(r.method, r.url.path, r.url.query) for r in captured] == [("GET", "/paces", b"")]
+    assert captured[0].extensions["timeout"] == {"connect": 120.0, "read": 120.0, "write": 120.0, "pool": 120.0}
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    install_mock_client(refuse)
+    with pytest.raises(api_client.ApiUnreachableError):
+        api_client.get_paces("http://example.test")

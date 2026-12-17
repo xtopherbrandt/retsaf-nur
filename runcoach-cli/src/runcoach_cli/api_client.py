@@ -393,6 +393,21 @@ def get_state(base_url: str, as_of: str | None) -> httpx.Response:
         raise ApiUnreachableError(base_url) from exc
 
 
+def get_paces(base_url: str) -> httpx.Response:
+    """Call GET {base_url}/paces (today's training paces: zones and each workout type) and return the
+    raw response.
+
+    The API builds the paces from the same anchors GET /state replays (the threshold and the race
+    line), so the call gets ``STATE_TIMEOUT`` (120 s). Only network-layer failures are translated
+    into ApiUnreachableError; status and body are the caller's job.
+    """
+    # AC-8: `runcoach paces` reads the source race and label from this reply.
+    try:
+        return client.get(f"{base_url}/paces", timeout=STATE_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
 def put_goal(base_url: str, body: dict) -> httpx.Response:
     """Send ``body`` (the race and an optional goal time) as the JSON body of PUT {base_url}/goal and
     return the raw response.
