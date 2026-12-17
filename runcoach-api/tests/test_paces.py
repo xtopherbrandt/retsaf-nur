@@ -244,6 +244,39 @@ def test_ac7_race_pace_target_time_else_projection(clock) -> None:
         _near(seed.anchors(body)["goal_race_pace"]["value_s_per_km"], pace, TOL, f"AC-7 {case} anchor")
 
 
+def test_goal_anchor_source_race_is_null_on_the_target_time_branch(clock) -> None:
+    # AC-8: a goal anchor read from the goal's target time (2400 s over 10 000 m, 240.0 s/km)
+    # rests on no race, so it names none; only its label comes from the projection. The race
+    # line anchor still names the seeded half.
+    with TestClient(app) as client:
+        seed.races(client, seed.HALF)
+        seed.put_goal(client, 10000.0, "2027-04-11", 2400.0)
+        served_goal = seed.get_goal(client)
+        anchors = seed.anchors(seed.paces(client))
+    goal, line = anchors["goal_race_pace"], anchors["race_line"]
+    print(goal, line)
+    _near(goal["value_s_per_km"], 240.0, TOL, "AC-8 target-time goal anchor")
+    assert goal["confidence"] == served_goal["target"]["confidence"]["label"], (goal, served_goal)
+    assert goal["source_race"] is None, goal
+    source = line["source_race"]
+    assert source is not None and source["date"] == "2026-11-29", line
+    assert abs(source["distance_m"] - seed.HALF_M) <= 0.5, line
+    assert abs(source["time_s"] - seed.HALF_S) <= 0.01, line
+
+
+def test_goal_anchor_source_race_is_the_race_lines_on_the_projection_branch(clock) -> None:
+    # AC-8: a goal with no target time reads the projected finish pace, which rests on the race
+    # line's races, so the goal anchor names the race line's race.
+    with TestClient(app) as client:
+        seed.races(client, seed.HALF)
+        seed.put_goal(client, 10000.0, "2027-04-11", None)
+        anchors = seed.anchors(seed.paces(client))
+    goal, line = anchors["goal_race_pace"], anchors["race_line"]
+    print(goal, line)
+    assert line["source_race"] is not None, line
+    assert goal["source_race"] == line["source_race"], (goal, line)
+
+
 def test_ac10_missing_threshold_unavailable(clock) -> None:
     # AC-10: no threshold but a race line: zones empty, threshold rows no_threshold, VO2max and
     # speed from the race line, VO2max's slow end unclamped.

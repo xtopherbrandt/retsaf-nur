@@ -4251,15 +4251,15 @@ def _race_line(at: RiegelAt) -> _paces.RaceLine | None:
 
 def _goal_anchor(
     conn: sqlite3.Connection, at: RiegelAt, instant: datetime.datetime, zone: ZoneInfo, today: datetime.date
-) -> tuple[_paces.Anchor | None, str]:
-    """The race-pace anchor and the reason it is missing (athlete ruling 3, 2026-12-16): the active
-    goal read as ``GET /goal`` reads it; none, or ``completed`` (its race date before ``today``):
-    ``no_goal``. With a target time, target time over distance, else the projected finish pace;
-    labelled by the projection's label, ``low`` when only a target time is there. No target time
-    and no projected pace: ``no_race_line``."""
+) -> tuple[_paces.Anchor | None, str, bool]:
+    """The race-pace anchor, the reason it is missing and whether its value is the goal's target
+    time (athlete ruling 3, 2026-12-16): the active goal read as ``GET /goal`` reads it; none, or
+    ``completed`` (its race date before ``today``): ``no_goal``. With a target time, target time
+    over distance, else the projected finish pace; labelled by the projection's label, ``low`` when
+    only a target time is there. No target time and no projected pace: ``no_race_line``."""
     row = db.read_active_goal(conn)
     if row is None or datetime.date.fromisoformat(row["race_date"]) < today:
-        return None, _paces.NO_GOAL
+        return None, _paces.NO_GOAL, False
     race = GoalRace(date=row["race_date"], distance_m=row["distance_m"], name=row["name"])
     course = None if row["course_id"] is None else db.read_course(conn, row["course_id"])
     names = db.read_session_names(conn, [effort.session_id for effort in at.estimate.efforts])
@@ -4267,14 +4267,15 @@ def _goal_anchor(
         at, instant, zone, race, row["target_time_s"], names, _fitness_now(at.chart, today), course
     )
     label = None if target.confidence is None else target.confidence.label
-    if row["target_time_s"] is not None:
+    from_target = row["target_time_s"] is not None
+    if from_target:
         value = row["target_time_s"] / (row["distance_m"] / 1000)
         label = label or "low"
     elif target.avg_pace_s_per_km is not None:
         value = target.avg_pace_s_per_km.value
     else:
-        return None, _paces.NO_RACE_LINE
-    return _paces.Anchor("goal_race_pace", value, label, None), _paces.NO_GOAL
+        return None, _paces.NO_RACE_LINE, False
+    return _paces.Anchor("goal_race_pace", value, label, None), _paces.NO_GOAL, from_target
 
 
 def _garmin_targets(conn: sqlite3.Connection, zone: ZoneInfo) -> dict[str, _paces.Garmin]:
@@ -4329,7 +4330,8 @@ def get_paces() -> PacesResponse:
     The race line is ``pace_target.project`` at the mile, 3 km and 5 km over F029's efforts,
     labelled by the served ``riegel_exponent`` label; its anchor's value is the line at 5000 m. The
     goal is read as ``GET /goal`` reads it (``_goal_anchor``). Each anchor names the most recent
-    effort behind it, its local day, distance and timer time. ``db.read_latest_step_targets`` gives
+    effort behind it, its local day, distance and timer time; a goal anchor read from the goal's
+    target time rests on no race and names none. ``db.read_latest_step_targets`` gives
     the Garmin targets (the fastest active step for speed and VO2max), dated by local day in
     ``athlete_timezone``. ``metrics.paces.resolve`` resolves the rows; a missing anchor makes its
     rows unavailable and the response is still 200. A load chart that cannot be built is a 500 with
@@ -4343,7 +4345,7 @@ def get_paces() -> PacesResponse:
     conn = db.get_connection()
     try:
         at = _riegel_at(conn, instant, zone, today)
-        goal, goal_reason = _goal_anchor(conn, at, instant, zone, today)
+        goal, goal_reason, goal_from_target = _goal_anchor(conn, at, instant, zone, today)
         garmin = _garmin_targets(conn, zone)
     finally:
         conn.close()
@@ -4369,6 +4371,6 @@ def get_paces() -> PacesResponse:
         anchors=[
             _served_anchor("threshold_pace", threshold, _source_race(result.efforts, at, zone)),
             _served_anchor("race_line", line_anchor, race_source),
-            _served_anchor("goal_race_pace", goal, race_source),
+            _served_anchor("goal_race_pace", goal, None if goal_from_target else race_source),
         ],
     )

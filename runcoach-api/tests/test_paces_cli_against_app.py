@@ -116,6 +116,15 @@ def test_ac8_source_race_shown(client) -> None:
     assert rest_at < first_row, lines
 
 
+def test_ac8_rests_on_line_with_a_target_time_goal(client) -> None:
+    # AC-8: with a target-time goal set, the goal anchor names no race and the CLI still prints
+    # the race line's half as the race the paces rest on.
+    seed.put_goal(client, 10000.0, "2027-04-11", 2400.0)
+    assert seed.anchors(seed.paces(client))["goal_race_pace"]["source_race"] is None
+    lines = _lines("paces")
+    assert lines.count(REST_LINE) == 1, lines
+
+
 def test_ac9_garmin_beside_display_only(client) -> None:
     # AC-9: the tempo row carries the latest Tempo Run's first active step, dated by the local day;
     # the hill row none; every computed field is identical with every Garmin target removed.

@@ -56,7 +56,8 @@ computed pace is the same.
 `relative`, the range, `rpe`, `confidence`, `band_pct`, `status`, `reason` and `garmin`) and
 `anchors`: always three entries, `threshold_pace`, `race_line` (its value the race line's 5 km
 pace) and `goal_race_pace`, each with its value, label and the race it rests on (date, distance,
-time), all null when that anchor is not served. The contract gains `getPaces`, implemented; the
+time; none for a goal anchor read from the goal's target time), all null when that anchor is not
+served. The contract gains `getPaces`, implemented; the
 change is additive and `info.version` stays `0.8.0-draft`. research/00 gains REG-36 (the bands and
 the zone 1 edge) and REG-37 (the race line for VO2max and speed reps), and spec/05 section 5.2.2 a
 dated note on the `race_line` anchor and the `speed` row.

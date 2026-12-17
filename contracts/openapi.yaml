@@ -1330,8 +1330,9 @@ paths:
         order: `threshold_pace` (as `GET /state` serves it), `race_line` (the race line at 5000 m, from the
         endurance exponent's races) and `goal_race_pace` (the active goal's target time over its
         distance, else its projected finish pace); an anchor not served has a null value, label and
-        source race. The race line and goal anchors name the most recent race the endurance exponent
-        was fitted from.
+        source race. The race line anchor names the most recent race the endurance exponent was fitted
+        from; the goal anchor names that race when its value is the projected finish pace, and none
+        when it is the goal's target time.
         Garmin Coach's latest step target for a type is shown beside its row, display only: no field
         reads it. A missing anchor makes its rows unavailable and the reply is still 200. A load chart
         that cannot be built is a 500 with the chart's message, as on `GET /state`.
@@ -2940,7 +2941,7 @@ components:
         source_race:
           allOf: [{ $ref: "#/components/schemas/SourceRace" }]
           nullable: true
-          description: "The most recent race behind the anchor (for `goal_race_pace`, the race line's: the most recent race the endurance exponent was fitted from); null when the anchor is not served or has no race."
+          description: "The most recent race behind the anchor (for `goal_race_pace`, the race line's race, the most recent race the endurance exponent was fitted from, when the value is the projected finish pace, and null when it is the goal's target time); null when the anchor is not served or has no race."
 
     SourceRace:
       type: object
