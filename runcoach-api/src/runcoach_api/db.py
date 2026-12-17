@@ -1168,10 +1168,12 @@ def read_latest_step_targets(
 
     For each name, the latest running session (by its parsed ``start_time`` instant) holding a
     ``workout_steps`` row with that exact ``workout_name``, ``intensity = 'active'``,
-    ``target_type = 'speed'`` and both ``target_low`` and ``target_high`` set. The value is
-    ``(session_id, start_time as stored, target_low m/s, target_high m/s)`` of one such step of that
-    session: for a name in ``fastest``, the step with the highest ``target_high`` (a tie goes to the
-    lowest ``seq``); for every other name, the first by ``seq``. A name with no such step is absent.
+    ``target_type = 'speed'`` and both ``target_low`` and ``target_high`` above zero (an end of 0 has
+    no pace, as ``threshold_pace.workout_targets`` reads the same columns). The value is
+    ``(session_id, start_time as stored, slow end m/s, fast end m/s)`` of one such step of that
+    session, the pair put in order (a step stored low > high is read swapped): for a name in
+    ``fastest``, the step with the highest fast end (a tie goes to the lowest ``seq``); for every
+    other name, the first by ``seq``. A name with no such step is absent.
 
     ``start_time`` is parsed with ``datetime.fromisoformat`` before ordering, so rows stored with
     different UTC offsets order by instant, not by text. One SELECT; writes nothing and opens no
@@ -1187,13 +1189,14 @@ def read_latest_step_targets(
         FROM workout_steps AS w JOIN sessions AS s ON s.session_id = w.session_id
         WHERE w.workout_name IN ({placeholders}) AND s.{_SPORT_IS_RUNNING}
           AND w.intensity = 'active' AND w.target_type = 'speed'
-          AND w.target_low IS NOT NULL AND w.target_high IS NOT NULL
+          AND w.target_low > 0 AND w.target_high > 0
         """,
         names,
     ).fetchall()
     fastest_names = set(fastest)
     best: dict[str, tuple] = {}
-    for name, session_id, start_time, seq, low, high in rows:
+    for name, session_id, start_time, seq, first, second in rows:
+        low, high = min(first, second), max(first, second)
         # Latest session first (session_id breaks an equal instant), then the step rule.
         step_key = (high, -seq) if name in fastest_names else (-seq,)
         key = (datetime.fromisoformat(start_time), session_id, step_key)

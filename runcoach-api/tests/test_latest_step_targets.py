@@ -8,8 +8,14 @@ nothing being written (AC-11) is the route's; this test pins the query those res
 
 from __future__ import annotations
 
+import importlib.util
+import sys
+from pathlib import Path
+
 import pytest
+from fastapi.testclient import TestClient
 from runcoach_api import db
+from runcoach_api.main import app
 
 NAMES = ("Tempo Run", "Speed Repeats", "Easy Run", "Recovery", "VO2 Max", "Goal Pace Run")
 FASTEST = ("Speed Repeats", "VO2 Max")
@@ -110,3 +116,67 @@ def test_latest_step_target_per_name(store, name, expected):  # AC-9
 def test_without_fastest_every_name_takes_its_first_active_step(store):
     result = db.read_latest_step_targets(store, ["Speed Repeats"])
     assert result == {"Speed Repeats": ("speed", "2026-10-17T02:17:32+00:00", 4.182, 4.412)}
+
+
+def _load_seed():
+    """``support/paces_seed.py``, loaded by path as the route tests load it."""
+    if "paces_seed" in sys.modules:
+        return sys.modules["paces_seed"]
+    spec = importlib.util.spec_from_file_location("paces_seed", Path(__file__).parent / "support" / "paces_seed.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["paces_seed"] = module
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+def test_zero_end_step_is_skipped_and_paces_answers_200(isolated_data_dir, monkeypatch):  # AC-9
+    # A Garmin end of 0 m/s has no pace (1000 / 0). The latest Tempo Run's first active step has a
+    # zero end, so its next step is served; the only Speed Repeats step has a zero end, so the speed
+    # row has none. GET /paces still answers 200: the Garmin column is display only.
+    seed = _load_seed()
+    seed.install(isolated_data_dir, monkeypatch)
+    seed.garmin_session(seed.TEMPO_LATEST_START, "Tempo Run", [(0.0, 4.2), seed.TEMPO_FIRST])
+    seed.garmin_session(seed.SPEED_START, "Speed Repeats", [(4.955, 0.0)])
+    conn = db.get_connection()
+    try:
+        result = db.read_latest_step_targets(conn, NAMES, fastest=FASTEST)
+    finally:
+        conn.close()
+    print(result)
+    assert set(result) == {"Tempo Run"}, result
+    assert result["Tempo Run"][2:] == seed.TEMPO_FIRST, result
+    with TestClient(app) as client:
+        by_type = seed.rows(seed.paces(client))
+    print(by_type["tempo"]["garmin"], by_type["speed"]["garmin"])
+    garmin = by_type["tempo"]["garmin"]
+    assert garmin is not None and garmin["date"] == "2026-11-12", garmin
+    assert abs(garmin["low_s_per_km"] - 1000.0 / seed.TEMPO_FIRST[1]) <= 1e-9, garmin
+    assert abs(garmin["high_s_per_km"] - 1000.0 / seed.TEMPO_FIRST[0]) <= 1e-9, garmin
+    assert by_type["speed"]["garmin"] is None, by_type["speed"]
+
+
+def test_reversed_pair_is_served_in_order(isolated_data_dir, monkeypatch):  # AC-9
+    # A pair stored low > high is read in order (slow end, fast end). For a fastest-step name the
+    # order decides the pick too: the reversed step (5.28, 4.3) reaches 3:09/km, faster than the
+    # first step's 3:47, though its stored high (4.3) is below the first step's (4.412).
+    seed = _load_seed()
+    seed.install(isolated_data_dir, monkeypatch)
+    seed.garmin_session(seed.TEMPO_LATEST_START, "Tempo Run", [(4.082, 3.876)])
+    seed.garmin_session(seed.SPEED_START, "Speed Repeats", [seed.SPEED_FIRST, (5.28, 4.3)])
+    conn = db.get_connection()
+    try:
+        result = db.read_latest_step_targets(conn, NAMES, fastest=FASTEST)
+    finally:
+        conn.close()
+    print(result)
+    assert result["Tempo Run"][2:] == (3.876, 4.082), result
+    assert result["Speed Repeats"][2:] == (4.3, 5.28), result
+    with TestClient(app) as client:
+        by_type = seed.rows(seed.paces(client))
+    for row_type, (slow_mps, fast_mps) in (("tempo", (3.876, 4.082)), ("speed", (4.3, 5.28))):
+        garmin = by_type[row_type]["garmin"]
+        print(row_type, garmin)
+        assert garmin is not None, by_type[row_type]
+        assert abs(garmin["low_s_per_km"] - 1000.0 / fast_mps) <= 1e-9, garmin
+        assert abs(garmin["high_s_per_km"] - 1000.0 / slow_mps) <= 1e-9, garmin
+        assert garmin["low_s_per_km"] < garmin["high_s_per_km"], garmin

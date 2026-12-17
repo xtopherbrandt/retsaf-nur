@@ -42,6 +42,8 @@ def _load_by_path(name: str, path: Path):
 
 oracle = _load_by_path("paces_oracle", HERE / "support" / "paces_oracle.py")
 seed = _load_by_path("paces_seed", HERE / "support" / "paces_seed.py")
+against_app = _load_by_path("against_app", HERE / "support" / "against_app.py")
+cli_against_app = against_app.cli_against_app
 
 TOL = 0.001
 LITERAL_TOL = 0.06
@@ -275,6 +277,78 @@ def test_goal_anchor_source_race_is_the_race_lines_on_the_projection_branch(cloc
     print(goal, line)
     assert line["source_race"] is not None, line
     assert goal["source_race"] == line["source_race"], (goal, line)
+
+
+def test_goal_with_target_time_and_no_race_reads_low(clock) -> None:
+    # AC-7: no tagged race, so no projection and no label; an active goal with a target time still
+    # reads target time / distance (2400 s over 10 000 m, 240.0 s/km), labelled low, band 5 %.
+    with TestClient(app) as client:
+        seed.put_goal(client, 10000.0, "2027-04-11", 2400.0)
+        assert seed.get_goal(client)["status"] == "active"
+        body = seed.paces(client)
+    row = seed.rows(body)["race_pace"]
+    anchor = seed.anchors(body)["goal_race_pace"]
+    print(row, anchor, sep="\n")
+    fast, slow = oracle.race_pace(240.0, "low")
+    assert row["status"] == "ok" and row["reason"] is None, row
+    assert row["anchor_type"] == "goal_race_pace" and row["relative"] == 1.0, row
+    assert row["confidence"] == "low" and row["band_pct"] == 5, row
+    _near(row["fast_s_per_km"], fast, TOL, "AC-7 no-race target-time fast")
+    _near(row["slow_s_per_km"], slow, TOL, "AC-7 no-race target-time slow")
+    _near(anchor["value_s_per_km"], 240.0, TOL, "AC-7 no-race target-time anchor")
+    assert anchor["confidence"] == "low" and anchor["source_race"] is None, anchor
+    assert body["zones"] == [], "no race, no threshold"
+
+
+def test_goal_without_target_time_and_no_race_is_no_race_line(clock) -> None:
+    # AC-7: an active goal with no target time and no race line has no projected finish pace:
+    # race pace is unavailable with reason no_race_line, not no_goal (the goal is set).
+    with TestClient(app) as client:
+        seed.put_goal(client, 10000.0, "2027-04-11", None)
+        assert seed.get_goal(client)["status"] == "active"
+        body = seed.paces(client)
+    row = seed.rows(body)["race_pace"]
+    print(row)
+    assert row["status"] == "unavailable" and row["reason"] == "no_race_line", row
+    for key in PACE_FIELDS:
+        assert row[key] is None, (key, row)
+    anchor = seed.anchors(body)["goal_race_pace"]
+    assert anchor["value_s_per_km"] is None and anchor["source_race"] is None, anchor
+
+
+LATER_HALF = (datetime(2026, 12, 6, 16, 0, tzinfo=UTC), seed.HALF_M, 5400.0)  # 08:00 local, 2026-12-06
+
+
+def test_anchors_rest_on_the_later_race(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch, cli_against_app
+) -> None:
+    # AC-8: each anchor names the most recent effort behind it. A second, later and faster half
+    # (2026-12-06, 1:30:00) moves the threshold and race-line anchors' source race to it, the CLI's
+    # "rests on:" line with them, and the tempo and VO2max rows get faster.
+    seed.install(isolated_data_dir, monkeypatch)
+    client = cli_against_app
+    seed.races(client, seed.HALF)
+    before = seed.paces(client)
+    first_lines = against_app._run("paces").output.splitlines()
+    seed.races(client, LATER_HALF)
+    after = seed.paces(client)
+    lines = against_app._run("paces").output.splitlines()
+    for body, day, time_s in ((before, "2026-11-29", seed.HALF_S), (after, "2026-12-06", LATER_HALF[2])):
+        anchors = seed.anchors(body)
+        for name in ("threshold_pace", "race_line"):
+            source = anchors[name]["source_race"]
+            print(day, name, source)
+            assert source is not None and source["date"] == day, (day, anchors[name])
+            assert abs(source["distance_m"] - seed.HALF_M) <= 0.5, anchors[name]
+            assert abs(source["time_s"] - time_s) <= 0.01, anchors[name]
+    assert "rests on: Half 2026-11-29, 1:31:36" in first_lines, first_lines
+    assert "rests on: Half 2026-12-06, 1:30:00" in lines, lines
+    old, new = seed.rows(before), seed.rows(after)
+    for row_type in ("tempo", "vo2max_intervals"):
+        print(row_type, old[row_type], new[row_type], sep="\n")
+        assert new[row_type]["status"] == "ok" and old[row_type]["status"] == "ok", (old[row_type], new[row_type])
+        for key in ("fast_s_per_km", "slow_s_per_km"):
+            assert new[row_type][key] < old[row_type][key] - 1.0, (row_type, key, old[row_type], new[row_type])
 
 
 def test_ac10_missing_threshold_unavailable(clock) -> None:
