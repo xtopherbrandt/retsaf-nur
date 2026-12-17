@@ -3021,6 +3021,123 @@ class GoalContract(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# /paces (F044)
+#
+# Today's training paces, computed on read from the served anchors and never
+# stored (spec/05 section 5.2.2 intensity spec: an anchor plus a relative
+# range, resolved beside it). Type names are spec/05 section 5.2.5's
+# `workout_type` values plus one `speed` row; `anchor_type` adds `race_line`
+# to section 5.2.2's enum. Paces are s/km; a band of p % is applied in speed:
+# fast end = pace / (1 + p), slow end = pace / (1 - p).
+# ---------------------------------------------------------------------------
+
+
+class PaceZone(BaseModel):
+    """One of three pace zones from the threshold pace: zone 1 below 84 % of threshold speed, zone 2
+    from there to threshold, zone 3 faster than threshold."""
+
+    zone: int = Field(description="The zone number, 1 to 3.")
+    slow_s_per_km: float | None = Field(
+        description="The zone's slow end in s/km; null on zone 1, which has no slow end."
+    )
+    fast_s_per_km: float | None = Field(
+        description="The zone's fast end in s/km; null on zone 3, which has no fast end."
+    )
+
+
+class GarminPaceTarget(BaseModel):
+    """Garmin Coach's latest step speed target for a workout type, dated, display only: no computed
+    field reads it. Speed and VO2max show the fastest active step of the latest session, every other
+    type its first active step (F044 ruling 2). Shown beside an unavailable row too."""
+
+    low_s_per_km: float = Field(description="The fast end, `1000 / target_high` m/s.")
+    high_s_per_km: float = Field(description="The slow end, `1000 / target_low` m/s.")
+    date: datetime.date = Field(description="The session's local day in `athlete_timezone`.")
+    workout_name: str = Field(description="The Garmin Coach workout name the target was read from.")
+
+
+class PaceTypeRow(BaseModel):
+    """Today's pace for one workout type: the anchor it rests on, the range relative to it and the
+    resolved range, or `unavailable` with the reason. Easy, long run and recovery are zone 1 (84 % of
+    threshold speed); tempo is the threshold pace; VO2max is the race line at 3-5 km widened by the
+    band and clamped between the mile race line (fast end) and tempo's fast end (slow end, while
+    threshold is served; F044 ruling 1); speed reps and strides are the mile race line or faster, by
+    effort; hill repeats carry RPE only; race pace is the active goal's target time over its distance,
+    else the projected finish pace (F044 ruling 3)."""
+
+    type: Literal[
+        "recovery", "easy", "long_run", "tempo", "vo2max_intervals", "speed", "hill_repeats", "race_pace"
+    ] = Field(description="spec/05 section 5.2.5's `workout_type`, plus `speed` for speed reps and strides.")
+    anchor_type: Literal["threshold_pace", "race_line", "goal_race_pace", "rpe"] | None = Field(
+        description="The anchor the row rests on (spec/05 section 5.2.2 plus `race_line`); `rpe` on hill repeats."
+    )
+    relative: float | None = Field(
+        description="The row's pace as a fraction of the anchor's speed: 0.84 on recovery, easy and long run, "
+        "1.00 on tempo and race pace; null on VO2max, speed and hill repeats."
+    )
+    fast_s_per_km: float | None = Field(description="The range's fast end in s/km; null on hill repeats and speed.")
+    slow_s_per_km: float | None = Field(
+        description="The range's slow end in s/km; null when the row has no slow end (speed, hill repeats)."
+    )
+    faster_than_s_per_km: float | None = Field(
+        description="On the speed row, the mile race line: run at this pace or faster; null on every other row."
+    )
+    rpe: str | None = Field(
+        description='The rated effort, a range or a point ("2-3" on recovery, "9" on speed); null when not set.'
+    )
+    confidence: Literal["high", "medium", "low"] | None = Field(
+        description="The anchor's served confidence label; null when the row is unavailable or has no anchor."
+    )
+    band_pct: int | None = Field(
+        description="The band applied to the anchor, by its label: 2 at `high`, 3 at `medium`, 5 at `low`; "
+        "null on rows with no band (speed, hill repeats)."
+    )
+    status: Literal["ok", "unavailable"] = Field(
+        description="`unavailable` when the row's anchor is not served; the pace fields are then null."
+    )
+    reason: Literal["no_threshold", "no_race_line", "no_goal", "anchors_disagree"] | None = Field(
+        description="Why the row is unavailable: `no_threshold` or `no_race_line` when that anchor is not "
+        "served; `no_goal` on race pace without an active goal; `anchors_disagree` on VO2max when its clamp "
+        "inverts (the mile race line slower than tempo's fast end). Null when `status` is `ok`."
+    )
+    garmin: GarminPaceTarget | None = Field(
+        description="Garmin Coach's latest target for this type, display only; null when none is stored."
+    )
+
+
+class SourceRace(BaseModel):
+    """The most recent race behind an anchor."""
+
+    date: datetime.date = Field(description="The race's local day.")
+    distance_m: float = Field(description="The race distance in metres.")
+    time_s: float = Field(description="The race's elapsed time in seconds.")
+
+
+class PaceAnchor(BaseModel):
+    """An anchor the paces are computed from, with its label and the race it rests on."""
+
+    name: Literal["threshold_pace", "race_line", "goal_race_pace"] = Field(
+        description="`threshold_pace` (F043), `race_line` (F029; the value is the race line at 5000 m) or "
+        "`goal_race_pace` (F032: target time over distance, else the projected finish pace)."
+    )
+    value_s_per_km: float | None = Field(description="The anchor's pace in s/km; null when it is not served.")
+    confidence: Literal["high", "medium", "low"] | None = Field(
+        description="The anchor's served label; null when it is not served."
+    )
+    source_race: SourceRace | None = Field(description="The most recent race behind the anchor; null without one.")
+
+
+class PacesResponse(BaseModel):
+    """`GET /paces` 200: today's zones and each workout type's pace from the current anchors, with Garmin
+    Coach's latest target beside each type for display. Computed on read; nothing is stored."""
+
+    as_of: datetime.datetime = Field(description="The instant the paces are for.")
+    zones: list[PaceZone] = Field(description="The three zones by threshold pace; empty without a threshold.")
+    types: list[PaceTypeRow] = Field(description="One row per workout type.")
+    anchors: list[PaceAnchor] = Field(description="The anchors the rows rest on.")
+
+
+# ---------------------------------------------------------------------------
 # /episodes (F035)
 #
 # The athlete's breakdown episodes (F035 reference section 1). Placed above
