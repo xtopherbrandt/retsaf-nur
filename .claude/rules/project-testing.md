@@ -16,3 +16,7 @@ Before mocking a third-party call in a way that's **load-bearing for the test's 
 ## A fixture from a watch's all-day file is a trimmed copy
 
 A fixture taken from a watch's all-day (monitoring) file is a trimmed copy: it keeps only the kinds of message the feature under test reads, and inside them a value only in the fields the feature reads, under a file name that names no account. The original stays outside the repository. Why: the repository is public and these files hold minute-by-minute health data (F036, ruling R8).
+
+## A Garmin write test never reaches Garmin
+
+Every test of a Garmin adapter write method (upload, update, schedule, unschedule, delete) runs under the CLI conftest's `requests` + `curl_cffi` block and asserts the block saw the request's URL, and every fake Garmin client fails loudly on a write call the test did not expect. Why: `garminconnect` sends through `curl_cffi`, which bypasses `requests` stubs, and a write that slips through lands on the athlete's real account (F045, F046; see `project-garmin-writes.md`).
