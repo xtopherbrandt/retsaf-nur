@@ -8,9 +8,11 @@ seconds per kilometre; a smaller number is faster.
 **Zones** from threshold pace ``T`` (F044 Q1, zone 1 ceiling at 84 % of threshold speed): zone 1 is
 slower than ``T / ZONE1_SPEED_FRACTION``, zone 2 runs from there to ``T``, zone 3 is faster than
 ``T``. Each zone is ``(zone, slow_s_per_km, fast_s_per_km)``, ``None`` on an open end.
+The band rule and the zone 1 edge are research/00 REG-36; the VO2max and speed rows' race line
+anchors, with the clamp, are REG-37.
 
 **Bands** (F044 Q2): a band of ``p`` per cent is applied in speed, ``fast = pace / (1 + p)`` and
-``slow = pace / (1 - p)``, ``p`` from ``BAND_PCT`` by the anchor's confidence label.
+``slow = pace / (1 - p)``, ``p`` from ``BAND_PCT`` by the anchor's confidence label (REG-36).
 
 **Rows**, in ``TYPES`` order:
 
@@ -22,9 +24,9 @@ slower than ``T / ZONE1_SPEED_FRACTION``, zone 2 runs from there to ``T``, zone 
   max(k3 / (1 + p), mile)``, ``slow = min(k5 / (1 - p), tempo's fast end)`` while threshold is
   served, else ``k5 / (1 - p)``; ``relative`` null. A clamp that inverts (the fast end's number above
   the slow end's) is ``unavailable`` ``anchors_disagree``. Critical speed is not a parameter: the row
-  cannot move with it.
+  cannot move with it. REG-37 (the race line from 3 to 5 km, widened under REG-36, then clamped).
 - ``speed``: anchor ``race_line``, ``faster_than`` the mile race line, RPE "9", no range, the race
-  line's label, no band, ``relative`` null.
+  line's label, no band, ``relative`` null (REG-37: the mile race line or faster, no slow end).
 - ``hill_repeats``: anchor ``rpe``, RPE "8-9", every pace field, ``relative``, the label and the
   band null. ASSUMED (sprint-034 build, not ruled; spec/05 section 5.3 says only "uphill hard"):
   the RPE string "8-9" — reversible: yes.
@@ -57,7 +59,7 @@ from typing import Literal
 from runcoach_api.metrics.finite import finite
 
 ZONE1_SPEED_FRACTION = 0.84
-"""Zone 1's ceiling as a fraction of threshold speed (F044 Q1): its pace edge is ``T / 0.84``."""
+"""Zone 1's ceiling as a fraction of threshold speed (F044 Q1, REG-36): its pace edge is ``T / 0.84``."""
 
 BAND_PCT: MappingProxyType[str, int] = MappingProxyType({"high": 2, "medium": 3, "low": 5})
 """The band half-width in per cent of speed, by the anchor's confidence label (F044 Q2)."""
@@ -159,7 +161,7 @@ class Paces:
 
 
 def band(pace_s_per_km: float, confidence: str) -> tuple[float, float]:
-    """``(fast, slow)``: ``pace`` widened in speed by ``BAND_PCT[confidence]`` per cent.
+    """``(fast, slow)``: ``pace`` widened in speed by ``BAND_PCT[confidence]`` per cent (REG-36).
 
     Raises ``ValueError`` on a label outside ``BAND_PCT``."""
     if confidence not in BAND_PCT:
@@ -288,6 +290,8 @@ def resolve(
         rows.append(_unavailable("speed", "race_line", NO_RACE_LINE, beside.get("speed")))
     else:
         label = race_line.confidence
+        # REG-37: VO2max reps from the 3 km and 5 km race line widened under REG-36, clamped by the
+        # mile race line (fast end) and tempo's fast end (slow end); speed reps the mile or faster.
         fast = max(band(race_line.k3_s_per_km, label)[0], race_line.mile_s_per_km)
         slow = band(race_line.k5_s_per_km, label)[1]
         if tempo_fast is not None:
