@@ -17,6 +17,7 @@ from runcoach_cli.commands import (
     state,
     status,
     sync,
+    workout,
 )
 
 app = typer.Typer(no_args_is_help=True)
@@ -54,6 +55,7 @@ app.add_typer(goal.goal_app, name="goal")
 app.add_typer(course.course_app, name="course")
 app.add_typer(episodes.episodes_app, name="episodes")
 app.add_typer(response.response_app, name="response")
+app.add_typer(workout.workout_app, name="workout")  # AC-5 AC-6 AC-10 AC-11
 
 
 def main():
