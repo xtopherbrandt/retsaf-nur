@@ -304,7 +304,7 @@ def test_estimate_and_unavailable_validate_against_the_contract(contract: dict, 
     assert [(e["session_id"], e["kind"]) for e in determinant["efforts"]] == [(race, "race")]
     assert [(c["session_id"], c["confirmed"]) for c in determinant["confirmations"]] == [(workout, False)]  # 255 is 5.6 % off 270
     assert [(w["session_id"], w["counted_s"]) for w in determinant["workout_check"]] == [(workout, 1200.0)]
-    assert [(w["session_id"], w["kind"], w["active_blocks"]) for w in workouts_read.read(NOW)] == [
+    assert [(w["session_id"], w["kind"], w["active_blocks"]) for w in workouts_read.read(determinant)] == [
         (workout, "threshold_workout", 1),
     ]
     assert determinant["parameters"]["workout_min_active_s"] == 590
@@ -427,7 +427,7 @@ def test_a_tag_and_a_name_admitted_workout_validate_against_the_contract(contrac
         (both, "Progression Run", False),
     ]
     # The admission is not served on a confirmation: the reader's rows carry it.
-    assert [(w["session_id"], w["kind"], w["admitted_by"], w["workout_name"]) for w in workouts_read.read(NOW)] == [
+    assert [(w["session_id"], w["kind"], w["admitted_by"], w["workout_name"]) for w in workouts_read.read(determinant)] == [
         (tagged, "threshold_workout", ["tag"], None),
         (named, "threshold_workout", ["name"], "Progression Run"),
         (both, "threshold_workout", ["tag", "name"], "Progression Run"),

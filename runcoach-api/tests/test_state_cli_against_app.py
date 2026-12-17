@@ -261,7 +261,7 @@ def test_state_against_the_app_prints_a_workout(cli_against_app: TestClient, _no
     assert (effort["session_id"], effort["kind"]) == (race, "race") and "active_blocks" not in effort
     assert effort["duration_s"] == 1800.0 and effort["gain"] == 1.0
     assert det["excluded"] == []
-    [read] = workouts_read.read(NOW)
+    [read] = workouts_read.read(det)
     assert (read["session_id"], read["kind"], read["active_blocks"]) == (workout, "threshold_workout", 1)
     assert (read["admitted_by"], read["workout_name"]) == (["tag"], "Easy Run")
     assert read["duration_s"] == pytest.approx(ACTIVE_S, abs=1e-9)
@@ -340,7 +340,7 @@ def test_runcoach_state_against_the_app_shows_tag_and_name_workouts(
     assert det["excluded"] == [] and det["efforts"] == []
     assert det["unavailable"] == "no_qualifying_effort"
     assert (det["b_used"], det["b_source"], det["b_fallback_reason"]) == (1.06, "population", "population_default")
-    [tagged, by_name] = workouts_read.read(NOW)
+    [tagged, by_name] = workouts_read.read(det)
     assert (tagged["session_id"], tagged["admitted_by"], tagged["workout_name"]) == (workout, ["tag", "name"], "Easy Run")
     assert (by_name["session_id"], by_name["kind"], by_name["admitted_by"], by_name["workout_name"]) == (
         named,

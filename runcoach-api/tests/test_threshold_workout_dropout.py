@@ -180,7 +180,7 @@ def _served_workout(client: TestClient, session_id: str) -> dict:
     response = client.get("/state")
     assert response.status_code == 200, response.text
     [determinant] = [d for d in response.json()["determinants"] if d["name"] == "functional_threshold_pace"]
-    workouts = workouts_read.read(NOW)
+    workouts = workouts_read.read(determinant)
     print(f"  efforts {determinant['efforts']}\n  excluded {determinant['excluded']}\n  read {workouts}")
     # Since F043 a qualified workout is in neither served list: it is the estimate's confirmation.
     assert determinant["excluded"] == [] and determinant["efforts"] == []

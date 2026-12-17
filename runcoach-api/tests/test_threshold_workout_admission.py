@@ -205,8 +205,8 @@ def _ftp(client: TestClient) -> dict:
 def _rows(determinant: dict) -> list[dict]:
     """Every effort, qualified workout and exclusion, in start-time order, with ``reason`` None on
     an effort and on a qualified workout. Since F043 a qualified workout is in neither served list:
-    it is read as the estimate's confirmation (``support/threshold_workouts_read.py``)."""
-    workouts = [{**w, "reason": None} for w in workouts_read.read(NOW)]
+    it is read from the served ``confirmations`` (``support/threshold_workouts_read.py``)."""
+    workouts = [{**w, "reason": None} for w in workouts_read.read(determinant)]
     # A race effort serves no admission field since F043 (efforts are races); it reads as null here.
     for effort in determinant["efforts"]:
         assert effort["kind"] == "race" and not {"admitted_by", "workout_name"} & set(effort), effort
@@ -243,7 +243,7 @@ def test_an_untagged_session_with_a_listed_name_is_admitted_by_name(declared_con
     with TestClient(app) as client:
         determinant = _ftp(client)
     assert determinant["excluded"] == [] and determinant["efforts"] == []
-    [effort] = workouts_read.read(NOW)
+    [effort] = workouts_read.read(determinant)
     assert _admission({**effort, "reason": None}) == (WORKOUT, None, ["name"], STORED)
     assert effort["session_id"] == workout
     assert effort["duration_s"] == 1200.0 and effort["active_blocks"] == 1

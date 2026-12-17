@@ -98,10 +98,10 @@ def _load_support(name: str):
 workouts_read = _load_support("threshold_workouts_read")
 
 
-def _workouts() -> list[dict]:
-    """The qualified workouts ``GET /state``'s estimate reads at ``NOW``: since F043 a qualified
-    workout is a confirmation, in neither ``efforts`` nor ``excluded``."""
-    return workouts_read.read(NOW)
+def _workouts(determinant: dict) -> list[dict]:
+    """The qualified workouts a served ``functional_threshold_pace`` determinant lists in
+    ``confirmations``: since F043 a qualified workout is in neither ``efforts`` nor ``excluded``."""
+    return workouts_read.read(determinant)
 
 
 @pytest.fixture(autouse=True)
@@ -259,7 +259,7 @@ def _assert_excluded_changes_nothing(store_workout, reason: str) -> str:
 def _assert_qualifies(determinant: dict, workout: str, *, active_s: float, pace: float, blocks: int = 1) -> dict:
     """The workout qualifies: it is read as a confirmation with its counted time, blocks and pace,
     is in neither served list, and (no race before it) sets no value."""
-    workouts = _workouts()
+    workouts = _workouts(determinant)
     print(f"  efforts {determinant['efforts']}; excluded {determinant['excluded']}; workouts {workouts}")
     assert determinant["excluded"] == [] and determinant["efforts"] == []
     assert determinant["unavailable"] == "no_qualifying_effort"
@@ -375,7 +375,7 @@ def test_the_repeat_workout_counts_only_its_active_step() -> None:
         _sql("UPDATE sessions SET activity_tag = ? WHERE session_id = ?", WORKOUT, workout)
         first = _ftp(client)
         assert first["efforts"] == []
-        first_read = _workouts()
+        first_read = _workouts(first)
         [effort] = first_read
         print(f"  repeat workout: {effort}")
         assert (effort["session_id"], effort["kind"], effort["active_blocks"]) == (workout, WORKOUT, 1)
@@ -386,7 +386,7 @@ def test_the_repeat_workout_counts_only_its_active_step() -> None:
         assert _sql("UPDATE laps SET intensity = 'active' WHERE session_id = ? AND wkt_step_index = 3", workout) == 1
         second = _ftp(client)
     assert second == first
-    assert _workouts() == first_read
+    assert _workouts(second) == first_read
 
 
 # ---------------------------------------------------------------------------
@@ -515,8 +515,9 @@ def test_features_unavailable_for_a_workout(monkeypatch: pytest.MonkeyPatch, cap
     # A raising segment computation is caught and logged with the session id, as F013's is.
     _sql("UPDATE sessions SET context = NULL WHERE session_id = ?", workout)
     with TestClient(app) as client:
-        assert workout not in [e["session_id"] for e in _ftp(client)["excluded"]]
-    assert workout in [w["session_id"] for w in _workouts()]
+        determinant = _ftp(client)
+    assert workout not in [e["session_id"] for e in determinant["excluded"]]
+    assert workout in [w["session_id"] for w in _workouts(determinant)]
 
     def raising(session, rows):
         raise RuntimeError("a defect in the segment stream")
@@ -614,7 +615,7 @@ def test_records_are_read_only_for_workouts_past_orders_1_to_5(monkeypatch: pyte
     assert used not in [e["session_id"] for e in determinant["excluded"]]
     assert calls == [short, used]
     assert no_laps not in lap_reads and len(lap_reads) == 4
-    assert [w["session_id"] for w in _workouts()] == [used]
+    assert [w["session_id"] for w in _workouts(determinant)] == [used]
 
 
 def test_laps_are_read_in_lap_index_order() -> None:
@@ -667,7 +668,7 @@ def test_efforts_and_exclusions_carry_kind() -> None:
     assert _efforts(determinant) == [(race, "race")]
     [race_effort] = determinant["efforts"]
     assert "active_blocks" not in race_effort  # efforts are races only since F043
-    [workout_effort] = _workouts()
+    [workout_effort] = _workouts(determinant)
     assert (workout_effort["session_id"], workout_effort["kind"]) == (workout, WORKOUT)
     assert workout_effort["active_blocks"] == 1
     assert _excluded(determinant) == [
@@ -731,7 +732,7 @@ def test_a_served_workout_carries_active_duration_blocks_and_window_fractions() 
         determinant = _ftp(client)
         features = client.get(f"/sessions/{workout}/features").json()
     block = _file_block()
-    workouts = _workouts()
+    workouts = _workouts(determinant)
     print(f"  served {determinant['efforts']}; read {workouts}\n  file block {block}")
     print(f"  session gap_coverage {features['gap_coverage']} gps_degraded_fraction {features['gps_degraded_fraction']}")
     assert determinant["efforts"] == []
@@ -759,7 +760,7 @@ def test_a_served_workout_carries_active_duration_blocks_and_window_fractions() 
     with TestClient(app) as client:
         changed = _ftp(client)
         session = client.get(f"/sessions/{workout}/features").json()
-    changed_read = _workouts()
+    changed_read = _workouts(changed)
     print(f"  changed store: effort {changed_read}; served {changed['efforts']}; session {session['gap_coverage']} {session['gps_degraded_fraction']}")
     assert session["gap_coverage"] < 1.0 and session["gps_degraded_fraction"] > 0.0
     [moved] = changed_read
