@@ -4181,3 +4181,192 @@ def get_buildups(
         episodes_recorded=len(inputs["episodes"]),
         resting_hr_rows=rows_in_store,
     )
+
+
+# ---------------------------------------------------------------------------
+# GET /paces (F044)
+#
+# Appended below the earlier routes with its own imports, so the lines cited
+# by number above stay in place. Read-only and computed on read: one read
+# connection gives b and the chart (_riegel_at, critical speed never read),
+# threshold pace as GET /state builds it, the race line from F029's efforts,
+# the active goal as GET /goal reads it and the latest Garmin step targets;
+# metrics.paces resolves the zones and rows. Nothing is stored.
+# ---------------------------------------------------------------------------
+from runcoach_api.metrics import paces as _paces
+from runcoach_api.schemas import GarminPaceTarget, PaceAnchor, PacesResponse, PaceTypeRow, PaceZone, SourceRace
+
+_RACE_LINE_DISTANCES_M = (1609.344, 3000.0, 5000.0)
+"""The race line is read at the mile, 3 km and 5 km (F044 Q3); 5000 m is the anchor's value."""
+
+
+def _session_distance(at: RiegelAt, session_id: str) -> float | None:
+    """A race's stored distance: the F029 effort's, else its Riegel row's summary ``distance_m``."""
+    for effort in at.estimate.efforts:
+        if effort.session_id == session_id and effort.distance_m is not None:
+            return finite(effort.distance_m)
+    for row in at.riegel_rows:
+        if row["session_id"] == session_id:
+            summary = row.get("summary")
+            if isinstance(summary, str):
+                try:
+                    summary = json.loads(summary)
+                except ValueError:
+                    return None
+            return finite(summary.get("distance_m")) if isinstance(summary, dict) else None
+    return None
+
+
+def _source_race(efforts, at: RiegelAt, zone: ZoneInfo) -> SourceRace | None:
+    """The most recent of ``efforts`` by start time: its local day in ``zone``, its stored distance
+    and its timer time; null without an effort or a finite distance and time."""
+    if not efforts:
+        return None
+    latest = max(efforts, key=lambda e: (e.start_time, e.session_id))
+    distance = _session_distance(at, latest.session_id)
+    time_s = finite(latest.duration_s)
+    if distance is None or time_s is None:
+        return None
+    return SourceRace(date=latest.start_time.astimezone(zone).date(), distance_m=distance, time_s=time_s)
+
+
+def _race_line(at: RiegelAt) -> _paces.RaceLine | None:
+    """The race line at the mile, 3 km and 5 km from ``pace_target.project`` over F029's efforts,
+    labelled by the served ``riegel_exponent`` label; null when b is not served or any projection
+    is unavailable or not finite."""
+    estimate = at.estimate
+    if estimate.unavailable is not None or estimate.confidence is None:
+        return None
+    races = [pace_target.Race.from_effort(effort) for effort in estimate.efforts]
+    line = []
+    for distance_m in _RACE_LINE_DISTANCES_M:
+        pace = finite(pace_target.project(races, estimate, distance_m).pace_s_per_km)
+        if pace is None:
+            return None
+        line.append(pace)
+    return _paces.RaceLine(line[0], line[1], line[2], estimate.confidence)
+
+
+def _goal_anchor(
+    conn: sqlite3.Connection, at: RiegelAt, instant: datetime.datetime, zone: ZoneInfo, today: datetime.date
+) -> tuple[_paces.Anchor | None, str]:
+    """The race-pace anchor and the reason it is missing (athlete ruling 3, 2026-12-16): the active
+    goal read as ``GET /goal`` reads it; none, or ``completed`` (its race date before ``today``):
+    ``no_goal``. With a target time, target time over distance, else the projected finish pace;
+    labelled by the projection's label, ``low`` when only a target time is there. No target time
+    and no projected pace: ``no_race_line``."""
+    row = db.read_active_goal(conn)
+    if row is None or datetime.date.fromisoformat(row["race_date"]) < today:
+        return None, _paces.NO_GOAL
+    race = GoalRace(date=row["race_date"], distance_m=row["distance_m"], name=row["name"])
+    course = None if row["course_id"] is None else db.read_course(conn, row["course_id"])
+    names = db.read_session_names(conn, [effort.session_id for effort in at.estimate.efforts])
+    target = _pace_target(
+        at, instant, zone, race, row["target_time_s"], names, _fitness_now(at.chart, today), course
+    )
+    label = None if target.confidence is None else target.confidence.label
+    if row["target_time_s"] is not None:
+        value = row["target_time_s"] / (row["distance_m"] / 1000)
+        label = label or "low"
+    elif target.avg_pace_s_per_km is not None:
+        value = target.avg_pace_s_per_km.value
+    else:
+        return None, _paces.NO_RACE_LINE
+    return _paces.Anchor("goal_race_pace", value, label, None), _paces.NO_GOAL
+
+
+def _garmin_targets(conn: sqlite3.Connection, zone: ZoneInfo) -> dict[str, _paces.Garmin]:
+    """The latest Garmin step target per mapped workout name, display only: the fast end
+    ``1000 / target_high``, the slow end ``1000 / target_low``, dated by the session's stored UTC
+    start converted to its local day in ``zone``."""
+    fastest = [name for name, row_type in _paces.GARMIN_TYPES.items() if row_type in _paces.FASTEST_STEP_TYPES]
+    stored = db.read_latest_step_targets(conn, _paces.GARMIN_TYPES, fastest=fastest)
+    return {
+        name: _paces.Garmin(
+            low_s_per_km=1000 / high,
+            high_s_per_km=1000 / low,
+            date=datetime.datetime.fromisoformat(start_time).astimezone(zone).date(),
+            workout_name=name,
+        )
+        for name, (_session_id, start_time, low, high) in stored.items()
+    }
+
+
+def _served_row(row: _paces.Row) -> PaceTypeRow:
+    garmin = None
+    if row.garmin is not None:
+        garmin = GarminPaceTarget(**dataclasses.asdict(row.garmin))
+    fields = dataclasses.asdict(row)
+    fields["garmin"] = garmin
+    return PaceTypeRow(**fields)
+
+
+def _served_anchor(name: str, anchor: _paces.Anchor | None, source: SourceRace | None) -> PaceAnchor:
+    if anchor is None:
+        return PaceAnchor(name=name, value_s_per_km=None, confidence=None, source_race=None)
+    return PaceAnchor(
+        name=name, value_s_per_km=anchor.value_s_per_km, confidence=anchor.confidence, source_race=source
+    )
+
+
+@app.get(
+    "/paces",
+    response_model=PacesResponse,
+    operation_id="getPaces",
+    tags=["State & Metrics"],
+    responses={500: {"description": "The load chart could not be built; the detail is the chart's message"}},
+)
+def get_paces() -> PacesResponse:
+    """Today's training paces (F044): the three zones and one row per workout type from the current
+    anchors, with Garmin Coach's latest target beside each type, display only.
+
+    The clock is read once. One read connection gives b and the load chart through ``_riegel_at``
+    (critical speed is never read); threshold pace is ``threshold_pace.choose_b`` and
+    ``threshold_pace.estimate`` exactly as ``GET /state`` builds it, and an entry
+    ``_threshold_determinant`` serves unavailable (``estimate_not_finite`` included) is no anchor.
+    The race line is ``pace_target.project`` at the mile, 3 km and 5 km over F029's efforts,
+    labelled by the served ``riegel_exponent`` label; its anchor's value is the line at 5000 m. The
+    goal is read as ``GET /goal`` reads it (``_goal_anchor``). Each anchor names the most recent
+    effort behind it, its local day, distance and timer time. ``db.read_latest_step_targets`` gives
+    the Garmin targets (the fastest active step for speed and VO2max), dated by local day in
+    ``athlete_timezone``. ``metrics.paces.resolve`` resolves the rows; a missing anchor makes its
+    rows unavailable and the response is still 200. A load chart that cannot be built is a 500 with
+    the chart's message, as on ``GET /state``. Nothing is written.
+    """
+    config = db._load_config_cached()
+    zone = ZoneInfo(config.athlete_timezone)
+    instant = _utcnow()
+    today = instant.astimezone(zone).date()
+
+    conn = db.get_connection()
+    try:
+        at = _riegel_at(conn, instant, zone, today)
+        goal, goal_reason = _goal_anchor(conn, at, instant, zone, today)
+        garmin = _garmin_targets(conn, zone)
+    finally:
+        conn.close()
+
+    # One b per read, as GET /state converts every race with the b it serves.
+    b = threshold_pace.choose_b(at.estimate)
+    result = threshold_pace.estimate(at.threshold_rows, instant, b[0])
+    determinant = _threshold_determinant(result, at.threshold_unreadable, b)
+    threshold = None
+    if determinant.unavailable is None:
+        threshold = _paces.Anchor("threshold_pace", result.value, result.confidence, None)
+    race_line = _race_line(at)
+    race_source = _source_race(at.estimate.efforts, at, zone)
+
+    resolved = _paces.resolve(threshold, race_line, goal, garmin, goal_reason)
+    line_anchor = None
+    if race_line is not None:
+        line_anchor = _paces.Anchor("race_line", race_line.k5_s_per_km, race_line.confidence, None)
+    return PacesResponse(
+        as_of=instant,
+        zones=[PaceZone(zone=n, slow_s_per_km=slow, fast_s_per_km=fast) for n, slow, fast in resolved.zones],
+        types=[_served_row(row) for row in resolved.rows],
+        anchors=[
+            _served_anchor("threshold_pace", threshold, _source_race(result.efforts, at, zone)),
+            _served_anchor("race_line", line_anchor, race_source),
+            _served_anchor("goal_race_pace", goal, race_source),
+        ],
+    )
