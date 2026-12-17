@@ -366,7 +366,7 @@ paths:
         (research/07 §10). Normally automatic on plan change (apply-and-notify);
         this is the manual "push now" control.
       x-readiness: planned
-      x-note: "Not implemented by `runcoach sync`, a CLI client of ingestSession."
+      x-note: "Not implemented. `runcoach workout send` sends one workout from the CLI through the unofficial garminconnect route `runcoach sync` uses; the Garmin Training API is open only to approved businesses."
       x-owner-spec: "research/07 §4.8, §10"
       x-story: [sync-plan-to-garmin]
       responses:
@@ -991,6 +991,7 @@ paths:
         determinant(s) it targets, and the "why this session" rationale. When a
         completed activity is linked, the compliance/execution overlay is included.
       x-readiness: planned
+      x-note: "Planned. The read-only `getWorkoutShape` (`/workouts/shapes/{name}`) serves a named workout shape with its work steps resolved from today's paces."
       x-owner-spec: "spec/05 (workout representation, relative-anchored paces, determinant targeting)"
       x-story: [view-workout]
       parameters:
@@ -1002,6 +1003,70 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PlannedWorkout" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /workouts/shapes/{name}:
+    get:
+      tags: [Workouts]
+      operationId: getWorkoutShape
+      summary: A named workout shape with its work steps at today's paces
+      x-readiness: implemented
+      x-owner-spec: "spec/05 5.2, 5.3, 5.8"
+      x-story: [view-workout]
+      description: >
+        F045. `tempo` (warm-up, work, cool-down) or `vo2max` (warm-up, a repeat of work and
+        recovery, cool-down). Each work step's target is the `GET /paces` row for the shape
+        (`tempo` or `vo2max_intervals`), copied unrounded; an unavailable row makes the shape
+        `unavailable` with the row's reason and the reply is still 200. The knobs are optional and
+        checked against the shape's ranges: tempo `work_s`; VO2max `reps`, `rep_s` and
+        `recovery_s` (default two-thirds of `rep_s`). A knob outside its range or not of this shape,
+        or a `date` before today in `athlete_timezone`, is a 422 naming it; any other name is a 404.
+        Read-only: nothing is written and nothing is sent.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+          description: "The shape: `tempo` or `vo2max`."
+        - name: work_s
+          in: query
+          required: false
+          schema: { type: integer }
+          description: "Tempo only: the work step's duration in seconds (default 1200)."
+        - name: reps
+          in: query
+          required: false
+          schema: { type: integer }
+          description: "VO2max only: the number of repetitions (default 5)."
+        - name: rep_s
+          in: query
+          required: false
+          schema: { type: integer }
+          description: "VO2max only: each repetition's duration in seconds (default 180)."
+        - name: recovery_s
+          in: query
+          required: false
+          schema: { type: integer }
+          description: "VO2max only: each recovery's duration in seconds (default two-thirds of `rep_s`)."
+        - name: date
+          in: query
+          required: false
+          schema: { type: string, format: date }
+          description: "The local day the workout is for, echoed; not before today."
+      responses:
+        "200":
+          description: The shape and its step tree
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkoutShapeResponse" }
+        "404":
+          description: "No workout shape has this name (tempo and vo2max are served)"
+          content: { application/json: { schema: { type: object } } }
+        "422":
+          description: "A knob outside its range or not of this shape, or a date before today; the detail names it"
+          content: { application/json: { schema: { type: object } } }
+        "500":
+          description: "The load chart could not be built; the detail is the chart's message"
+          content: { application/json: { schema: { type: object } } }
 
   # -------------------------------------------------------------- Subjective
   /workouts/{workout_id}/feedback:
@@ -2867,6 +2932,81 @@ components:
           type: array
           items: { $ref: "#/components/schemas/PaceAnchor" }
           description: "Always three entries: `threshold_pace`, `race_line`, `goal_race_pace`; one not served has a null value."
+
+    WorkoutShapeResponse:
+      type: object
+      description: "`GET /workouts/shapes/{name}` 200 (F045): a named workout's step tree with its work paces resolved from today's `GET /paces` rows. Computed on read; nothing is stored."
+      required: [name, status, reason, anchors_line, today, date, knobs, steps]
+      properties:
+        name: { type: string, enum: [tempo, vo2max], description: "The workout asked for." }
+        status: { type: string, enum: [ok, unavailable], description: "`ok` when every work step has a pace; `unavailable` when its anchor is missing." }
+        reason: { type: string, nullable: true, enum: [no_threshold, no_race_line, anchors_disagree], description: "Why the shape is unavailable; null when `status` is `ok`." }
+        anchors_line: { type: string, description: "One line naming the anchors the paces rest on." }
+        today: { type: string, format: date, description: "The local day in `athlete_timezone`." }
+        date: { type: string, format: date, nullable: true, description: "The `date` query parameter, echoed; null when not given." }
+        knobs: { $ref: "#/components/schemas/ShapeKnobs" }
+        steps:
+          type: array
+          items: { $ref: "#/components/schemas/ShapeStep" }
+          description: "The step tree."
+
+    ShapeStep:
+      type: object
+      description: "One node of the step tree: a leaf step, or a repeat node holding children (spec/05 5.2 segment form). The VO2max repeat node's role is `work`."
+      required: [role, quantity, repeat, children, intensity]
+      properties:
+        role: { type: string, enum: [warmup, work, recovery, cooldown], description: "The step's role." }
+        quantity:
+          allOf: [{ $ref: "#/components/schemas/ShapeQuantity" }]
+          nullable: true
+          description: "The step's duration; null on a repeat node and on an open-ended step."
+        repeat: { type: integer, description: "How many times the children run; 1 on a leaf." }
+        children:
+          type: array
+          items: { $ref: "#/components/schemas/ShapeStep" }
+          description: "The repeated steps; empty on a leaf."
+        intensity:
+          allOf: [{ $ref: "#/components/schemas/ShapeIntensity" }]
+          nullable: true
+          description: "The pace source; null on warm-up, cool-down, recovery and on the repeat node."
+
+    ShapeIntensity:
+      type: object
+      description: "Where a work step's pace comes from."
+      required: [anchor_type, row, resolved_target]
+      properties:
+        anchor_type: { type: string, enum: [threshold_pace, race_line], description: "The anchor the paces row rests on." }
+        row: { type: string, enum: [tempo, vo2max_intervals], description: "The paces row the target is read from." }
+        resolved_target:
+          allOf: [{ $ref: "#/components/schemas/ShapeTarget" }]
+          nullable: true
+          description: "The served row's floats unrounded; filled only on `work` leaves, null when the row has no pace."
+
+    ShapeTarget:
+      type: object
+      description: "A pace band in seconds per kilometre, the served row's floats unrounded."
+      required: [fast_s_per_km, slow_s_per_km]
+      properties:
+        fast_s_per_km: { type: number, description: "The fast end of the band, seconds per km, unrounded." }
+        slow_s_per_km: { type: number, description: "The slow end of the band, seconds per km, unrounded." }
+
+    ShapeQuantity:
+      type: object
+      description: "How long a step lasts."
+      required: [kind, value]
+      properties:
+        kind: { type: string, enum: [time], description: "The step's duration type; only time is served." }
+        value: { type: number, description: "The step's duration in seconds." }
+
+    ShapeKnobs:
+      type: object
+      description: "The knobs the shape was built with, echoed as resolved (defaults filled)."
+      required: [work_s, reps, rep_s, recovery_s]
+      properties:
+        work_s: { type: integer, nullable: true, description: "Tempo work duration in seconds (default 1200); null for VO2max." }
+        reps: { type: integer, nullable: true, description: "VO2max repetitions (default 5); null for tempo." }
+        rep_s: { type: integer, nullable: true, description: "VO2max repetition duration in seconds (default 180); null for tempo." }
+        recovery_s: { type: integer, nullable: true, description: "VO2max recovery duration in seconds (default two-thirds of `rep_s`); null for tempo." }
 
     PaceZone:
       type: object
