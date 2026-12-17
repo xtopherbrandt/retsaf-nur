@@ -3144,6 +3144,88 @@ class PacesResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Workout shapes (F045)
+#
+# A named workout's step tree with each work step's pace resolved from the
+# served paces row. Computed on read; nothing is stored.
+# ---------------------------------------------------------------------------
+
+
+class ShapeTarget(BaseModel):
+    """A pace band in seconds per kilometre, the served row's floats unrounded."""
+
+    fast_s_per_km: float = Field(description="The fast end of the band, seconds per km, unrounded.")
+    slow_s_per_km: float = Field(description="The slow end of the band, seconds per km, unrounded.")
+
+
+class ShapeIntensity(BaseModel):
+    """Where a work step's pace comes from."""
+
+    anchor_type: Literal["threshold_pace", "race_line"] = Field(
+        description="The anchor the paces row rests on."
+    )
+    row: Literal["tempo", "vo2max_intervals"] = Field(description="The paces row the target is read from.")
+    resolved_target: ShapeTarget | None = Field(
+        description=(
+            "The served row's floats unrounded; filled only on `work` leaves, null on warm-up, "
+            "cool-down, recovery and on the repeat node, and null when the row has no pace."
+        )
+    )
+
+
+class ShapeQuantity(BaseModel):
+    """How long a step lasts."""
+
+    kind: Literal["time"] = Field(description="The step's duration type; only time is served.")
+    value: float = Field(description="The step's duration in seconds.")
+
+
+class ShapeStep(BaseModel):
+    """One node of the step tree: a leaf step, or a repeat node holding children."""
+
+    role: Literal["warmup", "work", "recovery", "cooldown"] = Field(description="The step's role.")
+    quantity: ShapeQuantity | None = Field(
+        description="The step's duration; null on a repeat node and on an open-ended step."
+    )
+    repeat: int = Field(description="How many times the children run; 1 on a leaf.")
+    children: list["ShapeStep"] = Field(description="The repeated steps; empty on a leaf.")
+    intensity: ShapeIntensity | None = Field(
+        description="The pace source; null on warm-up, cool-down, recovery and on the repeat node."
+    )
+
+
+ShapeStep.model_rebuild()
+
+
+class ShapeKnobs(BaseModel):
+    """The knobs the shape was built with, echoed as resolved (defaults filled)."""
+
+    work_s: int | None = Field(description="Tempo work duration in seconds (default 1200); null for VO2max.")
+    reps: int | None = Field(description="VO2max repetitions (default 5); null for tempo.")
+    rep_s: int | None = Field(description="VO2max repetition duration in seconds (default 180); null for tempo.")
+    recovery_s: int | None = Field(
+        description="VO2max recovery duration in seconds (default two-thirds of `rep_s`); null for tempo."
+    )
+
+
+class WorkoutShapeResponse(BaseModel):
+    """A named workout's shape with its work paces resolved from today's paces."""
+
+    name: Literal["tempo", "vo2max"] = Field(description="The workout asked for.")
+    status: Literal["ok", "unavailable"] = Field(
+        description="`ok` when every work step has a pace; `unavailable` when its anchor is missing."
+    )
+    reason: Literal["no_threshold", "no_race_line", "anchors_disagree"] | None = Field(
+        description="Why the shape is unavailable; null when `status` is `ok`."
+    )
+    anchors_line: str = Field(description="One line naming the anchors the paces rest on.")
+    today: datetime.date = Field(description="The local day in `athlete_timezone`.")
+    date: datetime.date | None = Field(description="The `date` query parameter, echoed; null when not given.")
+    knobs: ShapeKnobs = Field(description="The knobs as resolved, defaults filled.")
+    steps: list[ShapeStep] = Field(description="The step tree.")
+
+
+# ---------------------------------------------------------------------------
 # /episodes (F035)
 #
 # The athlete's breakdown episodes (F035 reference section 1). Placed above
