@@ -1,11 +1,12 @@
 """Sync's unattended re-send: replace the pace targets of recorded, upcoming runcoach workouts in place.
 
 The walk follows project rule ``project-garmin-writes`` (rule 3): it only replaces the pace targets
-of a workout that is in the send record, still bears a ``runcoach`` name, is scheduled today or
-later in the athlete's timezone, was not run today, and that nobody edited in Connect. It calls
-``get_workout``, ``scheduled`` and ``update_workout`` and nothing else: it never creates, moves,
-schedules, unschedules or deletes. Every update is read back; a failed or wrong one is put back
-once and never retried within the run (the next sync tries again).
+of a workout that is in the send record, still bears its recorded ``runcoach`` name, is on Garmin's
+calendar (this month or next) today or later in the athlete's timezone, was not run today, and that
+nobody edited in Connect. It calls ``get_workout``, ``scheduled`` and ``update_workout`` and
+nothing else: it never creates, moves, schedules, unschedules or deletes. Every update is read
+back; a failed or wrong one is put back once and never retried within the run (the next sync tries
+again).
 
 Today's targets come from the API's shape route with the recorded knobs (the CLI computes no pace),
 and "today" is the local day that route names.
@@ -112,9 +113,10 @@ class _Walk:
                         self.shapes[key] = (body, None)
         return self.shapes[key]
 
-    def scheduled_day(self, entry: SentEntry, today: date) -> date:
+    def scheduled_day(self, entry: SentEntry, today: date) -> date | None:
         """The entry's day on Garmin's calendar (this month and the next, read once), matched on its
-        workout id so a drag in Connect is followed; else the recorded day."""
+        workout id so a drag in Connect is followed; None when the id is on neither month's calendar
+        (or its date cannot be read), so the workout cannot be shown to be upcoming."""
         if self.calendar is None:
             nxt = date(today.year + (today.month == 12), today.month % 12 + 1, 1)
             items: list[dict[str, Any]] = []
@@ -133,7 +135,7 @@ class _Walk:
                     return date.fromisoformat(str(item.get("date")))
                 except ValueError:
                     break
-        return entry.day
+        return None
 
     def names_run_on(self, day: date) -> set[str] | str:
         """The names of the sessions stored on the local ``day``, or the reason they could not be read."""
@@ -169,6 +171,17 @@ class _Walk:
             self.failed = True
             raise _Stop(f"Re-send stopped: {exc}") from exc
 
+    def read_copy(self, entry: SentEntry, label: str) -> dict[str, Any] | None:
+        """Garmin's copy of the entry, or None when it was deleted in Connect (AC-5: the record
+        forgets it and the removed line is printed)."""
+        try:
+            return self.client.get_workout(entry.workout_id)
+        except garmin.NotFound:
+            del self.entries[entry.workout_id]
+            self.save()
+            self.lines.append(f"{label} was removed in Connect")
+            return None
+
     def entry(self, entry: SentEntry) -> None:
         body, reason = self.shape(entry)
         if body is None:
@@ -177,6 +190,13 @@ class _Walk:
             return
         today = date.fromisoformat(body["today"])
         day = self.scheduled_day(entry, today)
+        if day is None:
+            # Rule 3: on neither month's calendar, so not shown to be upcoming: left as sent. A
+            # workout deleted in Connect is still dropped (AC-5), so its copy is read first.
+            recorded_label = f"{entry.name} ({_day_text(entry.day)})"
+            if self.read_copy(entry, recorded_label) is not None:
+                self.lines.append(f"{recorded_label} not found on Garmin's calendar; left as sent")
+            return
         label = f"{entry.name} ({_day_text(day)})"
         # AC-6: a past workout, or one run today under its name, receives no call.
         if day < today:
@@ -207,17 +227,14 @@ class _Walk:
         except ValueError:
             pending_json = None
 
-        try:
-            copy = self.client.get_workout(entry.workout_id)
-        except garmin.NotFound:
-            # AC-5: deleted in Connect; the record forgets it.
-            del self.entries[entry.workout_id]
-            self.save()
-            self.lines.append(f"{label} was removed in Connect")
+        copy = self.read_copy(entry, label)
+        if copy is None:
             return
         state = copy_state(copy, recorded, pending_json)
-        if not str(copy.get("workoutName") or "").startswith("runcoach") or state == "edited":
-            # AC-4: a hand edit (or rename) in Connect is never overwritten, now or later.
+        name = str(copy.get("workoutName") or "")
+        if not name.startswith("runcoach") or name != entry.name or state == "edited":
+            # AC-4: a hand edit or a rename in Connect is never overwritten, now or later; a re-send
+            # would write the recorded name back over a renamed copy.
             self.entries[entry.workout_id] = mark_left_alone(entry)
             self.save()
             self.lines.append(f"{label} changed in Connect; not updated")
