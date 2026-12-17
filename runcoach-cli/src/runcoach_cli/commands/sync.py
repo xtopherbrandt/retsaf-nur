@@ -50,7 +50,9 @@ This module holds the ``sync`` sub-app and its ``tags``, ``login`` and ``logout`
   listing is made; the ``/openapi.json`` the switch check read is checked for ``setRaceTags``
   (read here when nothing was uploaded), so it is read once per run. The tags step prints its
   lines after the summary, never reads or writes the sync state, and a failure of it (as for
-  ``sync tags``) exits 1.
+  ``sync tags``) exits 1. Then, only on the plain ``sync`` run, ``resend.resend_all`` replaces
+  the pace targets of recorded, upcoming runcoach workouts whose paces moved, in place (never a
+  create, move or delete); its lines follow the tags lines and a failed re-send exits 1.
 
 - ``sync tags [--since YYYY-MM-DD]`` (default today and the 29 days before it; after today, or the
   parent's ``--since`` given with it, is a usage error) checks that ``/openapi.json`` lists
@@ -103,7 +105,7 @@ from typing import Any
 import httpx
 import typer
 
-from runcoach_cli import api_client, config, garmin
+from runcoach_cli import api_client, config, garmin, resend
 from runcoach_cli.commands import sessions
 from runcoach_cli.commands.profile import _fail
 from runcoach_cli.commands.sessions import _write_utf8
@@ -130,7 +132,11 @@ HELP = (
     "`runcoach sync login` keeps a token on disk under the runcoach config folder (garmin/). On "
     "Windows that file is not protected by file permissions, only by your user profile; anyone who "
     "can read it can use the Garmin account until the token expires. `runcoach sync logout` "
-    "deletes it (it does not revoke it at Garmin)."
+    "deletes it (it does not revoke it at Garmin).\n\n"
+    "After its uploads and tags, sync re-sends runcoach workouts whose paces moved: for each "
+    "upcoming workout sent with `runcoach workout send` and not edited in Connect, it replaces the "
+    "pace targets in place, reads them back and prints what changed. It never creates, moves or "
+    "deletes a workout. A failed re-send exits 1."
 )
 
 sync_app = typer.Typer(help=HELP, invoke_without_command=True)
@@ -1606,7 +1612,12 @@ def sync(
     _write_utf8("\n".join(summary_lines(results, start)))
     _save_state(next_state(previous, results, start, end, None))
     _read_tags_after_uploads(client, cfg.api_url, start, end, listing, served)
-    if any(r.outcome == FAILED for r in results):
+    # AC-9: the re-send runs only after uploads and tags; a tags stop has already exited.
+    report = resend.resend_all(client, cfg.api_url)
+    if report.lines:
+        _write_utf8("\n".join(report.lines))
+    # AC-7: a failed re-send exits 1, as a failed item does.
+    if report.failed or any(r.outcome == FAILED for r in results):
         raise typer.Exit(code=1)
 
 
