@@ -144,12 +144,14 @@ def _finish(
             f"({exc}). Garmin workout id {workout_id}, schedule id {schedule_id}."
         )
         return SendResult(False, [line], workout_id, schedule_id)
-    return SendResult(
-        True,
-        [f"Sent. It is on your Garmin calendar for {when}; sync your watch to get it."],
-        workout_id,
-        schedule_id,
-    )
+    lines = [f"Sent. It is on your Garmin calendar for {when}; sync your watch to get it."]
+    if schedule_id is None:
+        # AC-6: no schedule id recorded, so a later remove can delete only the workout.
+        lines.append(
+            "Its calendar entry could not be confirmed, so `runcoach workout remove` will delete only "
+            "the workout; you may need to take it off the calendar in Garmin Connect."
+        )
+    return SendResult(True, lines, workout_id, schedule_id)
 
 
 def finish(

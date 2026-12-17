@@ -2,7 +2,7 @@
 
 An upload that raised may still have created the workout: a timeout or a 5xx can arrive after
 Garmin stored it. ``recover_upload`` looks for that copy (exact name, id not in the send record,
-created at or after the send began), reads it back, and keeps it only when it matches what was
+created at or after the whole second the send began), reads it back, and keeps it only when it matches what was
 sent. A refusal (login needed, rate limited, not found, any 4xx) created nothing, so no list read
 is made. A recorded workout is never read, changed or deleted here.
 """
@@ -86,7 +86,9 @@ def recover_upload(
     garmin = _garmin_json(sent)
     name = str(garmin.get("workoutName") or workout_name(sent))
     since = started_at if started_at.tzinfo is not None else started_at.astimezone()
-    since = since.astimezone(UTC)
+    # AC-8: createdDate is whole seconds, so a copy stored in the second the send began reads as
+    # that second; compare against the start floored to the whole second.
+    since = since.astimezone(UTC).replace(microsecond=0)
     landed = _landed_id(client, name, recorded, since)
     if landed is None:
         return None

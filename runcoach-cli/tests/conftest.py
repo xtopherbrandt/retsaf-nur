@@ -432,11 +432,11 @@ _WORKOUT_WRITES = frozenset({"upload_workout", "schedule_workout", "unschedule",
 
 
 def _garmin_now_stamp() -> str:
-    """Now, as Garmin writes ``createdDate`` (GMT, ``YYYY-MM-DDTHH:MM:SS.f``), rounded up to the next
-    whole second so a workout the fake stores is always created after a send that began before it."""
-    from datetime import UTC, datetime, timedelta
+    """Now, as Garmin writes ``createdDate`` (GMT, ``YYYY-MM-DDTHH:MM:SS.f``): the current whole second,
+    so a workout stored in the second a send began reads as that second, as Garmin's does."""
+    from datetime import UTC, datetime
 
-    now = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
+    now = datetime.now(UTC).replace(microsecond=0)
     return now.strftime("%Y-%m-%dT%H:%M:%S") + ".0"
 
 
