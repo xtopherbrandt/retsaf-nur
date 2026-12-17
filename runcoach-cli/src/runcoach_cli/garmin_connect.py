@@ -186,6 +186,10 @@ def translate_error(exc: Exception) -> GarminError:
         if status == 404:
             return NotFound(message)
         return GarminError(message, status=status)
+    if _has_network_cause(exc):
+        # A raw ``requests`` network error: the library's write calls (``Client.post`` and
+        # ``Client.delete``) carry no error decorator, so it arrives unwrapped.
+        return GarminUnreachable(message)
     return GarminError(message)
 
 
@@ -216,6 +220,36 @@ class GarminConnectClient:
 
     def download_snapshot(self, day: date) -> bytes:
         return _call(self._garmin.download_health_snapshot, day.isoformat())
+
+    # The workout calls (``GarminWorkoutClient``). ``upload_workout`` takes a plain dict: the
+    # library's ``upload_running_workout`` needs pydantic, which is not installed.
+
+    def upload_workout(self, body: dict[str, Any]) -> dict[str, Any]:
+        return _call(self._garmin.upload_workout, body)
+
+    def get_workout(self, workout_id: int) -> dict[str, Any]:
+        return _call(self._garmin.get_workout_by_id, workout_id)
+
+    def list_workouts(self, start: int, limit: int) -> list[dict[str, Any]]:
+        return _call(self._garmin.get_workouts, start, limit)
+
+    def schedule_workout(self, workout_id: int, day: date) -> dict[str, Any]:
+        return _call(self._garmin.schedule_workout, workout_id, day.isoformat())
+
+    def scheduled(self, year: int, month: int) -> list[dict[str, Any]]:
+        # The library takes the 1-12 month and sends it 0-indexed.
+        calendar = _call(self._garmin.get_scheduled_workouts, year, month)
+        return calendar.get("calendarItems", []) if isinstance(calendar, dict) else []
+
+    def unschedule(self, schedule_id: int) -> None:
+        _call(self._garmin.unschedule_workout, schedule_id)
+
+    def delete_workout(self, workout_id: int) -> None:
+        _call(self._garmin.delete_workout, workout_id)
+
+    def update_workout(self, workout_id: int, body: dict[str, Any]) -> None:
+        # The library replaces the workout with PUT, forcing ``workoutId`` in the body to the id.
+        _call(self._garmin.update_workout, workout_id, body)
 
 
 def open_client() -> GarminConnectClient:
