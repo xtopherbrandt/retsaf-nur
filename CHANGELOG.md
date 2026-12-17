@@ -2,6 +2,85 @@
 
 ## Unreleased
 
+### Today's training paces: `runcoach paces` and `GET /paces`
+
+F044: `runcoach paces` shows today's pace for each kind of workout, worked out on each read from
+the current threshold pace (`GET /state`'s `functional_threshold_pace`) and your race line (the
+projection over your tagged races), with Garmin Coach's latest target for that kind of workout
+beside it. Nothing is stored: a new race or a new threshold moves every pace on the next read.
+
+**What it prints.** First the race the paces rest on, as `rests on: Half 2026-11-29, 1:31:36`: the
+most recent race behind the anchors, named by the nearest standard distance within 3 % (1500 m,
+Mile, 3K, 5K, 10K, 15K, 10 mile, Half, Marathon), else its distance in km, with its local date and
+its time cut to the second (`rests on: no race` without one). Then one row per workout type, in
+this order: `recovery`, `easy`, `long_run`, `tempo`, `vo2max_intervals`, `speed`, `hill_repeats`,
+`race_pace`. Each row gives its range in min:sec per km to a tenth of a second, its effort (RPE)
+where it has one, the anchor's confidence label and the band applied, why the row is unavailable,
+and last Garmin Coach's target.
+
+**How each pace is worked out.**
+
+- Zones from threshold pace: zone 1 is slower than 84 % of threshold speed (threshold pace / 0.84,
+  5:07.3/km for a 4:18.2/km threshold), zone 2 runs from there to threshold, zone 3 is faster.
+  `GET /paces` serves the zones; `runcoach paces` prints the rows only.
+- Easy, long and recovery runs: the zone 1 edge and slower, with no band; recovery adds RPE 2-3.
+- Tempo: threshold pace widened by its label, ±2 % at `high`, ±3 % at `medium` and ±5 % at `low`,
+  applied to speed (the fast end is pace / (1 + p), the slow end pace / (1 - p)).
+- VO2max reps: the race line's 3 km pace widened to the fast end and its 5 km pace widened to the
+  slow end, by the race line's label, then kept between the mile race line (never faster) and
+  tempo's fast end (never slower), so VO2max and tempo do not overlap. Critical speed is not read
+  for these reps.
+- Speed reps and strides: the mile race line or faster, RPE 9, no slow end.
+- Hill repeats: RPE 8-9 only, no pace.
+- Race pace: your active goal's target time over its distance; without a target time, the
+  projected finish pace; widened by the projection's label (`low` when only the target time is
+  there). With no active goal, or a goal whose race date has passed, the row reads
+  `unavailable: no active goal`.
+- A missing anchor is never guessed. Without a threshold the zones are empty, the recovery, easy,
+  long and tempo rows read `unavailable: no threshold pace`, and VO2max keeps its 5 km slow end
+  unclamped; without a race line the VO2max and speed rows read `unavailable: no race line`. A mile
+  race line slower than tempo's fast end makes VO2max `unavailable: the mile race line is slower
+  than tempo's fast end`.
+
+**Garmin Coach's target, display only.** Each row shows the speed target of the latest running
+session of the Garmin Coach workouts mapped to it: Tempo Run (tempo), Easy Run (easy), Long Easy Run
+(long run), Recovery (recovery), Speed Repeats and Stride Repeats (speed), VO2 Max (VO2max), Goal
+Pace Run and Race pace intervals (race pace); hill repeats have none, and a workout with any other
+name is not shown. Only an active step with a speed target counts: the first one, except for speed
+and VO2max workouts, which show their fastest (a Speed Repeats whose active steps are 3:47-3:59
+then 3:09-3:22 shows 3:09-3:22). It prints as `4:05-4:18 Tempo Run 2026-11-12`, to the second and
+dated by the workout's local day, or `-`. No pace reads it: with every Garmin target removed, every
+computed pace is the same.
+
+**`GET /paces`** serves `as_of`, `zones`, `types` (one row per type, with `anchor_type`,
+`relative`, the range, `rpe`, `confidence`, `band_pct`, `status`, `reason` and `garmin`) and
+`anchors`: always three entries, `threshold_pace`, `race_line` (its value the race line's 5 km
+pace) and `goal_race_pace`, each with its value, label and the race it rests on (date, distance,
+time), all null when that anchor is not served. The contract gains `getPaces`, implemented; the
+change is additive and `info.version` stays `0.8.0-draft`. research/00 gains REG-36 (the bands and
+the zone 1 edge) and REG-37 (the race line for VO2max and speed reps), and spec/05 section 5.2.2 a
+dated note on the `race_line` anchor and the `speed` row.
+
+### Smaller fixes
+
+- `runcoach state`'s list of threshold workouts says "within N %" from the served
+  `confirm_tolerance` (3 % today) instead of a fixed 3 %.
+- The threshold entry's description, in the contract and the API, no longer says every threshold
+  workout confirms the threshold: none moves it, those within `confirm_tolerance` of the threshold
+  before them confirm it, and those of the last `workout_check_days` days are listed.
+- `GET /metrics/response` serves `b_used`, the endurance exponent its races were converted with,
+  and `b_fallback_reason`, why that is the population 1.06 when it is (the threshold entry's
+  reasons); both are null when the threshold cannot be read (`tied_unavailable` set). A load chart
+  that cannot be built, where `GET /state` fails, converts with 1.06 and serves `b_unavailable`.
+  The contract's `ResponseMetrics` gains both as required, nullable fields; `runcoach response`
+  does not print them.
+- `POST /courses/from-run` answers 404 `session_not_found`, not a 500, when the run is deleted
+  between its two reads.
+- A run course added without a name takes the run's name stripped (a name of spaces only gives the
+  date alone), and the default name is cut to 200 characters, the most a given name may hold; a
+  given empty name (`""`) takes the default too, as an absent or null one does.
+- The threshold workout route tests read the confirmations `GET /state` serves.
+
 ## 2026-12-03 through 2026-12-04 — Sprint 033: Threshold pace from converted races, and a run course's name and missing course
 
 A run course added without a name is named by the run's local date and name;
