@@ -2995,7 +2995,10 @@ def add_course_from_run(body: CourseFromRunInput, response: Response) -> Course:
         if too_long is not None:
             raise _course_refused(too_long.code, too_long.detail)
         points = db.read_course_run_points(conn, body.session_id)
-        run_name, start_time = db.read_session_name_and_start(conn, body.session_id)
+        name_and_start = db.read_session_name_and_start(conn, body.session_id)
+        if name_and_start is None:  # deleted since its features were read
+            raise HTTPException(404, "session_not_found")
+        run_name, start_time = name_and_start
     finally:
         conn.close()
     values = {key: feature["value"] for key, feature in features["features"].items()}

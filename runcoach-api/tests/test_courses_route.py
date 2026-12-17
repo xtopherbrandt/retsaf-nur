@@ -738,6 +738,20 @@ def test_from_run_unknown_is_404_session_not_found(client: TestClient) -> None:
     assert _course_count() == 0
 
 
+def test_from_run_session_deleted_between_reads_is_404(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session deleted after its features are read and before its name and start are read (the
+    name reader answers None) is 404 ``session_not_found``, not a 500. Nothing is stored."""
+    session_id = _store_run(_records())
+    monkeypatch.setattr(db_module, "read_session_name_and_start", lambda conn, sid: None)
+    response = _from_run(client, session_id)
+    print(f"  {response.status_code} {response.text}")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "session_not_found"}
+    assert _course_count() == 0
+
+
 def test_from_run_stationary_pause_same_ratio(client: TestClient) -> None:
     """A run with a stationary pause (the timer stopped for 120 s at 2.1 km, the runner standing
     still) gives the same ``hill_ratio`` to 1e-12 as the run without it, and the same length."""
