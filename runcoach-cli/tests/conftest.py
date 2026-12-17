@@ -198,6 +198,24 @@ def _refuse_curl_cffi(monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> None:
     monkeypatch.setattr(AsyncSession, "request", refuse)
 
 
+@pytest.fixture
+def garmin_block(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The ``requests`` + ``curl_cffi`` block: every ``requests.Session.request`` and every
+    ``curl_cffi`` entry point raises a connection error and records its URL in the returned list,
+    so a test can assert that nothing reached the network (an empty list)."""
+    import requests
+
+    seen: list[str] = []
+
+    def refuse(self, method, url, **kwargs):
+        seen.append(str(url))
+        raise requests.ConnectionError(f"requests blocked in tests: {url}")
+
+    monkeypatch.setattr(requests.Session, "request", refuse)
+    _refuse_curl_cffi(monkeypatch, seen)
+    return seen
+
+
 def _library_reply(answer: object, url: str) -> LibraryResponse:
     """``answer`` (or ``answer(url)`` when it is callable) as the reply ``requests`` would give."""
     if callable(answer) and not isinstance(answer, BaseException):
@@ -380,6 +398,224 @@ class FakeGarmin:
         if isinstance(value, Exception):
             raise value
         return value
+
+    # The eight ``GarminWorkoutClient`` calls fail the test: a sync test never writes to Garmin, and
+    # a test that means to builds ``FakeGarminWorkouts`` (project-testing: a fake fails loudly on a
+    # write the test did not expect).
+    def upload_workout(self, body: dict[str, Any]) -> dict[str, Any]:
+        raise AssertionError("unexpected Garmin write: upload_workout")
+
+    def get_workout(self, workout_id: int) -> dict[str, Any]:
+        raise AssertionError("unexpected Garmin write: get_workout")
+
+    def list_workouts(self, start: int, limit: int) -> list[dict[str, Any]]:
+        raise AssertionError("unexpected Garmin write: list_workouts")
+
+    def schedule_workout(self, workout_id: int, day: date) -> dict[str, Any]:
+        raise AssertionError("unexpected Garmin write: schedule_workout")
+
+    def scheduled(self, year: int, month: int) -> list[dict[str, Any]]:
+        raise AssertionError("unexpected Garmin write: scheduled")
+
+    def unschedule(self, schedule_id: int) -> None:
+        raise AssertionError("unexpected Garmin write: unschedule")
+
+    def delete_workout(self, workout_id: int) -> None:
+        raise AssertionError("unexpected Garmin write: delete_workout")
+
+    def update_workout(self, workout_id: int, body: dict[str, Any]) -> None:
+        raise AssertionError("unexpected Garmin write: update_workout")
+
+
+# The calls that change the account.
+_WORKOUT_WRITES = frozenset({"upload_workout", "schedule_workout", "unschedule", "delete_workout", "update_workout"})
+
+
+def _garmin_now_stamp() -> str:
+    """Now, as Garmin writes ``createdDate`` (GMT, ``YYYY-MM-DDTHH:MM:SS.f``), rounded up to the next
+    whole second so a workout the fake stores is always created after a send that began before it."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
+    return now.strftime("%Y-%m-%dT%H:%M:%S") + ".0"
+
+
+class FakeGarminWorkouts(FakeGarmin):
+    """A ``GarminWorkoutClient`` (and ``GarminClient``) holding a workout library and a calendar.
+
+    ``workouts`` is the library by workout id (each a workout dict with ``workoutId``,
+    ``workoutName`` and ``createdDate``); ``calendar`` the calendar items, each ``{"id": <schedule
+    id>, "itemType": "workout" | "activity", "workoutId": <id or None>, "title", "date":
+    "YYYY-MM-DD"}``. An upload stores the body under the next id (from ``next_id``) with a
+    ``createdDate`` after now; a schedule adds a ``workout`` item under the next schedule id.
+
+    ``calls`` holds every call in order as ``(method, args)``; ``uploads`` the bodies uploaded and
+    ``updates`` every ``update_workout(id, body)`` in order. ``writes`` is ``calls`` without the
+    reads.
+
+    Loud failures: with ``allow_writes=False`` any write raises ``AssertionError("unexpected Garmin
+    write: <method>")``; any call naming an id in ``protected`` (a workout runcoach did not send, or
+    a schedule id of one) raises the same, so "receives no call" is checked by the fake itself. Each
+    such refusal is also kept in ``violations``, so a test still sees one the code under test caught.
+
+    Staged faults: ``upload_error`` is raised by every upload, after storing the workout when
+    ``upload_lands``; ``schedule_error`` by ``schedule_workout`` (after adding the item when
+    ``schedule_lands``); ``unschedule_error`` and ``delete_error`` by those calls. The re-send hooks:
+    ``edit_on_read[id]`` edits a copy of the stored workout before ``get_workout`` serves it (a step
+    or target differing from what was sent); ``missing`` holds ids whose ``get_workout`` raises
+    ``NotFound``; ``fail_restore[id]`` is raised by the second ``update_workout`` on that id (the
+    first succeeds), a restore that fails.
+    """
+
+    def __init__(
+        self,
+        *,
+        workouts: dict[int, dict[str, Any]] | None = None,
+        calendar: list[dict[str, Any]] | None = None,
+        protected: set[int] | None = None,
+        allow_writes: bool = True,
+        next_id: int = 1001,
+        next_schedule_id: int = 7001,
+        upload_error: Exception | None = None,
+        upload_lands: bool = False,
+        schedule_error: Exception | None = None,
+        schedule_lands: bool = False,
+        unschedule_error: Exception | None = None,
+        delete_error: Exception | None = None,
+        edit_on_read: dict[int, Callable[[dict[str, Any]], None]] | None = None,
+        missing: set[int] | None = None,
+        fail_restore: dict[int, Exception] | None = None,
+    ) -> None:
+        super().__init__()
+        import copy
+
+        self.workouts: dict[int, dict[str, Any]] = copy.deepcopy(workouts or {})
+        self.calendar: list[dict[str, Any]] = copy.deepcopy(calendar or [])
+        self.protected = set(protected or ())
+        self.allow_writes = allow_writes
+        self.next_id = next_id
+        self.next_schedule_id = next_schedule_id
+        self.upload_error = upload_error
+        self.upload_lands = upload_lands
+        self.schedule_error = schedule_error
+        self.schedule_lands = schedule_lands
+        self.unschedule_error = unschedule_error
+        self.delete_error = delete_error
+        self.edit_on_read = dict(edit_on_read or {})
+        self.missing = set(missing or ())
+        self.fail_restore = dict(fail_restore or {})
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.uploads: list[dict[str, Any]] = []
+        self.updates: list[tuple[int, dict[str, Any]]] = []
+        self.violations: list[str] = []
+
+    @property
+    def writes(self) -> list[tuple[str, tuple[Any, ...]]]:
+        return [call for call in self.calls if call[0] in _WORKOUT_WRITES]
+
+    def named(self, method: str) -> list[tuple[Any, ...]]:
+        """The arguments of every call to ``method``, in order."""
+        return [args for name, args in self.calls if name == method]
+
+    def _refuse(self, message: str) -> AssertionError:
+        self.violations.append(message)
+        return AssertionError(message)
+
+    def _enter(self, method: str, *args: Any, ids: tuple[Any, ...] = ()) -> None:
+        self.calls.append((method, args))
+        if method in _WORKOUT_WRITES and not self.allow_writes:
+            raise self._refuse(f"unexpected Garmin write: {method}")
+        touched = [i for i in ids if i in self.protected]
+        if touched:
+            raise self._refuse(f"unexpected Garmin write: {method} on {touched[0]}, which runcoach did not send")
+
+    def _schedule_ids_of_protected(self) -> set[int]:
+        return {item["id"] for item in self.calendar if item.get("workoutId") in self.protected}
+
+    def upload_workout(self, body: dict[str, Any]) -> dict[str, Any]:
+        import copy
+
+        self._enter("upload_workout", body)
+        self.uploads.append(copy.deepcopy(body))
+        if self.upload_error is None or self.upload_lands:
+            workout_id = self.next_id
+            self.next_id += 1
+            stored = copy.deepcopy(body)
+            stored.update(workoutId=workout_id, createdDate=_garmin_now_stamp())
+            self.workouts[workout_id] = stored
+            if self.upload_error is None:
+                return copy.deepcopy(stored)
+        raise self.upload_error  # type: ignore[misc]
+
+    def get_workout(self, workout_id: int) -> dict[str, Any]:
+        import copy
+
+        from runcoach_cli import garmin
+
+        self._enter("get_workout", workout_id, ids=(workout_id,))
+        if workout_id in self.missing or workout_id not in self.workouts:
+            raise garmin.NotFound(f"workout {workout_id} not found")
+        served = copy.deepcopy(self.workouts[workout_id])
+        edit = self.edit_on_read.get(workout_id)
+        if edit is not None:
+            edit(served)
+        return served
+
+    def list_workouts(self, start: int, limit: int) -> list[dict[str, Any]]:
+        self._enter("list_workouts", start, limit)
+        listed = sorted(self.workouts.values(), key=lambda w: (w["createdDate"], w["workoutId"]), reverse=True)
+        return [
+            {"workoutId": w["workoutId"], "workoutName": w["workoutName"], "createdDate": w["createdDate"]}
+            for w in listed[start : start + limit]
+        ]
+
+    def schedule_workout(self, workout_id: int, day: date) -> dict[str, Any]:
+        self._enter("schedule_workout", workout_id, day, ids=(workout_id,))
+        if self.schedule_error is not None and not self.schedule_lands:
+            raise self.schedule_error
+        schedule_id = self.next_schedule_id
+        self.next_schedule_id += 1
+        name = self.workouts.get(workout_id, {}).get("workoutName")
+        self.calendar.append(
+            {"id": schedule_id, "itemType": "workout", "workoutId": workout_id, "title": name, "date": day.isoformat()}
+        )
+        if self.schedule_error is not None:
+            raise self.schedule_error
+        return {"workoutScheduleId": schedule_id, "calendarDate": day.isoformat()}
+
+    def scheduled(self, year: int, month: int) -> list[dict[str, Any]]:
+        import copy
+
+        self._enter("scheduled", year, month)
+        prefix = f"{year:04d}-{month:02d}-"
+        return [copy.deepcopy(item) for item in self.calendar if str(item.get("date", "")).startswith(prefix)]
+
+    def unschedule(self, schedule_id: int) -> None:
+        self._enter("unschedule", schedule_id)
+        if schedule_id in self._schedule_ids_of_protected():
+            raise self._refuse(f"unexpected Garmin write: unschedule on {schedule_id}, which runcoach did not schedule")
+        if self.unschedule_error is not None:
+            raise self.unschedule_error
+        self.calendar = [item for item in self.calendar if item["id"] != schedule_id]
+
+    def delete_workout(self, workout_id: int) -> None:
+        self._enter("delete_workout", workout_id, ids=(workout_id,))
+        if self.delete_error is not None:
+            raise self.delete_error
+        self.workouts.pop(workout_id, None)
+        self.calendar = [item for item in self.calendar if item.get("workoutId") != workout_id]
+
+    def update_workout(self, workout_id: int, body: dict[str, Any]) -> None:
+        import copy
+
+        self._enter("update_workout", workout_id, body, ids=(workout_id,))
+        self.updates.append((workout_id, copy.deepcopy(body)))
+        if workout_id in self.fail_restore and sum(1 for i, _b in self.updates if i == workout_id) == 2:
+            raise self.fail_restore[workout_id]
+        stored = copy.deepcopy(body)
+        previous = self.workouts.get(workout_id, {})
+        stored.update(workoutId=workout_id, createdDate=previous.get("createdDate", _garmin_now_stamp()))
+        self.workouts[workout_id] = stored
 
 
 # ``IngestSkipped`` as FastAPI serves it: ``reason`` an enum that lists ``no_night`` since F028 (an
@@ -723,6 +959,12 @@ class FakeApi:
 def fake_garmin() -> type[FakeGarmin]:
     """The shared fake Garmin client class (see ``FakeGarmin``)."""
     return FakeGarmin
+
+
+@pytest.fixture
+def fake_garmin_workouts() -> type[FakeGarminWorkouts]:
+    """The shared fake Garmin workout client class (see ``FakeGarminWorkouts``)."""
+    return FakeGarminWorkouts
 
 
 @pytest.fixture

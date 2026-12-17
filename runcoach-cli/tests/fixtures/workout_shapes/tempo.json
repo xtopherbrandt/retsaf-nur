@@ -1,0 +1,53 @@
+{
+  "name": "tempo",
+  "status": "ok",
+  "reason": null,
+  "anchors_line": "rests on: Half 2026-11-29, 1:31:36",
+  "today": "2026-12-17",
+  "date": null,
+  "knobs": {
+    "work_s": 1200,
+    "reps": null,
+    "rep_s": null,
+    "recovery_s": null
+  },
+  "steps": [
+    {
+      "role": "warmup",
+      "quantity": {
+        "kind": "time",
+        "value": 900.0
+      },
+      "repeat": 1,
+      "children": [],
+      "intensity": null
+    },
+    {
+      "role": "work",
+      "quantity": {
+        "kind": "time",
+        "value": 1200.0
+      },
+      "repeat": 1,
+      "children": [],
+      "intensity": {
+        "anchor_type": "threshold_pace",
+        "row": "tempo",
+        "resolved_target": {
+          "fast_s_per_km": 250.64963902202993,
+          "slow_s_per_km": 266.1537404048359
+        }
+      }
+    },
+    {
+      "role": "cooldown",
+      "quantity": {
+        "kind": "time",
+        "value": 900.0
+      },
+      "repeat": 1,
+      "children": [],
+      "intensity": null
+    }
+  ]
+}

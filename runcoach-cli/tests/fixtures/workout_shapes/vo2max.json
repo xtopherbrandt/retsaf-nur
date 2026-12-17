@@ -1,0 +1,71 @@
+{
+  "name": "vo2max",
+  "status": "ok",
+  "reason": null,
+  "anchors_line": "rests on: Half 2026-11-29, 1:31:36",
+  "today": "2026-12-17",
+  "date": null,
+  "knobs": {
+    "work_s": null,
+    "reps": 5,
+    "rep_s": 180,
+    "recovery_s": 120
+  },
+  "steps": [
+    {
+      "role": "warmup",
+      "quantity": {
+        "kind": "time",
+        "value": 600.0
+      },
+      "repeat": 1,
+      "children": [],
+      "intensity": null
+    },
+    {
+      "role": "work",
+      "quantity": null,
+      "repeat": 5,
+      "children": [
+        {
+          "role": "work",
+          "quantity": {
+            "kind": "time",
+            "value": 180.0
+          },
+          "repeat": 1,
+          "children": [],
+          "intensity": {
+            "anchor_type": "race_line",
+            "row": "vo2max_intervals",
+            "resolved_target": {
+              "fast_s_per_km": 226.7980675275781,
+              "slow_s_per_km": 250.64963902202993
+            }
+          }
+        },
+        {
+          "role": "recovery",
+          "quantity": {
+            "kind": "time",
+            "value": 120.0
+          },
+          "repeat": 1,
+          "children": [],
+          "intensity": null
+        }
+      ],
+      "intensity": null
+    },
+    {
+      "role": "cooldown",
+      "quantity": {
+        "kind": "time",
+        "value": 600.0
+      },
+      "repeat": 1,
+      "children": [],
+      "intensity": null
+    }
+  ]
+}
