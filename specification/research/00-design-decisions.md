@@ -388,7 +388,7 @@ Not: the derivations behind a default, which the mechanism docs hold (DOC-04).
 Pinned: none
 
 **DOC-08.** Every spec-introduced register row MUST name its research basis, or say it is a pure engineering default, and MUST ship with graceful degradation.
-Scope: the spec-introduced rows of the Part 3 register, REG-10, REG-11, REG-12, REG-13, REG-14, REG-15, REG-17 and REG-18, the rules split off them, REG-25, REG-26, REG-28, REG-29 and REG-30, REG-31, the threshold-pace constants, REG-32, the endurance-exponent constants, REG-33, the goal-projection constants, REG-34, the critical-speed constants, and REG-35, the course constants.
+Scope: the spec-introduced rows of the Part 3 register, REG-10 to REG-15, REG-17 and REG-18, the rules split off them, REG-25, REG-26 and REG-28 to REG-30, and REG-31 to REG-37, the threshold-pace, endurance-exponent, goal-projection, critical-speed, course, pace-range and pace-anchor constants.
 Not: a row ratified from the cited research, which DOC-18 governs.
 Pinned: none
 
@@ -397,7 +397,7 @@ Scope: every rule that research/00 names as a design invariant.
 Not: a heuristic default, which DOC-06 governs.
 Pinned: none
 
-**DOC-18.** Register rows MUST be ratified from the cited research, except the §3.1–§3.4 resolutions and the spec-introduced rows REG-10 to REG-15, REG-17 and REG-18 and the rules split off them, REG-25, REG-26, REG-28, REG-29 and REG-30, whose batches were ratified as H-04 and H-05 record, REG-31, as H-42 to H-44 and H-52 record, and REG-32 to REG-35, as H-45 to H-51 record.
+**DOC-18.** Register rows MUST be ratified from the cited research, except the §3.1–§3.4 resolutions and the spec-introduced rows REG-10 to REG-15, REG-17 and REG-18 and the rules split off them, REG-25, REG-26 and REG-28 to REG-30, whose batches were ratified as H-04 and H-05 record, REG-31, as H-42 to H-44 and H-52 record, and REG-32 to REG-37, as H-45 to H-51 and H-53 record.
 Scope: every row of the Part 3 register.
 Not: a row's tuning per athlete, which IND-01 governs.
 Pinned: none
@@ -653,6 +653,18 @@ Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_beyond_long
 Pinned: runcoach-api/tests/test_pace_target_course_distance.py::test_equal_distances_are_byte_identical
 Pinned: runcoach-api/tests/test_sessions_on_date.py::test_late_evening_run_is_on_its_local_date
 Why: spec/01 sections 1.2.1 and 1.4.4 ask for a course and a grade modifier on Minetti's curve, ingested by spec/02 section 2.5; r is the ratio every race entered REG-32's fit with, each at its ratio times length, so grade applies last under REG-10 as a ratio on distance; the athlete's engineering defaults (H-51); degrades to F032's flat projection with no course, and refuses a partly graded run.
+
+**REG-36.** A training pace range MUST be its anchor's pace widened in speed by p, the fast end pace / (1 + p) and the slow end pace / (1 - p), p being 2 % at `high`, 3 % at `medium` and 5 % at `low`, the anchor's own label, and zone 1 MUST end at 84 % of threshold speed.
+Scope: the paces served, computed on each read, never stored: zone 1 slower than threshold pace / 0.84, zone 2 from there to threshold, zone 3 faster; easy, long and recovery runs at threshold pace / 0.84 or slower, unwidened; tempo at threshold; VO2max reps under REG-37; race pace, the goal's target time over its distance, else its projection, at the projection's label.
+Not: a width from an anchor's own interval, or one fixed width; a pace for speed reps, strides or hill repeats, which REG-37 and effort give; heart-rate targets (IDEA-267); a Garmin Coach target, shown beside its row only; and a guessed pace, a missing anchor making its rows `unavailable` with a reason, `no_threshold`, `no_race_line` or `no_goal`; the values are pure engineering defaults.
+Pinned: none
+Why: research/04 section 3 sets easy, long and recovery runs in zone 1, below the first threshold as its section 2 defines it, and tempo at threshold pace; the 84 % ceiling and the 2, 3 and 5 % widths are the athlete's pure engineering defaults (H-53); a missing anchor degrades its rows to `unavailable` with a reason, never to a guessed pace.
+
+**REG-37.** VO2max reps MUST read the race line from 3 to 5 km, the 3 km pace widened to the fast end and the 5 km pace to the slow end under REG-36, clamped between the mile race line at the fast end and tempo's fast end at the slow end, and speed reps and strides MUST read the mile race line or faster, by effort, with no slow end.
+Scope: the VO2max and speed rows served on each read; the race line is REG-33's projection read at 1609.344, 3000 and 5000 m, at the served endurance exponent's label; the slow clamp applies while threshold is served; a clamp whose fast end passes its slow end makes VO2max `unavailable` as `anchors_disagree`, and no race line makes both rows `unavailable` as `no_race_line`.
+Not: critical speed for either row, not read while it is slower than threshold pace or below `medium`, the race line serving whatever it reads, nor CS + D′ at a rep's length; vVO2max, which IDEA-215 holds open; a width on the speed row; and a guessed pace, the mile and the clamp being pure engineering defaults.
+Pinned: none
+Why: research/04 section 3 sets VO2max reps at about 3K to 5K pace, speed reps faster than VO2max pace and strides at mile to 3K effort; with no vVO2max served the race line stands in, and the clamp keeps the rows from overlapping, the athlete's engineering defaults (H-53); a missing race line or threshold degrades as Scope says, never to a guessed pace.
 
 **HRV-07.** The HRV trend MUST compare the 7-day mean of ln rMSSD over the judged week against the smallest-worthwhile-change (SWC) band, centred on the baseline mean with half-width `max(0.5 · SD(ln rMSSD), 0.01)`, where SD is the sample (n−1) standard deviation of the athlete's own baseline ln rMSSD.
 Scope: every per-tier dataset's SWC band, as `build_band` builds it.
