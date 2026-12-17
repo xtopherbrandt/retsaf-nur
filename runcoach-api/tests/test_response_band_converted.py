@@ -232,8 +232,8 @@ def test_ac7_band_at_b_1_0391(athlete, monkeypatch) -> None:
     assert [r["session_id"] for r in call[0]] == [derive_session_id("fr945", RACE_START.isoformat())]
     assert call[1] == NOW
     assert isinstance(call[2], load_chart.LoadChart)
-    # The route serves no b field.
-    assert not any("b_" in key or key == "b" for key in reply)
+    # The route serves the b it converted with, fitted, so with no fallback reason.
+    assert (reply["b_used"], reply["b_fallback_reason"]) == (1.0391, None)
 
 
 def test_ac7_band_at_b_1_0446(athlete, monkeypatch) -> None:

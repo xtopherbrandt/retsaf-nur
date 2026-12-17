@@ -1229,7 +1229,7 @@ paths:
         disk) fails the request. The two halves of the read differ on purpose: an ordinary SQLite
         error in the threshold half gives threshold_unreadable, in the sessions half a 500 (ruling
         R6). Each run's threshold converts every race of 20 minutes to 2 hours to its 60-minute pace with one b for the whole read: the endurance exponent of GET /state's riegel_exponent entry,
-        read from the same store, when it is trusted, else the population b, 1.06; this route serves no b field. The read recomputes the session features of every threshold workout and every race
+        read from the same store, when it is trusted, else the population b, 1.06. The route serves that b as b_used and, when it is the population b, why in b_fallback_reason; both are null when tied_unavailable is set. An ordinary fault reading or building that entry (a load chart that cannot be built, where GET /state fails) converts with the population b and serves b_unavailable. The read recomputes the session features of every threshold workout and every race
         the threshold or b reads on each request, so its cost grows with their number (6.9-7.9 s per read on a copy of the athlete's store, re-timed 2026-12-03). Computed on read from the saved rows; nothing is written. GET /state's running_economy entry reads the
         weekly EF of the fixed band, and the build-up report (GET /metrics/buildups) reads the weekly
         HR and EF of the fixed band; nothing reads either for a decision. 422 on ["query", "from"] or
@@ -5245,11 +5245,12 @@ components:
       description: >
         getResponseMetrics' 200 (F037 reference sections 6 and 8, F038 reference sections 4 and
         5): the band, the current rules version, the weeks oldest first, the computed runs with
-        band or tied minutes, the counts, the tied band and why the threshold could not be read.
-        Computed on read; nothing written. GET /state's running_economy entry reads the weekly EF,
+        band or tied minutes, the counts, the tied band, why the threshold could not be read, and
+        the b the races were converted with and why it is the population b. Computed on read;
+        nothing written. GET /state's running_economy entry reads the weekly EF,
         and the build-up report (GET /metrics/buildups) reads the weekly HR and EF; nothing reads
         either for a decision.
-      required: [band, rules_version, weeks, runs, counts, tied_band, tied_unavailable]
+      required: [band, rules_version, weeks, runs, counts, tied_band, tied_unavailable, b_used, b_fallback_reason]
       properties:
         band: { $ref: "#/components/schemas/ResponseBand" }
         rules_version: { type: integer, description: "The current rules version; a row saved under an older one is counted." }
@@ -5267,6 +5268,22 @@ components:
           description: >
             The message of the error that stopped the threshold read, once, when every week is
             threshold_unreadable; otherwise null. The fixed band is served either way.
+        b_used:
+          type: number
+          nullable: true
+          description: >
+            The endurance exponent every race of this read was converted with: the fitted b of
+            GET /state's riegel_exponent entry built from the same snapshot when it is trusted,
+            else the population b, 1.06. Null when tied_unavailable is set: no race was converted.
+        b_fallback_reason:
+          type: string
+          nullable: true
+          enum: [b_unavailable, population_default, below_one, low_confidence]
+          description: >
+            Why the population b was used, the first that applies in this order, as the threshold
+            entry's b_fallback_reason: b_unavailable also when the load chart or the Riegel entry
+            cannot be built (where GET /state fails). Null when the fitted b was used or
+            tied_unavailable is set.
       example:
         band: { from_s_km: 285.0, to_s_km: 315.0 }
         rules_version: 2
@@ -5302,6 +5319,8 @@ components:
         counts: { computed: 2, not_1hz: 0, not_chest_strap: 0, no_segments: 0, not_saved: 0, older_rules: 0 }
         tied_band: { from_fraction: 0.8, to_fraction: 0.88 }
         tied_unavailable: null
+        b_used: 1.06
+        b_fallback_reason: population_default
     ThresholdPaceParameters:
       type: object
       description: "getState: the constants the threshold estimate was computed with (F024 reference section 1, F027 reference section 4, F043 reference section 1), so it can be redone by hand."

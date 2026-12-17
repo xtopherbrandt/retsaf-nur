@@ -75,7 +75,7 @@ RACES = (
 RACE_S = 1800.0
 RACE_PACE = 270.0
 NO_RUNS_BY_THRESHOLD = {"tied": 0, "threshold_low": 0, "no_threshold": 0, "run_fill": 0}
-NEW_TOP_KEYS = {"tied_band", "tied_unavailable"}
+NEW_TOP_KEYS = {"tied_band", "tied_unavailable", "b_used", "b_fallback_reason"}
 NEW_RUN_KEYS = {"threshold_s_km", "threshold_confidence", "tied_minutes"}
 NEW_WEEK_KEYS = {"tied", "reason"}
 
@@ -812,6 +812,8 @@ def _assert_unreadable(reply: dict, baseline: dict, message: str) -> None:
     for run in reply["runs"]:
         assert (run["threshold_s_km"], run["threshold_confidence"], run["tied_minutes"]) == (None, None, None)
     assert reply["tied_unavailable"] == message
+    # No race was converted, so no b is served.
+    assert (reply["b_used"], reply["b_fallback_reason"]) == (None, None)
     # The fault changed something: the read without it served a tied week.
     assert baseline["weeks"][1]["tied"]["unavailable"] is None
 
@@ -905,6 +907,33 @@ def test_f038_ac13_a_keyboard_interrupt_is_not_caught(athlete, monkeypatch) -> N
     monkeypatch.setattr(response_weeks.threshold_pace, "estimate", interrupted)
     with pytest.raises(KeyboardInterrupt):
         TestClient(app).get(PATH, params=AC13_RANGE)
+
+
+def test_population_b_fallback_is_served(athlete) -> None:
+    # The b each run's threshold was converted with is served, and why it is the population b
+    # (the athlete's ruling at sprint-034 planning): no silent 1.06.
+    athlete("Europe/Berlin")
+    _tied_store()
+    client = TestClient(app, raise_server_exceptions=False)
+    unfaulted = _get(**AC13_RANGE)
+    print(f"  unfaulted: b_used {unfaulted['b_used']!r}, b_fallback_reason {unfaulted['b_fallback_reason']!r}")
+    # Two 30-minute races fit no b of their own: the riegel entry is the population default.
+    assert unfaulted["b_used"] == riegel_b.POPULATION_B == 1.06
+    assert unfaulted["b_fallback_reason"] == "population_default"
+
+    # A store whose load chart cannot be built: a run with no saved load row.
+    _sql(f"DELETE FROM {db.SESSION_LOADS_TABLE} WHERE session_id = ?", MONDAY_RUN[0])
+    state = client.get("/state")
+    print(f"  GET /state: {state.status_code}")
+    assert state.status_code == 500  # GET /state keeps its 500 on the same store.
+    reply = _get(**AC13_RANGE)
+    print(f"  faulted: b_used {reply['b_used']!r}, b_fallback_reason {reply['b_fallback_reason']!r}")
+    assert reply["b_used"] == 1.06
+    assert reply["b_fallback_reason"] == "b_unavailable"
+    # The b served is the b the run's threshold was converted with.
+    (monday,) = [r for r in reply["runs"] if r["session_id"] == MONDAY_RUN[0]]
+    assert monday["threshold_s_km"] == _expected_threshold(MONDAY_RUN[1]).value
+    assert reply["tied_unavailable"] is None
 
 
 # --- the range ---------------------------------------------------------------------------------------
@@ -1145,10 +1174,10 @@ def test_the_route_is_implemented_in_the_contract() -> None:
             "Each week's tied is the same reading on a band tied to threshold pace",
             "served beside the fixed band in tied_band",
             "the error's message once in tied_unavailable",
-            # F043: races of 20 minutes to 2 hours, converted with one b per read; no b served.
+            # F043: races of 20 minutes to 2 hours, converted with one b per read, that b served.
             "recomputes the session features of every threshold workout and every race the threshold or b reads",
             "converts every race of 20 minutes to 2 hours to its 60-minute pace with one b for the whole read",
-            "serves no b field",
+            "The route serves that b as b_used",
         ):
             assert phrase in flat.replace("``", ""), (label, phrase)
     for label, document in (("contract", op), ("served", served)):

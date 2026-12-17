@@ -3471,7 +3471,8 @@ class ResponseCounts(BaseModel):
 class ResponseMetrics(BaseModel):
     """`GET /metrics/response` 200 (F037 reference sections 6 and 8, F038 reference sections 4 and
     5): the band, the current rules version, the weeks oldest first, the computed runs with band or
-    tied minutes, the counts, the tied band and why the threshold could not be read. Computed on read;
+    tied minutes, the counts, the tied band, why the threshold could not be read, and the b the races
+    were converted with and why it is the population b. Computed on read;
     nothing is written. `GET /state`'s `running_economy` entry reads the weekly EF, and the build-up
     report (`GET /metrics/buildups`) reads the weekly HR and EF; nothing reads either for a
     decision."""
@@ -3485,6 +3486,16 @@ class ResponseMetrics(BaseModel):
     tied_unavailable: str | None = Field(
         description="The message of the error that stopped the threshold read, once, when every week is "
         "`threshold_unreadable`; otherwise null. The fixed band is served either way."
+    )
+    b_used: float | None = Field(
+        description="The endurance exponent every race of this read was converted with: the fitted b of "
+        "`GET /state`'s `riegel_exponent` entry built from the same snapshot when it is trusted, else the "
+        "population b, 1.06. Null when `tied_unavailable` is set: no race was converted."
+    )
+    b_fallback_reason: Literal["b_unavailable", "population_default", "below_one", "low_confidence"] | None = Field(
+        description="Why the population b was used, the first that applies in this order, as the threshold "
+        "entry's `b_fallback_reason`: `b_unavailable` also when the load chart or the Riegel entry cannot be "
+        "built (where `GET /state` fails). Null when the fitted b was used or `tied_unavailable` is set."
     )
 
 

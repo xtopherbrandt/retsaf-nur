@@ -3641,11 +3641,12 @@ def _response_riegel_entry(
 
 def _response_b(
     inputs: db.ResponseInputs, charts: list[load_chart.LoadChart], instant: datetime.datetime, zone: ZoneInfo
-) -> float:
+) -> tuple[float, str, str | None]:
     """The one b this read converts every race with (F043 reference section 2 item 3, R7 and R8):
     ``threshold_pace.choose_b`` on the riegel entry built from the same snapshot. No entry (the
     snapshot's Riegel half carried an ordinary fault, or building the entry raised one) is
-    ``b_unavailable``, so 1.06; a store fault propagates (F038 ruling R6's split)."""
+    ``b_unavailable``, so 1.06; a store fault propagates (F038 ruling R6's split). Returns
+    ``choose_b``'s ``(b, b_source, b_fallback_reason)``, so the route serves the b and its reason."""
     entry: riegel_b.RiegelEstimate | None = None
     if inputs.riegel_error is None and charts:
         try:
@@ -3654,8 +3655,7 @@ def _response_b(
             if db._is_store_fault(exc):
                 raise
             entry = None
-    b, _source, _reason = threshold_pace.choose_b(entry)
-    return b
+    return threshold_pace.choose_b(entry)
 
 
 @app.get(
@@ -3726,9 +3726,12 @@ def get_response_metrics(
     snapshot (``db.read_response_inputs``). Each run's threshold converts every race of 20 minutes
     to 2 hours to its 60-minute pace with one b for the whole read (F043 reference section 2 item
     3): ``threshold_pace.choose_b`` on the riegel entry built, as ``GET /state`` builds it, from the
-    saved loads and the tagged races of that same snapshot (``_response_b``); the route serves no b
-    field. An ordinary fault reading or building that entry converts with the population b (1.06);
-    a store fault fails the request. The read recomputes the session features of every threshold
+    saved loads and the tagged races of that same snapshot (``_response_b``). The route serves that
+    b as ``b_used`` and, when it is the population b (1.06), why in ``b_fallback_reason`` (the
+    threshold entry's reasons); both are null when ``tied_unavailable`` is set. An ordinary fault
+    reading or building that entry (a load chart that cannot be built, where ``GET /state`` fails)
+    converts with the population b and serves ``b_unavailable``; a store fault fails the request.
+    The read recomputes the session features of every threshold
     workout and every race the threshold or b reads, each at most once, on each request, so its
     cost grows with their number (about 0.3-0.4 s each on a fixture store); re-timed on 2026-12-03
     on a copy of the athlete's store, the route took 6.9-7.9 s per read, against 6.7-6.9 s with the
@@ -3771,12 +3774,15 @@ def get_response_metrics(
         conn.close()
     tied_unavailable = inputs.threshold_error
     thresholds: dict[str, _response_weeks.RunThreshold] = {}
+    b_used: float | None = None
+    b_fallback_reason: str | None = None
     if tied_unavailable is None:
         try:
+            b_used, _b_source, b_fallback_reason = _response_b(inputs, charts, now, zone)
             thresholds = _response_weeks.run_thresholds(
                 inputs.sessions,
                 inputs.threshold_rows,
-                _response_b(inputs, charts, now, zone),
+                b_used,
                 rules_version=_steady_response.RULES_VERSION,
             )
         except Exception as exc:
@@ -3784,6 +3790,8 @@ def get_response_metrics(
             if db._is_store_fault(exc):
                 raise
             tied_unavailable = str(exc) or type(exc).__name__
+            # No race was converted: no b is served.
+            b_used, b_fallback_reason = None, None
     reply = _response_weeks.weekly(
         inputs.sessions,
         zone,
@@ -3803,6 +3811,8 @@ def get_response_metrics(
             "to_fraction": _steady_response.TIED_TO_FRACTION,
         },
         tied_unavailable=tied_unavailable,
+        b_used=b_used,
+        b_fallback_reason=b_fallback_reason,
         **reply,
     )
 
