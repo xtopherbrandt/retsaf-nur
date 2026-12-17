@@ -1,0 +1,304 @@
+"""Sync's unattended re-send: replace the pace targets of recorded, upcoming runcoach workouts in place.
+
+The walk follows project rule ``project-garmin-writes`` (rule 3): it only replaces the pace targets
+of a workout that is in the send record, still bears a ``runcoach`` name, is scheduled today or
+later in the athlete's timezone, was not run today, and that nobody edited in Connect. It calls
+``get_workout``, ``scheduled`` and ``update_workout`` and nothing else: it never creates, moves,
+schedules, unschedules or deletes. Every update is read back; a failed or wrong one is put back
+once and never retried within the run (the next sync tries again).
+
+Today's targets come from the API's shape route with the recorded knobs (the CLI computes no pace),
+and "today" is the local day that route names.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
+from typing import Any
+
+import httpx
+
+from runcoach_cli import api_client, garmin
+from runcoach_cli.garmin import GarminError, GarminWorkoutClient
+from runcoach_cli.garmin_workout import difference, to_garmin, with_targets, work_targets
+from runcoach_cli.resend_rules import copy_state, moved, range_text
+from runcoach_cli.workouts_record import (
+    SentEntry,
+    confirm_pending,
+    mark_left_alone,
+    read_record,
+    set_pending,
+    write_record,
+)
+
+# A run stored today is found among the day's sessions; one page of this size is read at a time.
+SESSIONS_PAGE = 50
+_STOPPING = (garmin.LoginNeeded, garmin.RateLimited, garmin.GarminUnreachable)
+
+
+@dataclass(frozen=True)
+class ResendReport:
+    """One line per workout the walk touched or could not judge; ``failed`` makes sync exit 1."""
+
+    lines: list[str]
+    failed: bool
+
+
+class _Stop(Exception):
+    """Ends the walk; ``line`` is what sync prints."""
+
+    def __init__(self, line: str) -> None:
+        super().__init__(line)
+        self.line = line
+
+
+def _day_text(day: date) -> str:
+    return day.strftime("%a %d %b")
+
+
+def _stop_line(exc: GarminError) -> str:
+    """Sync's own words for a Garmin error that ends a run."""
+    from runcoach_cli.commands import sync
+
+    if isinstance(exc, garmin.LoginNeeded):
+        return sync.LOGIN_NEEDED
+    return sync._garmin_reason(exc)
+
+
+def _detail(resp: httpx.Response) -> str:
+    try:
+        detail = resp.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    return str(detail) if detail is not None else resp.text[:200]
+
+
+class _Walk:
+    def __init__(self, client: GarminWorkoutClient, api_url: str, entries: dict[int, SentEntry]) -> None:
+        self.client = client
+        self.api_url = api_url
+        self.entries = entries
+        self.lines: list[str] = []
+        self.failed = False
+        self.shapes: dict[
+            tuple[str, tuple[tuple[str, int], ...]], tuple[dict[str, Any] | None, str | None]
+        ] = {}
+        self.calendar: list[dict[str, Any]] | None = None
+        self.runs_today: dict[str, set[str] | str] = {}
+
+    # -- reads --------------------------------------------------------------------------------
+
+    def shape(self, entry: SentEntry) -> tuple[dict[str, Any] | None, str | None]:
+        """Today's shape body for the entry's knobs, or ``(None, reason)`` when the API cannot serve it."""
+        key = (entry.shape, tuple(sorted(entry.knobs.items())))
+        if key not in self.shapes:
+            try:
+                resp = api_client.get_workout_shape(self.api_url, entry.shape, dict(entry.knobs))
+            except api_client.ApiUnreachableError:
+                self.shapes[key] = (None, f"the API at {self.api_url} could not be reached")
+            else:
+                if resp.status_code == 404:
+                    self.shapes[key] = (None, "the API has no workout shape route: update it")
+                elif resp.status_code != 200:
+                    self.shapes[key] = (None, f"the API answered {resp.status_code}: {_detail(resp)}")
+                else:
+                    try:
+                        body = resp.json()
+                        date.fromisoformat(body["today"])
+                    except (ValueError, KeyError, TypeError) as exc:
+                        self.shapes[key] = (None, f"the API's shape reply could not be read ({exc})")
+                    else:
+                        self.shapes[key] = (body, None)
+        return self.shapes[key]
+
+    def scheduled_day(self, entry: SentEntry, today: date) -> date:
+        """The entry's day on Garmin's calendar (this month and the next, read once), matched on its
+        workout id so a drag in Connect is followed; else the recorded day."""
+        if self.calendar is None:
+            nxt = date(today.year + (today.month == 12), today.month % 12 + 1, 1)
+            items: list[dict[str, Any]] = []
+            try:
+                for year, month in ((today.year, today.month), (nxt.year, nxt.month)):
+                    items += self.client.scheduled(year, month)
+            except _STOPPING:
+                raise
+            except GarminError as exc:
+                # Without the calendar no workout's day can be judged, so none is re-sent.
+                raise _Stop(f"Re-send stopped: Garmin's calendar could not be read ({exc})") from exc
+            self.calendar = items
+        for item in self.calendar:
+            if item.get("itemType") == "workout" and item.get("workoutId") == entry.workout_id:
+                try:
+                    return date.fromisoformat(str(item.get("date")))
+                except ValueError:
+                    break
+        return entry.day
+
+    def names_run_on(self, day: date) -> set[str] | str:
+        """The names of the sessions stored on the local ``day``, or the reason they could not be read."""
+        key = day.isoformat()
+        if key not in self.runs_today:
+            names: set[str] = set()
+            since: str | None = None
+            try:
+                while True:
+                    resp = api_client.list_sessions_on(self.api_url, key, since, SESSIONS_PAGE)
+                    if resp.status_code != 200:
+                        raise ValueError(f"the API answered {resp.status_code}: {_detail(resp)}")
+                    body = resp.json()
+                    names |= {str(i.get("name")) for i in body["items"] if i.get("name") is not None}
+                    cursor = body.get("next_cursor")
+                    if cursor is None or cursor == since:
+                        break
+                    since = cursor
+            except api_client.ApiUnreachableError:
+                self.runs_today[key] = f"the API at {self.api_url} could not be reached"
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                self.runs_today[key] = f"today's runs could not be read ({exc})"
+            else:
+                self.runs_today[key] = names
+        return self.runs_today[key]
+
+    # -- one entry ----------------------------------------------------------------------------
+
+    def save(self) -> None:
+        try:
+            write_record(self.entries)
+        except OSError as exc:
+            self.failed = True
+            raise _Stop(f"Re-send stopped: {exc}") from exc
+
+    def entry(self, entry: SentEntry) -> None:
+        body, reason = self.shape(entry)
+        if body is None:
+            # AC-7: an API without the route, or one that cannot answer, leaves the workout as sent.
+            self.lines.append(f"{entry.name} ({_day_text(entry.day)}) left as sent: {reason}")
+            return
+        today = date.fromisoformat(body["today"])
+        day = self.scheduled_day(entry, today)
+        label = f"{entry.name} ({_day_text(day)})"
+        # AC-6: a past workout, or one run today under its name, receives no call.
+        if day < today:
+            return
+        if day == today:
+            names = self.names_run_on(today)
+            if isinstance(names, str):
+                self.lines.append(f"{label} left as sent: {names}")
+                return
+            if entry.name in names:
+                return
+        if body.get("status") != "ok":
+            # AC-7: an unavailable row never strips or guesses targets.
+            self.lines.append(f"{label} left as sent: {entry.shape} unavailable: {body.get('reason')}")
+            return
+
+        try:
+            today_json = to_garmin(body)
+            new = work_targets(today_json)
+            recorded = with_targets(today_json, entry.targets_mps)
+        except (ValueError, KeyError, TypeError) as exc:
+            self.lines.append(f"{label} left as sent: the shape does not match the record ({exc})")
+            return
+        recorded["description"] = entry.anchors_line
+        pending = entry.extra.get("pending_targets")
+        try:
+            pending_json = None if pending is None else with_targets(today_json, [tuple(p) for p in pending])
+        except ValueError:
+            pending_json = None
+
+        try:
+            copy = self.client.get_workout(entry.workout_id)
+        except garmin.NotFound:
+            # AC-5: deleted in Connect; the record forgets it.
+            del self.entries[entry.workout_id]
+            self.save()
+            self.lines.append(f"{label} was removed in Connect")
+            return
+        state = copy_state(copy, recorded, pending_json)
+        if not str(copy.get("workoutName") or "").startswith("runcoach") or state == "edited":
+            # AC-4: a hand edit (or rename) in Connect is never overwritten, now or later.
+            self.entries[entry.workout_id] = mark_left_alone(entry)
+            self.save()
+            self.lines.append(f"{label} changed in Connect; not updated")
+            return
+        # AC-1: within 1 mm/s of what was sent is not moved. A copy holding the pending targets (a
+        # restore that failed) is re-sent at today's targets (AC-8).
+        if not moved(entry.targets_mps, new) and state == "sent":
+            return
+
+        # AC-2: pending first, then the in-place update, then the read-back.
+        entry = set_pending(entry, new)
+        self.entries[entry.workout_id] = entry
+        self.save()
+        why: str | None
+        stop: GarminError | None = None
+        try:
+            self.client.update_workout(entry.workout_id, today_json)
+        except GarminError as exc:
+            why = str(exc) or type(exc).__name__
+            if isinstance(exc, _STOPPING):
+                stop = exc
+        else:
+            try:
+                why = difference(today_json, self.client.get_workout(entry.workout_id))
+                if why is not None:
+                    why = f"Garmin's copy differs: {why}"
+            except GarminError as exc:
+                why = f"it could not be read back ({exc})"
+                if isinstance(exc, _STOPPING):
+                    stop = exc
+        if why is not None:
+            # AC-8: put the recorded version back once; pending stays for the next sync.
+            self.failed = True
+            try:
+                self.client.update_workout(entry.workout_id, recorded)
+            except GarminError as exc:
+                why = f"{why}; putting the sent version back also failed ({exc})"
+            self.lines.append(f"{label} re-send failed: {why}")
+            if stop is not None:
+                raise _Stop(_stop_line(stop))
+            return
+
+        before, after = (
+            ", ".join(parts) for parts in zip(*(range_text(b, a) for b, a in zip(entry.targets_mps, new)))
+        )
+        confirmed = confirm_pending(entry, datetime.now(UTC).isoformat())
+        self.entries[entry.workout_id] = replace(confirmed, anchors_line=str(body["anchors_line"]))
+        self.lines.append(
+            f"Re-sent {entry.name} for {_day_text(day)}: {before} -> {after}; sync your watch to get it"
+        )
+        self.save()
+
+
+def resend_all(client: GarminWorkoutClient, api_url: str) -> ResendReport:
+    """Walk the send record and re-send each recorded workout whose paces moved (F046).
+
+    An empty or missing record makes no call at all. A login needed, rate limit or unreachable
+    Garmin stops the walk with sync's message; an unreadable record is reported, never read as empty.
+    """
+    try:
+        entries = read_record()
+    except OSError as exc:
+        return ResendReport([f"Re-send skipped: {exc}"], True)
+    if not entries:
+        # AC-9: nothing recorded, nothing called.
+        return ResendReport([], False)
+    walk = _Walk(client, api_url, entries)
+    try:
+        for workout_id in sorted(entries):
+            entry = entries[workout_id]
+            if entry.state != "sent":
+                continue
+            try:
+                walk.entry(entry)
+            except _STOPPING as exc:
+                walk.failed = True
+                raise _Stop(_stop_line(exc)) from exc
+            except GarminError as exc:
+                walk.failed = True
+                walk.lines.append(f"{entry.name} ({_day_text(entry.day)}) re-send failed: {exc}")
+    except _Stop as stop:
+        walk.failed = True
+        walk.lines.append(stop.line)
+    return ResendReport(walk.lines, walk.failed)
