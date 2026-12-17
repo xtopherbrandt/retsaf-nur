@@ -3100,7 +3100,8 @@ class PaceTypeRow(BaseModel):
     reason: Literal["no_threshold", "no_race_line", "no_goal", "anchors_disagree"] | None = Field(
         description="Why the row is unavailable: `no_threshold` or `no_race_line` when that anchor is not "
         "served; `no_goal` on race pace without an active goal; `anchors_disagree` on VO2max when its clamp "
-        "inverts (the mile race line slower than tempo's fast end). Null when `status` is `ok`."
+        "inverts: its fast end (the race line's widened 3 km pace, or the mile when that is slower) is slower than its "
+        "slow end (the widened 5 km pace, or tempo's fast end when that is faster). Null when `status` is `ok`."
     )
     garmin: GarminPaceTarget | None = Field(
         description="Garmin Coach's latest target for this type, display only; null when none is stored."

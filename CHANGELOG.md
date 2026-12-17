@@ -39,9 +39,10 @@ and last Garmin Coach's target.
   reads `unavailable: no race line`.
 - A missing anchor is never guessed. Without a threshold the zones are empty, the recovery, easy,
   long and tempo rows read `unavailable: no threshold pace`, and VO2max keeps its 5 km slow end
-  unclamped; without a race line the VO2max and speed rows read `unavailable: no race line`. A mile
-  race line slower than tempo's fast end makes VO2max `unavailable: the mile race line is slower
-  than tempo's fast end`.
+  unclamped; without a race line the VO2max and speed rows read `unavailable: no race line`. When the
+  race line's widened 3 km pace or its mile pace is slower than tempo's fast end (or than its own
+  widened 5 km pace), VO2max reads `unavailable: no VO2max range is left (the race line's widened 3
+  km pace or its mile pace is slower than tempo's fast end or its widened 5 km pace)`.
 
 **Garmin Coach's target, display only.** Each row shows the speed target of the latest running
 session of the Garmin Coach workouts mapped to it: Tempo Run (tempo), Easy Run (easy), Long Easy Run

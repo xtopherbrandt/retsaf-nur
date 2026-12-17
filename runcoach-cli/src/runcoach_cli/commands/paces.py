@@ -53,7 +53,10 @@ REASON_WORDS = {
     "no_threshold": "unavailable: no threshold pace",
     "no_race_line": "unavailable: no race line",
     "no_goal": "unavailable: no active goal",
-    "anchors_disagree": "unavailable: the mile race line is slower than tempo's fast end",
+    "anchors_disagree": (
+        "unavailable: no VO2max range is left (the race line's widened 3 km pace or its mile pace is slower "
+        "than tempo's fast end or its widened 5 km pace)"
+    ),
 }
 NONE = "-"
 

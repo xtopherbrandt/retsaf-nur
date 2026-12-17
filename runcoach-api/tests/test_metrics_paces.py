@@ -182,6 +182,24 @@ def test_missing_anchors_make_rows_unavailable() -> None:
     )
 
 
+def test_race_line_3k_end_slower_than_tempo_alone_is_anchors_disagree() -> None:
+    # The mile (230) is faster than tempo's fast end (240 / 1.02 = 235.29), yet the race line's
+    # widened 3 km pace (250 / 1.03 = 242.72) is slower: no VO2max range is left.
+    threshold = Anchor("threshold_pace", 240.0, "high", None)
+    line = RaceLine(230.0, 250.0, 258.0, "medium")
+    rows = _rows(paces.resolve(threshold, line, None, {}))
+    tempo_fast = rows["tempo"].fast_s_per_km
+    assert tempo_fast == pytest.approx(240.0 / 1.02)
+    assert line.mile_s_per_km < tempo_fast < paces.band(line.k3_s_per_km, "medium")[0]
+    vo2 = rows["vo2max_intervals"]
+    assert (vo2.status, vo2.reason, vo2.fast_s_per_km, vo2.slow_s_per_km) == (
+        "unavailable",
+        "anchors_disagree",
+        None,
+        None,
+    )
+
+
 def test_garmin_latest_entry_beside_each_type_and_never_read() -> None:
     # AC-9: latest date per type, a tie goes to GARMIN_TYPES order, unavailable rows included.
     tempo_g = Garmin(245.0, 258.0, date(2026, 11, 12), "Tempo Run")
