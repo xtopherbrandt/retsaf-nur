@@ -2213,8 +2213,9 @@ class ThresholdWorkoutCheck(BaseModel):
 class ThresholdDeterminant(BaseModel):
     """The `functional_threshold_pace` entry of the state model, from tagged races of 20 minutes to 2
     hours, each converted to the pace it would hold for 60 minutes with one b per read; threshold
-    workouts (tagged Training or named in `threshold_workout_names`) only confirm it and are listed.
-    Its 80 % interval covers race-to-race noise,
+    workouts (tagged Training or named in `threshold_workout_names`) never move it: those within
+    `confirm_tolerance` of the threshold before them confirm it, and those of the last
+    `workout_check_days` days are listed. Its 80 % interval covers race-to-race noise,
     not bias: a race read wrongly (one not run all-out) moves the estimate and the
     interval with it, so the interval need not contain the true pace."""
 

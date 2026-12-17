@@ -3057,7 +3057,7 @@ components:
     ThresholdDeterminant:
       type: object
       description: >
-        The `functional_threshold_pace` entry, with its estimate and trend (F024, F026, F027, F043): tagged races of 20 minutes to 2 hours, each converted to the pace it would hold for 60 minutes with one b per read (`b_used`); threshold workouts tagged Training or named in `threshold_workout_names` only confirm it (`confirmations`) and are listed (`workout_check`). Beside the
+        The `functional_threshold_pace` entry, with its estimate and trend (F024, F026, F027, F043): tagged races of 20 minutes to 2 hours, each converted to the pace it would hold for 60 minutes with one b per read (`b_used`); threshold workouts tagged Training or named in `threshold_workout_names` never move it: each is read in `confirmations`, those within `confirm_tolerance` of the threshold before them confirm it, and those of the last `workout_check_days` days are listed (`workout_check`). Beside the
         estimate, the served entry carries what reproduces it by hand (research/00 PRIN-12):
         `error`, `short_races_only`, the races used (`efforts`), those not used
         (`excluded`) and the constants (`parameters`). The 80 % interval covers race-to-race
