@@ -143,23 +143,23 @@ def _num_differs(a: Any, b: Any) -> bool:
 
 
 def difference(sent: dict[str, Any], read: dict[str, Any]) -> str | None:
-    """None, or a sentence naming the first differing step."""
+    """None, or a sentence naming the first differing step, each value as ``<read back> vs <sent>``."""
     a, b = _flat(sent), _flat(read)
     if len(a) != len(b):
-        return f"step count {len(a)} vs {len(b)}"
+        return f"step count {len(b)} vs {len(a)}"
     for s, r in zip(a, b):
         label = f"step {s.get('stepOrder')} ({(s.get('stepType') or {}).get('stepTypeKey')})"
         st_s = (s.get("stepType") or {}).get("stepTypeId")
         st_r = (r.get("stepType") or {}).get("stepTypeId")
         if st_s != st_r:
-            return f"{label}: stepType {st_s} vs {st_r}"
+            return f"{label}: stepType {st_r} vs {st_s}"
         ev_s, ev_r = s.get("endConditionValue"), r.get("endConditionValue")
         if (ev_s is None) != (ev_r is None) or (ev_s is not None and float(ev_s) != float(ev_r)):
-            return f"{label}: endConditionValue {ev_s} vs {ev_r}"
+            return f"{label}: endConditionValue {ev_r} vs {ev_s}"
         tt_s = (s.get("targetType") or {}).get("workoutTargetTypeId")
         tt_r = (r.get("targetType") or {}).get("workoutTargetTypeId")
         if tt_s != tt_r:
-            return f"{label}: targetType {tt_s} vs {tt_r}"
+            return f"{label}: targetType {tt_r} vs {tt_s}"
         for key in ("targetValueOne", "targetValueTwo"):
             if _num_differs(s.get(key), r.get(key)):
                 return f"{label}: {key} {r.get(key)} vs {s.get(key)}"
