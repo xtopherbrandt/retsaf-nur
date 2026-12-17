@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal
@@ -177,3 +177,45 @@ def on_day(entries: dict[int, SentEntry], day: date) -> SentEntry | None:
         if entries[workout_id].day == day:
             return entries[workout_id]
     return None
+
+
+# Re-send fields. They live in ``SentEntry.extra`` so a record written before re-sends existed reads
+# unchanged: ``pending_targets`` (per work step ``[slower, faster]`` in m/s, recorded before an
+# update and kept until a read-back confirms it) and ``last_resent_at`` (ISO UTC). Each function
+# returns a new entry; the caller writes the record.
+
+PENDING_KEY = "pending_targets"
+LAST_RESENT_KEY = "last_resent_at"
+
+
+def set_pending(entry: SentEntry, targets: list[tuple[float, float]]) -> SentEntry:
+    """``entry`` with ``targets`` (per work step ``(slower, faster)`` m/s) recorded as pending."""
+    extra = dict(entry.extra)
+    extra[PENDING_KEY] = [[float(slower), float(faster)] for slower, faster in targets]
+    return replace(entry, extra=extra)
+
+
+def pending_targets(entry: SentEntry) -> list[tuple[float, float]] | None:
+    """The pending targets as ``(slower, faster)`` m/s pairs, or ``None`` when none are pending."""
+    pending = entry.extra.get(PENDING_KEY)
+    if pending is None:
+        return None
+    return [(float(slower), float(faster)) for slower, faster in pending]
+
+
+def confirm_pending(entry: SentEntry, at: str) -> SentEntry:
+    """``entry`` with its pending targets made the sent ones, pending cleared, ``last_resent_at`` = ``at``.
+
+    Raises ``ValueError`` when nothing is pending: confirming would record targets never sent.
+    """
+    pending = pending_targets(entry)
+    if pending is None:
+        raise ValueError(f"workout {entry.workout_id} has no pending targets to confirm")
+    extra = {k: v for k, v in entry.extra.items() if k != PENDING_KEY}
+    extra[LAST_RESENT_KEY] = at
+    return replace(entry, targets_mps=pending, extra=extra)
+
+
+def mark_left_alone(entry: SentEntry) -> SentEntry:
+    """``entry`` in state ``left_alone``: edited in Connect, never written again."""
+    return replace(entry, state="left_alone", extra=dict(entry.extra))
