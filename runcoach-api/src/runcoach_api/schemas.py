@@ -3078,7 +3078,8 @@ class PaceTypeRow(BaseModel):
     )
     fast_s_per_km: float | None = Field(description="The range's fast end in s/km; null on hill repeats and speed.")
     slow_s_per_km: float | None = Field(
-        description="The range's slow end in s/km; null when the row has no slow end (speed, hill repeats)."
+        description="The range's slow end in s/km; null on the rows with no slow end (recovery, easy, long run, "
+        "speed and hill repeats) and on an unavailable row."
     )
     faster_than_s_per_km: float | None = Field(
         description="On the speed row, the mile race line: run at this pace or faster; null on every other row."
@@ -3091,7 +3092,7 @@ class PaceTypeRow(BaseModel):
     )
     band_pct: int | None = Field(
         description="The band applied to the anchor, by its label: 2 at `high`, 3 at `medium`, 5 at `low`; "
-        "null on rows with no band (speed, hill repeats)."
+        "null on the rows with no band (recovery, easy, long run, speed and hill repeats) and on an unavailable row."
     )
     status: Literal["ok", "unavailable"] = Field(
         description="`unavailable` when the row's anchor is not served; the pace fields are then null."
@@ -3111,7 +3112,10 @@ class SourceRace(BaseModel):
 
     date: datetime.date = Field(description="The race's local day.")
     distance_m: float = Field(description="The race distance in metres.")
-    time_s: float = Field(description="The race's elapsed time in seconds.")
+    time_s: float = Field(
+        description="The race's duration in seconds: its timer time, else its stored duration when no timer time "
+        "is stored."
+    )
 
 
 class PaceAnchor(BaseModel):

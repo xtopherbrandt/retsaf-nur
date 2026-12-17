@@ -35,7 +35,8 @@ and last Garmin Coach's target.
 - Race pace: your active goal's target time over its distance; without a target time, the
   projected finish pace; widened by the projection's label (`low` when only the target time is
   there). With no active goal, or a goal whose race date has passed, the row reads
-  `unavailable: no active goal`.
+  `unavailable: no active goal`; an active goal with no target time and no projected finish pace
+  reads `unavailable: no race line`.
 - A missing anchor is never guessed. Without a threshold the zones are empty, the recovery, easy,
   long and tempo rows read `unavailable: no threshold pace`, and VO2max keeps its 5 km slow end
   unclamped; without a race line the VO2max and speed rows read `unavailable: no race line`. A mile
