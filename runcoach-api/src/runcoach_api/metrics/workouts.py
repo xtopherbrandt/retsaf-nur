@@ -141,7 +141,7 @@ def resolve_shape(name: str, knobs: Knobs, paces: Paces) -> Shape:
         children = (_work(knobs.rep_s, row, available), _plain("recovery", knobs.recovery_s))
         steps = (
             _plain("warmup", VO2_WARMUP_S),
-            Step("repeat", None, knobs.reps, children, None, None, None),
+            Step("work", None, knobs.reps, children, None, None, None),
             _plain("cooldown", VO2_COOLDOWN_S),
         )
     return Shape(name, status, reason, knobs, steps)
