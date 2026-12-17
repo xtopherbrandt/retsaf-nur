@@ -2,6 +2,89 @@
 
 ## Unreleased
 
+### Send a workout to the watch: `runcoach workout send`, `list` and `remove`
+
+F045: `runcoach workout send` puts a tempo or VO2max workout with today's paces on your Garmin
+calendar, so the watch guides the session at runcoach's paces. It reaches Garmin through the
+unofficial garminconnect route `runcoach sync` already uses, with sync's login (`runcoach sync
+login`), its messages and the same risk: it may break when Garmin changes its private endpoints,
+and its use is at your own risk under Garmin's terms. `runcoach workout --help` names the route and
+`runcoach sync --help` states the risk.
+
+**The two workouts and their knobs.**
+
+- `runcoach workout send tempo --date YYYY-MM-DD [--work M:SS]`: warm-up 15:00 with no target, work
+  at the tempo row of `runcoach paces` (20:00 by default, `--work` 20:00 to 40:00), cool-down 15:00
+  with no target. With the default it is named `runcoach Tempo 20:00`.
+- `runcoach workout send vo2max --date YYYY-MM-DD [--reps N] [--rep M:SS] [--recovery M:SS]`:
+  warm-up 10:00, then `--reps` (3 to 8, default 5) repeats of work at the VO2max row (`--rep` 2:00 to
+  5:00, default 3:00) and a recovery with no target (`--recovery` 50 % to 100 % of the rep, by default
+  two-thirds of it: 2:00 for 3:00), then cool-down 10:00. With the defaults it is named `runcoach VO2max 5x3:00`.
+- A knob outside its range, a date before today (your local day), or a day that already holds a
+  runcoach workout exits 2 and sends nothing; the last names the workout and says to remove it first
+  (one runcoach workout a day). A tempo or VO2max row that is unavailable prints, for example,
+  `tempo unavailable: no threshold pace` and exits 1 without opening Garmin. Race pace, speed and
+  hill workouts cannot be sent.
+
+**Nothing is written until you answer y.** The command prints the workout's steps with their paces
+and the `rests on:` line, then asks `Send to Garmin? [y/N]`; N, Enter or `--dry-run` writes nothing.
+After a y it uploads once, reads the workout back and compares every step and each end of each pace
+target (within 1 mm/s), schedules it on the day, and records it in `workouts-sent.json` beside the
+CLI config, keyed by the Garmin workout id. It ends with `Sent. It is on your Garmin calendar for
+Sat 19 Dec; sync your watch to get it.` A read-back that differs deletes the upload, schedules
+nothing, names the step that differed and exits 1. When the calendar entry cannot be confirmed after
+scheduling, it says so: `runcoach workout remove` will then delete only the workout, and the calendar
+entry may need taking off in Connect.
+
+**Errors are never retried.** An upload that fails with a timeout or a server error may still have
+reached Garmin, so runcoach looks through your workout list for one with the same name, not in the
+send record and created no earlier than the second the send began; it keeps that copy when it reads
+back as sent (scheduled and recorded as above), deletes it when it does not, and otherwise says the
+workout was not sent. A refusal (login needed, rate limited or another 4xx) creates nothing and is
+not looked for. A schedule that fails is checked on the calendar and the upload deleted when it is
+not found there, never scheduled twice; a send record that cannot be saved prints both Garmin ids and
+exits 1.
+
+**Beside a Garmin Coach workout.** When Garmin's calendar already has a workout runcoach did not send
+on that day, it prints `Note: Garmin's calendar already has "Tempo Run" on Sat 19 Dec. Both will be
+there; pick one on the watch.` and sends; the other workout is never touched.
+
+**`runcoach workout list`** prints each recorded workout's date and name, and per work step the range
+sent beside today's range. **`runcoach workout remove <date>`** asks y/N, then takes runcoach's
+workout off that day's calendar and out of your Garmin workout library and drops it from the record;
+nothing else on that day receives a call. A day with no recorded runcoach workout says so and exits 1.
+A calendar entry already gone counts as removed. A workout renamed in Connect (its name no longer
+starts with `runcoach`) is no longer runcoach's: nothing is written, and the command says to remove
+it in Connect. A remove that stops between the calendar and the library keeps the entry and exits 1;
+running it again finishes.
+
+**`GET /workouts/shapes/{name}`** (`tempo` or `vo2max`, read-only) serves the workout's step tree with
+each work step's range copied unrounded from the `GET /paces` row, the `rests on:` line, the knobs,
+`today` and `status` (`unavailable` with the row's reason when that row is). A knob out of range or a
+`date` before today is a 422 naming it; any other name is a 404. The contract gains
+`getWorkoutShape`, implemented; the change is additive and `info.version` stays `0.8.0-draft`. The
+API holds no Garmin login and writes nothing; only the CLI talks to Garmin.
+
+### `runcoach sync` re-sends moved paces
+
+F046: after its uploads and tags, `runcoach sync` re-sends each recorded runcoach workout still ahead
+whose paces moved. A workout's day is read from Garmin's calendar, so one dragged to another day in
+Connect is followed there. For each one it asks the API for today's targets with the knobs it was
+sent with and, when any end of any work step differs from what was sent by more than 1 mm/s (exactly
+1 mm/s is not moved), replaces the pace targets in place, reads them back and prints
+`Re-sent runcoach Tempo 20:00 for Sat 19 Dec: 4:10.7-4:26.2 -> <new range>; sync your watch to get
+it`. A band that only widens (tempo going from `medium` to `low`) counts as moved.
+
+What it never does: create, move, schedule, unschedule or delete a workout; touch a workout that is
+not in the send record; re-send one dated before today, or one dated today when a run stored today
+carries its name; overwrite a workout edited or renamed in Connect (it prints `runcoach Tempo 20:00
+(Sat 19 Dec) changed in Connect; not updated` and skips it on every later sync); strip or guess
+targets when today's row is unavailable or the API has no shape route (it prints `... left as sent:
+<reason>`); or retry a write within one run. A workout deleted in Connect is dropped from the record.
+A re-send that fails or reads back wrong is put back once to what was sent, prints `... re-send
+failed: <why>`, and makes sync exit 1; the next sync tries again. With no workouts sent, sync makes no
+call for this step. `runcoach sync --help` says it re-sends runcoach workouts whose paces moved.
+
 ### Today's training paces: `runcoach paces` and `GET /paces`
 
 F044: `runcoach paces` shows today's pace for each kind of workout, worked out on each read from
