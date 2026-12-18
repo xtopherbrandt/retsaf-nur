@@ -376,8 +376,8 @@ def mark_left_alone(entry: SentEntry) -> SentEntry:
 # unchanged: ``softened_at`` (ISO UTC), ``softened_knobs`` (the cut knobs) and ``softened_name``
 # (the Garmin name after the cut). The entry's own ``knobs``, ``name``, ``targets_mps`` and ``rows``
 # stay as sent: ``workout list`` reads today's range from the shape route with ``knobs``, and a cut
-# knob below send's range would answer 422 there. ``SOFTENED_AT_KEY`` is the key the re-send walk
-# refuses to write over (``resend.SOFTENED_KEY``).
+# knob below send's range would answer 422 there. ``is_softened`` is what the re-send walk reads
+# to skip a softened entry and to refuse to write over one.
 
 SOFTENED_AT_KEY = "softened_at"
 SOFTENED_KNOBS_KEY = "softened_knobs"

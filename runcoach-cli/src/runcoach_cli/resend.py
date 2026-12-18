@@ -8,7 +8,9 @@ nothing else: it never creates, moves, schedules, unschedules or deletes. An ent
 that window gets no call and no line. An update is Garmin's own copy with only the work steps'
 targets (and the anchors line) replaced. Every update is read back; a failed or wrong one is put
 back once and never retried within the run (the next sync tries again). A workout dragged to
-another day in Connect has its recorded day moved with it (no Garmin write).
+another day in Connect has its recorded day moved with it (no Garmin write). An entry ``runcoach
+ready`` softened is skipped as a non-``sent`` entry is: its recorded targets are still the uncut ones,
+so the walk would read the cut copy as edited in Connect.
 
 Today's targets come from the API's shape route with the recorded knobs (the CLI computes no pace),
 and "today" is the local day that route names.
@@ -30,6 +32,7 @@ from runcoach_cli.workouts_record import (
     SentEntry,
     change_entry,
     confirm_pending,
+    is_softened,
     mark_left_alone,
     read_record,
     set_pending,
@@ -38,8 +41,6 @@ from runcoach_cli.workouts_record import (
 # A run stored today is found among the day's sessions; one page of this size is read at a time.
 SESSIONS_PAGE = 50
 _STOPPING = (garmin.LoginNeeded, garmin.RateLimited, garmin.GarminUnreachable)
-# The ``extra`` key ``runcoach ready`` sets on an entry it softened; the walk never writes over one.
-SOFTENED_KEY = "softened_at"
 
 
 @dataclass(frozen=True)
@@ -191,7 +192,7 @@ class _Walk:
         the walk's view and is never written whole."""
 
         def change(current: SentEntry | None) -> SentEntry | None:
-            if current is None or current.state != start.state or SOFTENED_KEY in current.extra:
+            if current is None or current.state != start.state or is_softened(current):
                 raise _LeftAsItIs(
                     f"{start.name} ({_day_text(start.day)}) changed by another runcoach command; left as it is"
                 )
@@ -352,7 +353,10 @@ def resend_all(client: GarminWorkoutClient, api_url: str) -> ResendReport:
     try:
         for workout_id in sorted(entries):
             entry = entries[workout_id]
-            if entry.state != "sent":
+            # F047 AC-14: a softened entry gets no shape read, no Garmin call and no line. Its
+            # recorded targets are the uncut ones, so the walk would read the cut copy as edited
+            # in Connect and mark it left alone.
+            if entry.state != "sent" or is_softened(entry):
                 continue
             try:
                 walk.entry(entry)
