@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
 
+from runcoach_cli.commands.sessions import _printable
 from runcoach_cli.garmin import GarminError, GarminWorkoutClient
 from runcoach_cli.garmin_workout import difference, to_garmin, work_targets
 from runcoach_cli.workouts_record import SentEntry, read_record, write_record
@@ -51,7 +52,7 @@ def clash_note(client: GarminWorkoutClient, day: date, recorded: Collection[int]
     others = [i for i in _workout_items(items, day) if i.get("workoutId") not in recorded]
     if not others:
         return None
-    names = " and ".join(f'"{i.get("title") or "a workout"}"' for i in others)
+    names = " and ".join(f'"{_printable(str(i.get("title") or "a workout"))}"' for i in others)
     return (
         f"Note: Garmin's calendar already has {names} on {_day_text(day)}. "
         "Both will be there; pick one on the watch."
@@ -75,7 +76,7 @@ def _undo_upload(client: GarminWorkoutClient, workout_id: int) -> str:
     try:
         client.delete_workout(workout_id)
     except GarminError as exc:
-        return f"It could not be deleted ({exc}); delete Garmin workout {workout_id} in Connect."
+        return f"It could not be deleted ({_printable(str(exc))}); delete Garmin workout {workout_id} in Connect."
     return f"The uploaded workout {workout_id} was deleted."
 
 
@@ -114,7 +115,7 @@ def _finish(
         on_calendar, schedule_id = _schedule_id(client, workout_id, day)
         if not on_calendar:
             seen = "it is not on the calendar" if on_calendar is False else "the calendar could not be read"
-            line = f"Scheduling {name} for {when} failed ({exc}); {seen}. {_undo_upload(client, workout_id)}"
+            line = f"Scheduling {name} for {when} failed ({_printable(str(exc))}); {seen}. {_undo_upload(client, workout_id)}"
             return SendResult(False, [line], workout_id, None)
     else:
         # AC-6: the schedule id comes from the month read, matched on the workout id.
@@ -173,21 +174,22 @@ def send(
 ) -> SendResult:
     """Upload the workout ``body`` maps to once, read it back, then schedule and record it.
 
-    A ``GarminError`` from the upload propagates unchanged and nothing is recorded.
+    A ``GarminError`` from the upload propagates unchanged and nothing is recorded. A 2xx reply
+    with no workout id (``{}``, or not a dict) raises a ``GarminError`` too, so the caller looks for
+    what landed as it does after a timeout (rule 4), never re-posting.
     """
     garmin_json = to_garmin(body)
     created = client.upload_workout(garmin_json)
-    workout_id = _int_or_none(created.get("workoutId"))
+    workout_id = _int_or_none(created.get("workoutId")) if isinstance(created, dict) else None
     if workout_id is None:
-        line = f"Garmin did not return a workout id for {garmin_json['workoutName']}; it was not scheduled."
-        return SendResult(False, [line], None, None)
+        raise GarminError(f"Garmin's upload reply held no workout id for {garmin_json['workoutName']}")
 
     # AC-7: a read-back that differs is undone; nothing is scheduled or recorded.
     try:
         read = client.get_workout(workout_id)
         differs = difference(garmin_json, read)
     except GarminError as exc:
-        differs = f"it could not be read back ({exc})"
+        differs = f"it could not be read back ({_printable(str(exc))})"
     if differs is not None:
         line = (
             f"Garmin's copy of {garmin_json['workoutName']} differs from what was sent: {differs}. "

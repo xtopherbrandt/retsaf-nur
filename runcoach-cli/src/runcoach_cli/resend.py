@@ -4,9 +4,11 @@ The walk follows project rule ``project-garmin-writes`` (rule 3): it only replac
 of a workout that is in the send record, still bears its recorded ``runcoach`` name, is on Garmin's
 calendar (this month or next) today or later in the athlete's timezone, was not run today, and that
 nobody edited in Connect. It calls ``get_workout``, ``scheduled`` and ``update_workout`` and
-nothing else: it never creates, moves, schedules, unschedules or deletes. Every update is read
-back; a failed or wrong one is put back once and never retried within the run (the next sync tries
-again).
+nothing else: it never creates, moves, schedules, unschedules or deletes. An entry recorded outside
+that window gets no call and no line. An update is Garmin's own copy with only the work steps'
+targets (and the anchors line) replaced. Every update is read back; a failed or wrong one is put
+back once and never retried within the run (the next sync tries again). A workout dragged to
+another day in Connect has its recorded day moved with it (no Garmin write).
 
 Today's targets come from the API's shape route with the recorded knobs (the CLI computes no pace),
 and "today" is the local day that route names.
@@ -73,6 +75,13 @@ def _detail(resp: httpx.Response) -> str:
     except (ValueError, AttributeError):
         detail = None
     return str(detail) if detail is not None else resp.text[:200]
+
+
+def _window(today: date) -> tuple[date, date]:
+    """The calendar window the walk reads: the first of this month, and the first of the month
+    after next (exclusive)."""
+    month = today.month + 2
+    return date(today.year, today.month, 1), date(today.year + (month - 1) // 12, (month - 1) % 12 + 1, 1)
 
 
 class _Walk:
@@ -189,6 +198,12 @@ class _Walk:
             self.lines.append(f"{entry.name} ({_day_text(entry.day)}) left as sent: {reason}")
             return
         today = date.fromisoformat(body["today"])
+        first, after_next = _window(today)
+        if not first <= entry.day < after_next:
+            # Rule 3 / AC-6: before this month it is past; after next month it is not yet on the
+            # calendar the walk reads, and is walked once its month comes into the window. Neither
+            # gets a Garmin call or a line.
+            return
         day = self.scheduled_day(entry, today)
         if day is None:
             # Rule 3: on neither month's calendar, so not shown to be upcoming: left as sent. A
@@ -197,6 +212,12 @@ class _Walk:
             if self.read_copy(entry, recorded_label) is not None:
                 self.lines.append(f"{recorded_label} not found on Garmin's calendar; left as sent")
             return
+        if day != entry.day:
+            # AC-6: the record follows a drag in Connect (no Garmin write), so `workout send <day>`'s
+            # one-per-day check and `workout remove <day>` act on the day the workout is on.
+            entry = replace(entry, day=day)
+            self.entries[entry.workout_id] = entry
+            self.save()
         label = f"{entry.name} ({_day_text(day)})"
         # AC-6: a past workout, or one run today under its name, receives no call.
         if day < today:
@@ -220,7 +241,6 @@ class _Walk:
         except (ValueError, KeyError, TypeError) as exc:
             self.lines.append(f"{label} left as sent: the shape does not match the record ({exc})")
             return
-        recorded["description"] = entry.anchors_line
         pending = entry.extra.get("pending_targets")
         try:
             pending_json = None if pending is None else with_targets(today_json, [tuple(p) for p in pending])
@@ -244,6 +264,13 @@ class _Walk:
         if not moved(entry.targets_mps, new) and state == "sent":
             return
 
+        # Rule 3: only the work steps' targets are replaced, in Garmin's own copy, so anything the
+        # compare does not read (a step note added in Connect) is kept; the description carries
+        # today's anchors line (AC-2). A restore puts the recorded targets back into the same copy.
+        update = with_targets(copy, new)
+        update["description"] = str(body["anchors_line"])
+        restore = with_targets(copy, entry.targets_mps)
+
         # AC-2: pending first, then the in-place update, then the read-back.
         entry = set_pending(entry, new)
         self.entries[entry.workout_id] = entry
@@ -251,14 +278,14 @@ class _Walk:
         why: str | None
         stop: GarminError | None = None
         try:
-            self.client.update_workout(entry.workout_id, today_json)
+            self.client.update_workout(entry.workout_id, update)
         except GarminError as exc:
             why = str(exc) or type(exc).__name__
             if isinstance(exc, _STOPPING):
                 stop = exc
         else:
             try:
-                why = difference(today_json, self.client.get_workout(entry.workout_id))
+                why = difference(update, self.client.get_workout(entry.workout_id))
                 if why is not None:
                     why = f"Garmin's copy differs: {why}"
             except GarminError as exc:
@@ -269,7 +296,7 @@ class _Walk:
             # AC-8: put the recorded version back once; pending stays for the next sync.
             self.failed = True
             try:
-                self.client.update_workout(entry.workout_id, recorded)
+                self.client.update_workout(entry.workout_id, restore)
             except GarminError as exc:
                 why = f"{why}; putting the sent version back also failed ({exc})"
             self.lines.append(f"{label} re-send failed: {why}")

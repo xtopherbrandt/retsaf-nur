@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from runcoach_cli.commands.sessions import _printable
 from runcoach_cli.garmin import GarminError, GarminWorkoutClient, NotFound
 from runcoach_cli.workouts_record import SentEntry, mark_left_alone, on_day, write_record
 
@@ -48,13 +49,13 @@ def remove(
     except NotFound:
         gone = True
     except GarminError as exc:
-        return False, [f"Could not remove {entry.name} on {label}: {exc}. Nothing was changed."]
+        return False, [f"Could not remove {entry.name} on {label}: {_printable(str(exc))}. Nothing was changed."]
     else:
         if not name.startswith("runcoach"):
             entries[entry.workout_id] = mark_left_alone(entry)
             write_record(entries)
             line = (
-                f"{entry.name} on {label} was changed in Connect (it is now named \"{name}\"), so "
+                f"{entry.name} on {label} was changed in Connect (it is now named \"{_printable(name)}\"), so "
                 "runcoach leaves it alone; remove it there. Nothing was changed."
             )
             return False, [line]
@@ -65,7 +66,7 @@ def remove(
         except NotFound:
             pass  # AC-11/AC-13: already off the calendar; the day must not stay stuck
         except GarminError as exc:
-            return False, [f"Could not remove {entry.name} on {label}: {exc}. Nothing was changed."]
+            return False, [f"Could not remove {entry.name} on {label}: {_printable(str(exc))}. Nothing was changed."]
     entry.state = "remove_partial"
     write_record(entries)
 
@@ -77,7 +78,7 @@ def remove(
     except GarminError as exc:
         # AC-13: a part-done remove keeps the entry with its state
         line = (
-            f"Could not remove {entry.name} on {label}: {exc}. It is off the calendar but still "
+            f"Could not remove {entry.name} on {label}: {_printable(str(exc))}. It is off the calendar but still "
             f"in the Garmin workout library (id {entry.workout_id}); run "
             f"`runcoach workout remove {day.isoformat()}` again to finish."
         )

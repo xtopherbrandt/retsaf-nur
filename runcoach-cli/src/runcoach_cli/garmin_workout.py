@@ -143,6 +143,11 @@ def _num_differs(a: Any, b: Any) -> bool:
     return round(abs(float(a) - float(b)), 6) > READBACK_TOLERANCE_MPS
 
 
+def _secondary_type(step: dict[str, Any]) -> Any:
+    type_id = (step.get("secondaryTargetType") or {}).get("workoutTargetTypeId")
+    return None if type_id == _NO_TARGET["workoutTargetTypeId"] else type_id
+
+
 def difference(sent: dict[str, Any], read: dict[str, Any]) -> str | None:
     """None, or a sentence naming the first differing step, each value as ``<read back> vs <sent>``."""
     a, b = _flat(sent), _flat(read)
@@ -154,6 +159,10 @@ def difference(sent: dict[str, Any], read: dict[str, Any]) -> str | None:
         st_r = (r.get("stepType") or {}).get("stepTypeId")
         if st_s != st_r:
             return f"{label}: stepType {st_r} vs {st_s}"
+        ec_s = (s.get("endCondition") or {}).get("conditionTypeId")
+        ec_r = (r.get("endCondition") or {}).get("conditionTypeId")
+        if ec_s != ec_r:
+            return f"{label}: endCondition {ec_r} vs {ec_s}"
         ev_s, ev_r = s.get("endConditionValue"), r.get("endConditionValue")
         if (ev_s is None) != (ev_r is None) or (ev_s is not None and float(ev_s) != float(ev_r)):
             return f"{label}: endConditionValue {ev_r} vs {ev_s}"
@@ -162,6 +171,14 @@ def difference(sent: dict[str, Any], read: dict[str, Any]) -> str | None:
         if tt_s != tt_r:
             return f"{label}: targetType {tt_r} vs {tt_s}"
         for key in ("targetValueOne", "targetValueTwo"):
+            if _num_differs(s.get(key), r.get(key)):
+                return f"{label}: {key} {r.get(key)} vs {s.get(key)}"
+        # A secondary target (a heart-rate zone added in Connect) is an edit; absent, null and
+        # no.target (1) all mean none.
+        st2_s, st2_r = _secondary_type(s), _secondary_type(r)
+        if st2_s != st2_r:
+            return f"{label}: secondaryTargetType {st2_r} vs {st2_s}"
+        for key in ("secondaryTargetValueOne", "secondaryTargetValueTwo"):
             if _num_differs(s.get(key), r.get(key)):
                 return f"{label}: {key} {r.get(key)} vs {s.get(key)}"
     return None
