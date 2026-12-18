@@ -1,5 +1,82 @@
 # Changelog
 
+## 2026-12-18 — Sprint 036: Morning readiness check, and the send-record fixes
+
+### How ready are you today: `runcoach ready`
+
+F047: `runcoach ready [--day YYYY-MM-DD]` (default: your local today) judges the day GREEN, AMBER or
+RED, says why, and when today's workout is one runcoach sent offers a softened copy or its removal.
+It exits 0 for every verdict.
+
+**It fetches first.** Before the first question it fetches from Garmin as `runcoach sync` does, so
+the verdict reads last night's HRV and this morning's resting HR. A fetch that fails prints `Could
+not fetch from Garmin` and why; the check then judges the stored data and dates each signal line,
+for example `(as of Wed 16 Dec)`.
+
+**Five questions, each skippable.** Fatigue, sleep, soreness, stress and mood on a 1-5 scale (1 =
+best); Enter skips an item and an answer outside 1-5 asks the same item again. The answers are
+stored for your local day; running it again that day asks again and replaces them, except that
+skipping all five keeps the earlier answers and prints `kept this morning's answers`.
+
+**Four signals, one line each.**
+
+- `HRV:` the overnight HRV verdict (normal, suppressed, or unavailable with its cause).
+- `resting HR:` today's Garmin resting HR against the mean of the 28 days before. It reads elevated
+  when it is at least max(2 SD, 3 bpm) above that mean today and on one of the two days before, and
+  `not enough days` with fewer than 14 of those 28.
+- `recent hard sessions:` the last run whose HR load is 60 or more, its load, and whether its
+  recovery time has passed: 48 h from its end, 72 h at an HR load of 90 or more. On the athlete's
+  runs that is 18 of 65 runs in the last 120 days, 7 of them at 90 or more.
+- `how you feel:` counts only once 28 days of the last 42 have an answer; until then it reads `how
+  you feel: N of 28 days collected, not counted yet` and plays no part in the verdict. After that,
+  each item is compared with your own last 42 days, and an item 1.5 z or more worse than usual
+  counts as worse.
+
+**The verdict.** RED when the HRV side is degraded (HRV suppressed, or HRV unavailable with resting
+HR elevated) and 2 or more feel items are worse. AMBER when not red and HRV is suppressed, resting HR
+is elevated, 2 or more feel items are worse, or a hard session's recovery time has not passed and
+today's workout is hard; the line names which fired. Otherwise GREEN with `Go as planned`: nothing is
+offered or sent, and green never makes a day harder. With HRV unavailable the verdict never reads
+GREEN on a day where resting HR is elevated or one feel item is worse. Over the athlete's last 120
+days, with no feel answers and no recovery signal, the check gave 99 GREEN, 21 AMBER and 0 RED.
+
+**What it offers, and only on a y.**
+
+- AMBER on a runcoach workout: it prints the softened workout, about 40% less work with paces
+  unchanged (tempo work time x0.6 rounded down to the minute, so 20:00 becomes 12:00; VO2max reps
+  x0.6 rounded down, at least 2, even below `workout send`'s knob ranges), and asks `Send the
+  softened version to Garmin? [y/N]`. On a y it changes Garmin's own copy in place (same workout,
+  same day), reads it back, and marks the send record entry softened; a read-back that differs puts
+  the workout back.
+- RED on a runcoach workout: `Run easy or rest today` and `Remove today's workout from Garmin?
+  [y/N]`; a y removes it as `runcoach workout remove` does.
+- A Garmin Coach session, or nothing scheduled: advice only (amber: `cut the work by about 40% or
+  drop one intensity`; red: `run easy or rest`), never a Garmin write. A Garmin Coach session counts
+  as hard unless its name contains Easy, Recovery or Stride.
+- Garmin's calendar cannot be read: the verdict and reasons still print, the workout line reads
+  `today's workout unknown (Garmin: <reason>)`, and nothing is offered.
+
+Any answer but y writes nothing (`nothing sent`).
+
+**Sync leaves a softened workout alone.** `runcoach sync`'s re-send makes no Garmin call for a
+workout softened by `runcoach ready` and prints no changed-in-Connect line for it.
+
+### Fixes
+
+- **A workout renamed in Connect no longer holds its day.** Such a workout is no longer runcoach's:
+  `runcoach workout send` now sends on its day (the clash note names it like any other workout
+  runcoach did not send), and `runcoach workout remove` on that day prints `No runcoach workout on
+  <day>.` without opening Garmin. `runcoach workout list` still shows it.
+- **Remove, sync and send change the send record one at a time.** Each now re-reads and writes only
+  its own entry under a lock file beside the record (`workouts-sent.json.lock`), so one command no
+  longer reverts what another changed meanwhile. A second command waits up to 10 s, then stops with
+  a message that the send record is in use by another runcoach command; try again. A lock left by a
+  command that died (older than 60 s, or on Linux and macOS its process gone) is taken over, and two
+  commands that find the same stale lock never both hold it. `runcoach workout remove` reads the
+  record again after your y; when the entry changed while the prompt waited it says so and exits 1
+  without a Garmin call. Sync's re-send leaves an entry another command changed meanwhile as it is
+  (`... changed by another runcoach command; left as it is`) and makes no Garmin write for it.
+
 ## 2026-12-17 through 2026-12-18 — Sprints 034–035: Today's paces, send a workout to the watch, re-send moved paces
 
 ### Send a workout to the watch: `runcoach workout send`, `list` and `remove`

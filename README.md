@@ -30,3 +30,6 @@ the options):
 - `runcoach workout send <tempo|vo2max> --date YYYY-MM-DD` puts a workout with today's paces on the
   Garmin calendar after you answer y; `runcoach workout list` shows what runcoach sent;
   `runcoach workout remove <date>` takes runcoach's own workout off that day.
+- `runcoach ready` asks five how-you-feel questions, reads HRV, resting HR and recent hard sessions,
+  and judges today GREEN, AMBER or RED; on amber or red it offers to soften or remove runcoach's own
+  workout for today after you answer y.
