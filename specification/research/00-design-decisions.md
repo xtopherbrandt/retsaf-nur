@@ -388,7 +388,7 @@ Not: the derivations behind a default, which the mechanism docs hold (DOC-04).
 Pinned: none
 
 **DOC-08.** Every spec-introduced register row MUST name its research basis, or say it is a pure engineering default, and MUST ship with graceful degradation.
-Scope: the spec-introduced rows of the Part 3 register, REG-10 to REG-15, REG-17 and REG-18, the rules split off them, REG-25, REG-26 and REG-28 to REG-30, and REG-31 to REG-37, the threshold-pace, endurance-exponent, goal-projection, critical-speed, course, pace-range and pace-anchor constants.
+Scope: the spec-introduced rows of the Part 3 register, REG-10 to REG-15, REG-17 and REG-18, the rules split off them, REG-25, REG-26 and REG-28 to REG-30, and REG-31 to REG-43, the threshold-pace, endurance-exponent, goal-projection, critical-speed, course, pace-range, pace-anchor and readiness constants.
 Not: a row ratified from the cited research, which DOC-18 governs.
 Pinned: none
 
@@ -397,7 +397,7 @@ Scope: every rule that research/00 names as a design invariant.
 Not: a heuristic default, which DOC-06 governs.
 Pinned: none
 
-**DOC-18.** Register rows MUST be ratified from the cited research, except the §3.1–§3.4 resolutions and the spec-introduced rows REG-10 to REG-15, REG-17 and REG-18 and the rules split off them, REG-25, REG-26 and REG-28 to REG-30, whose batches were ratified as H-04 and H-05 record, REG-31, as H-42 to H-44 and H-52 record, and REG-32 to REG-37, as H-45 to H-51 and H-53 record.
+**DOC-18.** Register rows MUST be ratified from the cited research, except the §3.1–§3.4 resolutions and the spec-introduced rows REG-10 to REG-15, REG-17 and REG-18 and the rules split off them, REG-25, REG-26 and REG-28 to REG-30, whose batches were ratified as H-04 and H-05 record, REG-31, as H-42 to H-44 and H-52 record, and REG-32 to REG-43, as H-45 to H-51, H-53 and H-54 record.
 Scope: every row of the Part 3 register.
 Not: a row's tuning per athlete, which IND-01 governs.
 Pinned: none
@@ -665,6 +665,42 @@ Scope: the VO2max and speed rows served on each read; the race line is REG-33's 
 Not: critical speed for either row, not read while it is slower than threshold pace or below `medium`, the race line serving whatever it reads, nor CS + D′ at a rep's length; vVO2max, which IDEA-215 holds open; a width on the speed row; and a guessed pace, the mile and the clamp being pure engineering defaults.
 Pinned: none
 Why: research/04 section 3 sets VO2max reps at about 3K to 5K pace, speed reps faster than VO2max pace and strides at mile to 3K effort; with no vVO2max served the race line stands in, and the clamp keeps the rows from overlapping, the athlete's engineering defaults (H-53); a missing race line or threshold degrades as Scope says, never to a guessed pace.
+
+**REG-38.** The day-of readiness gate MUST read RED when the HRV axis is degraded, the HRV verdict being `hrv_suppressed` or `hrv_unavailable` with resting HR elevated under REG-40, and 2 or more wellness items each read 1.5 z or more worse than the athlete's own baseline under REG-41.
+Scope: `runcoach ready` and `GET /readiness`, judging one local day of the athlete; the injury-risk verdict and hard flags of spec/06 section 6.4 are out, no pain input being served, so RED comes from HRV, resting HR and the wellness items only.
+Not: a single wellness item or a single degraded axis, which REG-39 reads; an absolute cutoff on any input; a RED that reschedules the displaced session, which needs the weekly plan; a write to Garmin, which REG-43 governs.
+Pinned: none
+Why: spec/06 section 6.2.4's default fusion, red when HRV is below the HRV SWC band and 2 or more wellness items are 1.5 z or more below baseline (research/05 section 2.4); the athlete ruled that E007 starts with this daily gate alone (H-54).
+
+**REG-39.** When REG-38 does not read RED, the gate MUST read AMBER when HRV is `hrv_suppressed`, resting HR is elevated under REG-40, 2 or more wellness items read worse under REG-41, 1 or more while HRV is `hrv_unavailable`, or REG-42's recovery time has not run out and today's workout is hard, naming each that fired, and MUST read GREEN otherwise.
+Scope: every day REG-38 judges; GREEN permits today's planned workout as written and changes nothing; an `hrv_unavailable` verdict counts for any of its six causes, the cause shown beside the verdict; with fewer than 28 answered days the wellness items play no part (REG-41).
+Not: GREEN making an easy day hard (PRIN-13); the HRV SWC band or the 7-day mean read back out of an `hrv_unavailable` response into a weaker verdict; a single elevated resting-HR morning, which REG-40 does not count.
+Pinned: none
+Why: spec/06 section 6.2.4 reads amber when either the HRV axis or the wellness axis is degraded but not both, lets the subjective axis veto on its own (Saw et al., research/03 section 1), and resolves an HRV-blind day toward amber; section 6.7 forbids up-regulation; the athlete's rulings (H-54).
+
+**REG-40.** Resting HR MUST read elevated when the day's Garmin resting HR is at least max(2 SD, 3 bpm) above the mean of the 28 days before it, on the judged day and on at least 1 of the 2 days before it, each day judged against its own 28 days, and MUST read `not enough days` when fewer than 14 of the judged day's 28 hold a figure.
+Scope: F036's `daily_resting_hr`, one figure per local day as Garmin reports it, the first decision to read it; SD is the sample SD of those days' figures; read by REG-38 and REG-39 and shown on `runcoach ready`'s resting HR line.
+Not: a single elevated morning (PRIN-06, PRIN-18); Garmin's 7-day average resting HR; an absolute cutoff in bpm.
+Pinned: none
+Why: spec/03 section 3.7.4's baseline-normalised resting-HR deviation, read as a trend because the gate reads trends, not single readings (spec/06 section 6.2.4); the 3 bpm floor and the 1-of-2 trend are the athlete's ruling (H-54); on the athlete's last 120 days the trend fires on 1 of 119 judged days, the 11 September one.
+
+**REG-41.** A wellness item, fatigue, sleep, soreness, stress or mood answered from 1 to 5 with 1 best, MUST count only once 28 or more of the 42 local days before today hold an answer to any item, and then MUST read worse when today's answer is 1.5 z or more above that item's mean over the answers of those 42 days.
+Scope: the athlete's own answers stored per local day, today's excluded from the baseline; the z-score uses the sample SD of that item's answers; read by REG-38 and REG-39, and shown as days collected while fewer than 28.
+Not: a population norm; an item with no spread, which never reads worse; sleep duration, sleep quality or an illness flag, which are not asked.
+Pinned: none
+Why: spec/06 section 6.2.4 z-scores the five-item wellness self-report against the athlete's own 28 to 42 day rolling baseline (research/03 sections 3.3 and 4.4); the 28-of-42 count, today's exclusion and the no-spread rule are the athlete's rulings (H-54).
+
+**REG-42.** A running session MUST count hard when its HR load, the area under its HR curve served as `session_loads.load_value`, is 60 or more, with a recovery time of 48 h from the session's end, or 72 h when the load is 90 or more, and the gate MUST read the latest recovery end over the hard sessions ended before the judged moment.
+Scope: running sessions with a load, a null load never hard; today's workout counts hard when it is a runcoach Tempo or VO2max, or any other workout whose name holds none of Easy, Recovery or Stride, case-insensitive, so Garmin Coach's Stride Repeats is easy; with Garmin unreachable today's workout is unknown and this axis does not fire.
+Not: a name-based class of past sessions, such as threshold, VO2max or long; Garmin's recovery advisor; a recovery time that makes an easy workout AMBER.
+Pinned: none
+Why: spec/06 section 6.2.4 input 4 and spec/03 section 3.5.5 attach a recovery clock to each executed session; the athlete ruled it by HR load (H-54); on the athlete's running sessions from 20 August to 18 December 2026 the lines make 18 of 65 runs hard, 7 of them 72 h.
+
+**REG-43.** On AMBER a runcoach workout MUST be offered softened, tempo work time x0.6 rounded down to the minute and VO2max reps x0.6 rounded down with at least 2, paces unchanged, even below send's knob ranges, and on RED its removal, each written to Garmin only on the athlete's `y`.
+Scope: today's workout on the Garmin calendar that runcoach sent, told by its runcoach name prefix; the softened copy replaces Garmin's own copy in place, is read back and is marked in the send record, and sync's re-send leaves a softened workout alone; any other workout, or none, gets advice text only.
+Not: a Garmin Coach or athlete-made workout; a write without the athlete's `y`; a harder or longer workout.
+Pinned: none
+Why: spec/06 section 6.2.4's amber reduces the session while keeping its intent and its red swaps to easy or rest; the 40 % cut even below send's ranges, the attended write and the advice for other workouts are the athlete's rulings (H-54).
 
 **HRV-07.** The HRV trend MUST compare the 7-day mean of ln rMSSD over the judged week against the smallest-worthwhile-change (SWC) band, centred on the baseline mean with half-width `max(0.5 · SD(ln rMSSD), 0.01)`, where SD is the sample (n−1) standard deviation of the athlete's own baseline ln rMSSD.
 Scope: every per-tier dataset's SWC band, as `build_band` builds it.
