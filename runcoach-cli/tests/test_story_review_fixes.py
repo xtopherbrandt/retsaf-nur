@@ -439,6 +439,8 @@ def test_garmin_text_printed_without_control_characters(cli, fake_garmin_workout
     assert "\x1b" not in "".join(lines) and "My?]0;tempo" in lines[0], lines
 
     failing = fake_garmin_workouts(workouts=_library(), edit_on_read={1001: _raise_on_read_escape})
+    # A fresh runcoach entry: the remove above marked 1001 left_alone, which no longer holds the day.
+    _send_record_entry()
     _done, lines = remove(failing, SEND_DAY)
     assert "\x1b" not in "".join(lines) and "reset?[0m" in lines[0], lines
 

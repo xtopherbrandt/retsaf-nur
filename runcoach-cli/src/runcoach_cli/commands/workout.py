@@ -257,7 +257,9 @@ def send(
         return
 
     client = _open_garmin()
-    recorded = set(entries)
+    # AC-9: a left_alone workout (renamed in Connect) is not runcoach's, so the clash note names it
+    # and the upload recovery may consider it like any workout runcoach did not send.
+    recorded = {workout_id for workout_id, entry in entries.items() if entry.state != "left_alone"}
     try:
         note = clash_note(client, day, recorded)
     except garmin.GarminError as exc:

@@ -303,10 +303,15 @@ def change_entry(workout_id: int, change: Callable[[SentEntry | None], SentEntry
 
 
 def on_day(entries: dict[int, SentEntry], day: date) -> SentEntry | None:
-    """The recorded workout on the local ``day`` (lowest workout id if several), else ``None``."""
+    """The recorded runcoach workout on the local ``day`` (lowest workout id if several), else ``None``.
+
+    A ``left_alone`` entry is skipped: it was renamed in Connect, so it is no longer runcoach's
+    (project-garmin-writes rule 1) and does not hold its day for a send or a remove.
+    """
     for workout_id in sorted(entries):
-        if entries[workout_id].day == day:
-            return entries[workout_id]
+        entry = entries[workout_id]
+        if entry.day == day and entry.state != "left_alone":
+            return entry
     return None
 
 
