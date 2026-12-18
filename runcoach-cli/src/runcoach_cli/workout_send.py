@@ -17,7 +17,7 @@ from typing import Any
 from runcoach_cli.commands.sessions import _printable
 from runcoach_cli.garmin import GarminError, GarminWorkoutClient
 from runcoach_cli.garmin_workout import difference, to_garmin, work_targets
-from runcoach_cli.workouts_record import SentEntry, read_record, write_record
+from runcoach_cli.workouts_record import SentEntry, change_entry
 
 
 @dataclass(frozen=True)
@@ -135,9 +135,9 @@ def _finish(
         state="sent",
     )
     try:
-        entries = read_record()
-        entries[workout_id] = entry
-        write_record(entries)
+        # Only this entry is written, under the record's lock: an entry another runcoach command
+        # changed while this send uploaded is kept as it left it.
+        change_entry(workout_id, lambda _current: entry)
     except OSError as exc:
         # AC-13: the record write failed; name both Garmin ids so the athlete can find them.
         line = (

@@ -334,7 +334,7 @@ def _raise_on_read(served: dict[str, Any]) -> None:
 def test_ac13_remove_error_changes_nothing(fake_garmin_workouts, where: str) -> None:
     # AC-13: the read or the unschedule fails with an error other than not found: nothing was
     # changed, the entry is unchanged.
-    entries = _send_record_entry()
+    _send_record_entry()
     if where == "get_workout":
         fake = fake_garmin_workouts(
             workouts=_library(), calendar=_calendar(), edit_on_read={1001: _raise_on_read}, allow_writes=False
@@ -346,7 +346,7 @@ def test_ac13_remove_error_changes_nothing(fake_garmin_workouts, where: str) -> 
             unschedule_error=garmin.GarminUnreachable("connection reset"),
         )
 
-    done, lines = remove(fake, entries, SEND_DAY)
+    done, lines = remove(fake, SEND_DAY)
 
     assert done is False, lines
     assert len(lines) == 1 and "Nothing was changed" in lines[0], lines
@@ -359,10 +359,10 @@ def test_ac13_remove_error_changes_nothing(fake_garmin_workouts, where: str) -> 
 def test_ac13_remove_again_finishes_a_partial_remove(fake_garmin_workouts) -> None:
     # AC-13: the entry is remove_partial (off the calendar, still in the library): remove again
     # deletes the workout without another unschedule and drops the entry.
-    entries = _send_record_entry("remove_partial")
+    _send_record_entry("remove_partial")
     fake = fake_garmin_workouts(workouts=_library())
 
-    done, lines = remove(fake, entries, SEND_DAY)
+    done, lines = remove(fake, SEND_DAY)
 
     assert done is True, lines
     assert fake.named("unschedule") == [], fake.calls
@@ -433,13 +433,13 @@ def test_garmin_text_printed_without_control_characters(cli, fake_garmin_workout
     assert '"Coach?[2J run"' in sent.output, sent.output
     assert "bad?[31m gateway" in sent.output, sent.output
 
-    entries = _send_record_entry()
+    _send_record_entry()
     renamed = fake_garmin_workouts(workouts=_library("My\x1b]0;tempo"), allow_writes=False)
-    _done, lines = remove(renamed, entries, SEND_DAY)
+    _done, lines = remove(renamed, SEND_DAY)
     assert "\x1b" not in "".join(lines) and "My?]0;tempo" in lines[0], lines
 
     failing = fake_garmin_workouts(workouts=_library(), edit_on_read={1001: _raise_on_read_escape})
-    _done, lines = remove(failing, workouts_record.read_record(), SEND_DAY)
+    _done, lines = remove(failing, SEND_DAY)
     assert "\x1b" not in "".join(lines) and "reset?[0m" in lines[0], lines
 
 

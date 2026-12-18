@@ -34,6 +34,7 @@ from runcoach_cli.commands.sessions import _printable, _write_utf8
 from runcoach_cli.garmin_workout import to_garmin, workout_name
 from runcoach_cli.workout_landed import recover_upload
 from runcoach_cli.workout_remove import _label as day_label
+from runcoach_cli.workout_remove import changed_line
 from runcoach_cli.workout_remove import remove as remove_workout
 from runcoach_cli.workout_send import SendResult, clash_note, finish
 from runcoach_cli.workout_send import send as send_workout
@@ -350,9 +351,13 @@ def remove(date: str = typer.Argument(..., help="The day, YYYY-MM-DD.")) -> None
     if not _ask("Remove from Garmin?"):
         _write_utf8("Nothing removed.")
         return
+    # The prompt may have waited a long time: another runcoach command (a sync's re-send, say) may
+    # have changed or dropped the entry meanwhile, so it is read again before Garmin is opened.
+    if workouts_record.on_day(_read_record(), day) != entry:
+        raise _fail(changed_line(entry, day))
     client = _open_garmin()
     try:
-        done, lines = remove_workout(client, entries, day)  # AC-11, AC-13
+        done, lines = remove_workout(client, day)  # AC-11, AC-13
     except workouts_record.RecordError as exc:
         raise _fail(str(exc)) from None
     _print(lines)

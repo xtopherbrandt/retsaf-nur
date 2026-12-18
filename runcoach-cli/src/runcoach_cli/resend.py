@@ -28,16 +28,18 @@ from runcoach_cli.garmin_workout import difference, to_garmin, with_targets, wor
 from runcoach_cli.resend_rules import copy_state, moved, range_text
 from runcoach_cli.workouts_record import (
     SentEntry,
+    change_entry,
     confirm_pending,
     mark_left_alone,
     read_record,
     set_pending,
-    write_record,
 )
 
 # A run stored today is found among the day's sessions; one page of this size is read at a time.
 SESSIONS_PAGE = 50
 _STOPPING = (garmin.LoginNeeded, garmin.RateLimited, garmin.GarminUnreachable)
+# The ``extra`` key ``runcoach ready`` sets on an entry it softened; the walk never writes over one.
+SOFTENED_KEY = "softened_at"
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,14 @@ class ResendReport:
 
     lines: list[str]
     failed: bool
+
+
+class _LeftAsItIs(Exception):
+    """Ends one entry: another runcoach command changed it on disk while the walk worked on it."""
+
+    def __init__(self, line: str) -> None:
+        super().__init__(line)
+        self.line = line
 
 
 class _Stop(Exception):
@@ -173,25 +183,38 @@ class _Walk:
 
     # -- one entry ----------------------------------------------------------------------------
 
-    def save(self) -> None:
+    def save(self, workout_id: int, entry: SentEntry | None, start: SentEntry) -> None:
+        """Compare-and-set one entry: write ``entry`` (``None`` drops it) only while the entry on disk
+        still matches the walk's starting view ``start``: present, the same ``state``, and not
+        softened. Otherwise what is on disk is kept unchanged and ``_LeftAsItIs`` ends this entry,
+        before any further Garmin call for it. Only this entry is written; ``self.entries`` stays
+        the walk's view and is never written whole."""
+
+        def change(current: SentEntry | None) -> SentEntry | None:
+            if current is None or current.state != start.state or SOFTENED_KEY in current.extra:
+                raise _LeftAsItIs(
+                    f"{start.name} ({_day_text(start.day)}) changed by another runcoach command; left as it is"
+                )
+            return entry
+
         try:
-            write_record(self.entries)
+            change_entry(workout_id, change)
         except OSError as exc:
             self.failed = True
             raise _Stop(f"Re-send stopped: {exc}") from exc
 
-    def read_copy(self, entry: SentEntry, label: str) -> dict[str, Any] | None:
+    def read_copy(self, entry: SentEntry, label: str, start: SentEntry) -> dict[str, Any] | None:
         """Garmin's copy of the entry, or None when it was deleted in Connect (AC-5: the record
         forgets it and the removed line is printed)."""
         try:
             return self.client.get_workout(entry.workout_id)
         except garmin.NotFound:
-            del self.entries[entry.workout_id]
-            self.save()
+            self.save(entry.workout_id, None, start)
             self.lines.append(f"{label} was removed in Connect")
             return None
 
     def entry(self, entry: SentEntry) -> None:
+        start = entry
         body, reason = self.shape(entry)
         if body is None:
             # AC-7: an API without the route, or one that cannot answer, leaves the workout as sent.
@@ -209,15 +232,14 @@ class _Walk:
             # Rule 3: on neither month's calendar, so not shown to be upcoming: left as sent. A
             # workout deleted in Connect is still dropped (AC-5), so its copy is read first.
             recorded_label = f"{entry.name} ({_day_text(entry.day)})"
-            if self.read_copy(entry, recorded_label) is not None:
+            if self.read_copy(entry, recorded_label, start) is not None:
                 self.lines.append(f"{recorded_label} not found on Garmin's calendar; left as sent")
             return
         if day != entry.day:
             # AC-6: the record follows a drag in Connect (no Garmin write), so `workout send <day>`'s
             # one-per-day check and `workout remove <day>` act on the day the workout is on.
             entry = replace(entry, day=day)
-            self.entries[entry.workout_id] = entry
-            self.save()
+            self.save(entry.workout_id, entry, start)
         label = f"{entry.name} ({_day_text(day)})"
         # AC-6: a past workout, or one run today under its name, receives no call.
         if day < today:
@@ -247,7 +269,7 @@ class _Walk:
         except ValueError:
             pending_json = None
 
-        copy = self.read_copy(entry, label)
+        copy = self.read_copy(entry, label, start)
         if copy is None:
             return
         state = copy_state(copy, recorded, pending_json)
@@ -255,8 +277,7 @@ class _Walk:
         if not name.startswith("runcoach") or name != entry.name or state == "edited":
             # AC-4: a hand edit or a rename in Connect is never overwritten, now or later; a re-send
             # would write the recorded name back over a renamed copy.
-            self.entries[entry.workout_id] = mark_left_alone(entry)
-            self.save()
+            self.save(entry.workout_id, mark_left_alone(entry), start)
             self.lines.append(f"{label} changed in Connect; not updated")
             return
         # AC-1: within 1 mm/s of what was sent is not moved. A copy holding the pending targets (a
@@ -271,10 +292,10 @@ class _Walk:
         update["description"] = str(body["anchors_line"])
         restore = with_targets(copy, entry.targets_mps)
 
-        # AC-2: pending first, then the in-place update, then the read-back.
+        # AC-2: pending first, then the in-place update, then the read-back. The pending save is
+        # compare-and-set, so an entry another command removed or softened meanwhile gets no update.
         entry = set_pending(entry, new)
-        self.entries[entry.workout_id] = entry
-        self.save()
+        self.save(entry.workout_id, entry, start)
         why: str | None
         stop: GarminError | None = None
         try:
@@ -308,11 +329,10 @@ class _Walk:
             ", ".join(parts) for parts in zip(*(range_text(b, a) for b, a in zip(entry.targets_mps, new)))
         )
         confirmed = confirm_pending(entry, datetime.now(UTC).isoformat())
-        self.entries[entry.workout_id] = replace(confirmed, anchors_line=str(body["anchors_line"]))
         self.lines.append(
             f"Re-sent {entry.name} for {_day_text(day)}: {before} -> {after}; sync your watch to get it"
         )
-        self.save()
+        self.save(entry.workout_id, replace(confirmed, anchors_line=str(body["anchors_line"])), start)
 
 
 def resend_all(client: GarminWorkoutClient, api_url: str) -> ResendReport:
@@ -336,6 +356,8 @@ def resend_all(client: GarminWorkoutClient, api_url: str) -> ResendReport:
                 continue
             try:
                 walk.entry(entry)
+            except _LeftAsItIs as left:
+                walk.lines.append(left.line)
             except _STOPPING as exc:
                 walk.failed = True
                 raise _Stop(_stop_line(exc)) from exc

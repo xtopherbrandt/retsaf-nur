@@ -10,11 +10,12 @@ athlete's own) receives no call.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 from runcoach_cli.commands.sessions import _printable
 from runcoach_cli.garmin import GarminError, GarminWorkoutClient, NotFound
-from runcoach_cli.workouts_record import SentEntry, mark_left_alone, on_day, write_record
+from runcoach_cli.workouts_record import SentEntry, change_entry, mark_left_alone, on_day, read_record
 
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -25,23 +26,55 @@ def _label(day: date) -> str:
     return f"{_DAYS[day.weekday()]} {day.day:02d} {_MONTHS[day.month - 1]}"
 
 
-def remove(
-    client: GarminWorkoutClient, entries: dict[int, SentEntry], day: date
-) -> tuple[bool, list[str]]:
+class _Changed(Exception):
+    """The entry on disk is gone, or its state is no longer the one this remove last saved."""
+
+
+def _save(start: SentEntry, new: SentEntry | None) -> None:
+    """Set ``start``'s entry to ``new`` (``None`` drops it) through ``change_entry``, only while the
+    entry on disk is still present with ``start``'s state; otherwise raise ``_Changed`` and write
+    nothing, so a change another runcoach command made meanwhile is kept."""
+
+    def change(current: SentEntry | None) -> SentEntry | None:
+        if current is None or current.workout_id != start.workout_id or current.state != start.state:
+            raise _Changed
+        return new
+
+    change_entry(start.workout_id, change)
+
+
+def changed_line(entry: SentEntry, day: date) -> str:
+    """What remove prints when its entry changed under it."""
+    return (
+        f"{entry.name} on {_label(day)} changed by another runcoach command; left as it is. Run "
+        f"`runcoach workout remove {day.isoformat()}` again to remove it."
+    )
+
+
+def remove(client: GarminWorkoutClient, day: date) -> tuple[bool, list[str]]:
     """Remove the recorded runcoach workout on the local ``day``; ``(done, lines to print)``.
 
-    ``entries`` is the send record; it is changed in place and saved after each step, so a failure
-    part-way leaves the record saying how far the remove got. No call is retried. A ``NotFound`` on
-    unschedule counts as unscheduled (taken off the calendar in Connect), and on the read or the
-    delete as deleted. A workout whose name no longer starts ``runcoach`` gets no write: its entry is
-    marked ``left_alone`` and the athlete is told to remove it in Connect. A ``RecordError`` from
-    saving the record propagates to the caller.
+    The send record is read here, and each step saves only this entry through ``change_entry``, so
+    a failure part-way leaves the record saying how far the remove got and every other entry is
+    kept as another command left it. When a save finds the entry gone or its state changed by
+    another runcoach command, the remove stops with a line naming it and makes no further Garmin
+    call. No call is retried. A ``NotFound`` on unschedule counts as unscheduled (taken off the
+    calendar in Connect), and on the read or the delete as deleted. A workout whose name no longer
+    starts ``runcoach`` gets no write: its entry is marked ``left_alone`` and the athlete is told to
+    remove it in Connect. A ``RecordError`` from reading or saving the record propagates to the
+    caller.
     """
     label = _label(day)
-    entry = on_day(entries, day)  # AC-11: only the recorded entry; nothing else on that day
+    entry = on_day(read_record(), day)  # AC-11: only the recorded entry; nothing else on that day
     if entry is None:
         return False, [f"No runcoach workout on {label}."]
+    try:
+        return _remove(client, entry, day, label)
+    except _Changed:
+        return False, [changed_line(entry, day)]
 
+
+def _remove(client: GarminWorkoutClient, entry: SentEntry, day: date, label: str) -> tuple[bool, list[str]]:
     # Rule 1: runcoach's only while its id is recorded and its name still starts "runcoach".
     gone = False
     try:
@@ -49,13 +82,14 @@ def remove(
     except NotFound:
         gone = True
     except GarminError as exc:
-        return False, [f"Could not remove {entry.name} on {label}: {_printable(str(exc))}. Nothing was changed."]
+        return False, [
+            f"Could not remove {entry.name} on {label}: {_printable(str(exc))}. Nothing was changed."
+        ]
     else:
         if not name.startswith("runcoach"):
-            entries[entry.workout_id] = mark_left_alone(entry)
-            write_record(entries)
+            _save(entry, mark_left_alone(entry))
             line = (
-                f"{entry.name} on {label} was changed in Connect (it is now named \"{_printable(name)}\"), so "
+                f'{entry.name} on {label} was changed in Connect (it is now named "{_printable(name)}"), so '
                 "runcoach leaves it alone; remove it there. Nothing was changed."
             )
             return False, [line]
@@ -66,9 +100,11 @@ def remove(
         except NotFound:
             pass  # AC-11/AC-13: already off the calendar; the day must not stay stuck
         except GarminError as exc:
-            return False, [f"Could not remove {entry.name} on {label}: {_printable(str(exc))}. Nothing was changed."]
-    entry.state = "remove_partial"
-    write_record(entries)
+            return False, [
+                f"Could not remove {entry.name} on {label}: {_printable(str(exc))}. Nothing was changed."
+            ]
+    partial = replace(entry, state="remove_partial", extra=dict(entry.extra))
+    _save(entry, partial)
 
     try:
         if not gone:
@@ -84,6 +120,5 @@ def remove(
         )
         return False, [line]
 
-    del entries[entry.workout_id]
-    write_record(entries)
+    _save(partial, None)
     return True, [f"Removed {entry.name} from {label}."]

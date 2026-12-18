@@ -89,8 +89,7 @@ def test_ac11_ac13_remove_when_the_schedule_is_already_gone(fake_garmin_workouts
         workouts={1001: _stored(1001, NAME, "2026-12-17T08:00:00.0")},
         unschedule_error=garmin.NotFound("schedule 7001 not found"),
     )
-    entries = workouts_record.read_record()
-    done, lines = remove(fake, entries, DAY)
+    done, lines = remove(fake, DAY)
     assert done is True, lines
     assert fake.named("unschedule") == [(7001,)], fake.calls
     assert fake.named("delete_workout") == [(1001,)], fake.calls
@@ -108,8 +107,7 @@ def test_rule1_remove_leaves_a_workout_renamed_in_connect(fake_garmin_workouts) 
         calendar=_calendar(1001, 7001),
         allow_writes=False,
     )
-    entries = workouts_record.read_record()
-    done, lines = remove(fake, entries, DAY)
+    done, lines = remove(fake, DAY)
     assert done is False, lines
     assert fake.named("get_workout") == [(1001,)], fake.calls
     assert fake.writes == [] and fake.violations == [], fake.calls
@@ -125,8 +123,7 @@ def test_rule1_remove_when_the_workout_is_already_gone(fake_garmin_workouts) -> 
     # sent, and the entry is dropped.
     workouts_record.write_record({1001: _entry(1001, 7001)})
     fake = fake_garmin_workouts(unschedule_error=garmin.NotFound("schedule 7001 not found"))
-    entries = workouts_record.read_record()
-    done, lines = remove(fake, entries, DAY)
+    done, lines = remove(fake, DAY)
     assert done is True, lines
     assert fake.named("get_workout") == [(1001,)], fake.calls
     assert fake.named("delete_workout") == [], fake.calls
