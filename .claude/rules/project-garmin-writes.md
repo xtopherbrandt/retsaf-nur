@@ -26,3 +26,8 @@ Codified 2026-12-17 at `/ship-discuss E006` part 2 (F045, F046), from the athlet
    slower end. The project speaks s/km with fast and slow ends. Tests pin each end separately.
 6. **A workout date is the athlete's local day** in `athlete_timezone`, read from the API, never the
    UTC day or the computer's clock.
+7. **An attended in-place change of a workout's length is allowed on a `y`.** `runcoach ready` may
+   shorten today's recorded, unedited runcoach workout (work time or repeat count) after showing the
+   softened version and reading the athlete's `y` (`update_workout`: same id and date), reads it back
+   under rule 4, and records it as softened so the unattended re-send leaves it alone. Added
+   2026-12-18 at `/ship-sprint` sprint-036 (F047), from the athlete's ruling R3.
