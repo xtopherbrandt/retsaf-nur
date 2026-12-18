@@ -13,6 +13,11 @@ record, Garmin copies and shape API (``test_resend_stops.py``: 501 on Sat 19 Dec
 Dec, both sent at ``SENT``, today's row moved to ``MOVED``). Both modules' helpers are reused
 unchanged. Every test runs under the conftest's ``requests`` + ``curl_cffi`` block and ends by
 asserting the block saw nothing.
+
+Sync's re-send and ``runcoach ready``'s soften (``ready_write.soften_today``, with the soften tests'
+shape API and Garmin copy from ``test_ready_write.py``) also read their entry again under the record
+lock before writing to Garmin: the last two tests change the entry just before that point and check
+that no ``update_workout`` is made for it.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from runcoach_cli import workouts_record
 from runcoach_cli.commands import sessions, sync
@@ -48,6 +54,7 @@ def _load_by_path(name: str, path: Path):
 
 commands = _load_by_path("workout_command_helpers", HERE / "test_workout_command.py")
 stops = _load_by_path("resend_stops_helpers", HERE / "test_resend_stops.py")
+ready = _load_by_path("ready_write_helpers", HERE / "test_ready_write.py")
 
 cli = commands.cli
 pytestmark = pytest.mark.usefixtures("fresh_sync_state")
@@ -55,6 +62,7 @@ pytestmark = pytest.mark.usefixtures("fresh_sync_state")
 DAY = commands.DAY
 OTHER_DAY = DAY + timedelta(days=1)
 SOFTENED_AT = "2026-12-17T07:30:00+00:00"
+CUT, CUT_NAME = {"work_s": 720}, "runcoach Tempo 12:00"
 
 
 @pytest.fixture(autouse=True)
@@ -288,3 +296,88 @@ def test_walk_makes_no_write_on_an_entry_softened_meanwhile(walk) -> None:
         first
     )
     assert _resent(read_record()[stops.SECOND])
+
+
+def test_resend_makes_no_garmin_write_when_softened_after_its_pending_save(walk, monkeypatch) -> None:
+    # F047 AC-14: the walk saves 501's pending targets, then `runcoach ready` softens 501 before the walk's
+    # update. The walk re-reads 501 under the record lock, finds it softened, makes no update on it and says
+    # so; 501 keeps its softened mark and sent targets, and 502 is re-sent.
+    from runcoach_cli import resend
+
+    saved_pending: list[int] = []
+    real_change_entry = resend.change_entry
+
+    def change_then_soften(workout_id, change):
+        new = real_change_entry(workout_id, change)
+        pending = new is not None and workouts_record.pending_targets(new) is not None
+        if workout_id == stops.FIRST and pending and not saved_pending:
+            saved_pending.append(workout_id)
+            change_entry(stops.FIRST, lambda e: workouts_record.mark_softened(e, CUT, CUT_NAME, SOFTENED_AT))
+        return new
+
+    monkeypatch.setattr(resend, "change_entry", change_then_soften)
+
+    result, fake = walk(lambda: None)
+
+    assert saved_pending == [stops.FIRST], "the walk never saved 501's pending targets"
+    assert FIRST_LEFT in result.output.splitlines(), result.output
+    assert _updated_ids(fake) == [stops.SECOND], fake.calls
+    first = read_record()[stops.FIRST]
+    assert workouts_record.softened_at(first) == SOFTENED_AT, first
+    assert stops._same(first.targets_mps, [stops.SENT]), first
+    assert _resent(read_record()[stops.SECOND])
+
+
+# ---------------------------------------------------------------------------
+# runcoach ready's soften
+# ---------------------------------------------------------------------------
+
+
+def test_soften_makes_no_garmin_write_while_a_resend_holds_the_entry(
+    fake_garmin_workouts, install_mock_client
+) -> None:
+    # F047 AC-14: ready read today's 501, then (while ready reads Garmin's copy) a sync's re-send confirms
+    # new targets on 501. Ready re-reads 501 under the record lock before writing, finds it changed, makes
+    # no update and says why; the record keeps the re-send and holds no softened mark.
+    from runcoach_cli import ready_write
+
+    entry = ready._entry("tempo", ready.TEMPO)
+    workouts_record.write_record({ready.WORKOUT_ID: entry})
+    resent = replace(
+        entry,
+        targets_mps=[(slower + 0.01, faster + 0.01) for slower, faster in entry.targets_mps],
+        extra={workouts_record.LAST_RESENT_KEY: "2026-12-17T06:00:00+00:00"},
+    )
+    fired: list[int] = []
+
+    def resend_lands(_served: dict[str, Any]) -> None:
+        if not fired:
+            fired.append(1)
+            change_entry(ready.WORKOUT_ID, lambda _: resent)
+
+    install_mock_client(
+        lambda request: httpx.Response(
+            200,
+            json=ready._shape_body(
+                request.url.path.removeprefix("/workouts/shapes/"), dict(request.url.params)
+            ),
+        )
+    )
+    fake = fake_garmin_workouts(
+        workouts={ready.WORKOUT_ID: ready._sent("tempo", ready.TEMPO)},
+        calendar=ready._calendar(entry.name),
+        edit_on_read={ready.WORKOUT_ID: resend_lands},
+    )
+
+    done, lines = ready_write.soften_today(fake, ready.API, entry)
+
+    print("lines:", lines, "garmin calls:", [name for name, _args in fake.calls])
+    assert fired == [1], "the re-send was never injected"
+    assert done is False
+    assert fake.updates == [], fake.calls
+    assert lines == [
+        "runcoach Tempo 20:00 changed by another runcoach command since it was read; nothing sent"
+    ]
+    saved = read_record()[ready.WORKOUT_ID]
+    assert saved == resent and not workouts_record.is_softened(saved), saved
+    assert fake.violations == [], fake.violations

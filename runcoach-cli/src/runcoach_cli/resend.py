@@ -10,7 +10,9 @@ targets (and the anchors line) replaced. Every update is read back; a failed or 
 back once and never retried within the run (the next sync tries again). A workout dragged to
 another day in Connect has its recorded day moved with it (no Garmin write). An entry ``runcoach
 ready`` softened is skipped as a non-``sent`` entry is: its recorded targets are still the uncut ones,
-so the walk would read the cut copy as edited in Connect.
+so the walk would read the cut copy as edited in Connect. Each update, its read-back, any put-back
+and the save after them run under the send record's lock, after the entry is read again: an entry
+another runcoach command changed since the walk's pending save gets no Garmin write.
 
 Today's targets come from the API's shape route with the recorded knobs (the CLI computes no pace),
 and "today" is the local day that route names.
@@ -18,6 +20,8 @@ and "today" is the local day that route names.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
@@ -31,10 +35,12 @@ from runcoach_cli.resend_rules import copy_state, moved, range_text
 from runcoach_cli.workouts_record import (
     SentEntry,
     change_entry,
+    change_entry_in_lock,
     confirm_pending,
     is_softened,
     mark_left_alone,
     read_record,
+    record_lock,
     set_pending,
 )
 
@@ -69,6 +75,10 @@ class _Stop(Exception):
 
 def _day_text(day: date) -> str:
     return day.strftime("%a %d %b")
+
+
+def _left_line(start: SentEntry) -> str:
+    return f"{start.name} ({_day_text(start.day)}) changed by another runcoach command; left as it is"
 
 
 def _stop_line(exc: GarminError) -> str:
@@ -184,18 +194,20 @@ class _Walk:
 
     # -- one entry ----------------------------------------------------------------------------
 
-    def save(self, workout_id: int, entry: SentEntry | None, start: SentEntry) -> None:
+    def save(
+        self, workout_id: int, entry: SentEntry | None, start: SentEntry, expect: SentEntry | None = None
+    ) -> None:
         """Compare-and-set one entry: write ``entry`` (``None`` drops it) only while the entry on disk
         still matches the walk's starting view ``start``: present, the same ``state``, and not
-        softened. Otherwise what is on disk is kept unchanged and ``_LeftAsItIs`` ends this entry,
-        before any further Garmin call for it. Only this entry is written; ``self.entries`` stays
-        the walk's view and is never written whole."""
+        softened; and, when ``expect`` is given, equal to it. Otherwise what is on disk is kept
+        unchanged and ``_LeftAsItIs`` ends this entry, before any further Garmin call for it. Only
+        this entry is written; ``self.entries`` stays the walk's view and is never written whole."""
 
         def change(current: SentEntry | None) -> SentEntry | None:
             if current is None or current.state != start.state or is_softened(current):
-                raise _LeftAsItIs(
-                    f"{start.name} ({_day_text(start.day)}) changed by another runcoach command; left as it is"
-                )
+                raise _LeftAsItIs(_left_line(start))
+            if expect is not None and current != expect:
+                raise _LeftAsItIs(_left_line(start))
             return entry
 
         try:
@@ -294,9 +306,55 @@ class _Walk:
         restore = with_targets(copy, entry.targets_mps)
 
         # AC-2: pending first, then the in-place update, then the read-back. The pending save is
-        # compare-and-set, so an entry another command removed or softened meanwhile gets no update.
+        # compare-and-set against the entry the walk read, so an entry another command removed,
+        # softened or changed meanwhile gets no update.
+        read = entry
         entry = set_pending(entry, new)
-        self.save(entry.workout_id, entry, start)
+        self.save(entry.workout_id, entry, start, expect=read)
+        # F047 AC-14: every Garmin write of this entry and the save after it happen under the record
+        # lock, after re-reading the entry: an entry `runcoach ready` softened (or any command
+        # changed) after the pending save gets no Garmin write, and a soften cannot land between the update
+        # and its save.
+        with self.held(entry, start):
+            self.write(entry, new, label, day, update, restore, str(body["anchors_line"]))
+
+    @contextmanager
+    def held(self, entry: SentEntry, start: SentEntry) -> Iterator[None]:
+        """Hold ``record_lock()`` while the entry on disk is still exactly ``entry`` (what the walk
+        last saved); otherwise ``_LeftAsItIs`` before any Garmin call. A lock or record that cannot be
+        had stops the walk."""
+        stack = ExitStack()
+        try:
+            stack.enter_context(record_lock())
+            current = read_record().get(entry.workout_id)
+        except OSError as exc:
+            stack.close()
+            self.failed = True
+            raise _Stop(f"Re-send stopped: {exc}") from exc
+        with stack:
+            if current != entry:
+                raise _LeftAsItIs(_left_line(start))
+            yield
+
+    def save_held(self, entry: SentEntry) -> None:
+        """Write ``entry`` while ``held`` holds the lock (the lock is not re-entrant)."""
+        try:
+            change_entry_in_lock(entry.workout_id, lambda _current: entry)
+        except OSError as exc:
+            self.failed = True
+            raise _Stop(f"Re-send stopped: {exc}") from exc
+
+    def write(
+        self,
+        entry: SentEntry,
+        new: list[tuple[float, float]],
+        label: str,
+        day: date,
+        update: dict[str, Any],
+        restore: dict[str, Any],
+        anchors_line: str,
+    ) -> None:
+        """The in-place update, its read-back, a put-back once when either fails, and the save."""
         why: str | None
         stop: GarminError | None = None
         try:
@@ -333,7 +391,7 @@ class _Walk:
         self.lines.append(
             f"Re-sent {entry.name} for {_day_text(day)}: {before} -> {after}; sync your watch to get it"
         )
-        self.save(entry.workout_id, replace(confirmed, anchors_line=str(body["anchors_line"])), start)
+        self.save_held(replace(confirmed, anchors_line=anchors_line))
 
 
 def resend_all(client: GarminWorkoutClient, api_url: str) -> ResendReport:

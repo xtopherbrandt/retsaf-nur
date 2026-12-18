@@ -74,8 +74,10 @@ workout softened by `runcoach ready` and prints no changed-in-Connect line for i
   command that died (older than 60 s, or on Linux and macOS its process gone) is taken over, and two
   commands that find the same stale lock never both hold it. `runcoach workout remove` reads the
   record again after your y; when the entry changed while the prompt waited it says so and exits 1
-  without a Garmin call. Sync's re-send leaves an entry another command changed meanwhile as it is
-  (`... changed by another runcoach command; left as it is`) and makes no Garmin write for it.
+  without a Garmin call. Sync's re-send and `runcoach ready`'s soften read the entry again under the
+  lock before writing to Garmin and hold the lock until the record is saved; an entry another command
+  changed meanwhile gets no Garmin write (sync prints `... changed by another runcoach command; left
+  as it is`, ready `... changed by another runcoach command since it was read; nothing sent`).
 
 ## 2026-12-17 through 2026-12-18 — Sprints 034–035: Today's paces, send a workout to the watch, re-send moved paces
 

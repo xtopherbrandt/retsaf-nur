@@ -23,7 +23,14 @@ from runcoach_cli.garmin_workout import difference, to_garmin, with_targets
 from runcoach_cli.resend_rules import copy_state
 from runcoach_cli.soften import soften_copy, soften_knobs
 from runcoach_cli.workout_remove import _label, remove
-from runcoach_cli.workouts_record import RecordError, SentEntry, change_entry, mark_softened
+from runcoach_cli.workouts_record import (
+    RecordError,
+    SentEntry,
+    change_entry_in_lock,
+    mark_softened,
+    read_record,
+    record_lock,
+)
 
 
 def _detail(resp: httpx.Response) -> str:
@@ -83,7 +90,9 @@ def soften_today(client: GarminWorkoutClient, api_url: str, entry: SentEntry) ->
     """Soften the recorded ``entry`` in place on Garmin; ``(softened, lines to print)``.
 
     The caller has shown the softened workout and read the athlete's ``y``. A copy removed, renamed
-    or edited in Connect, or a shape the API cannot serve, gets no write. A ``RecordError`` from
+    or edited in Connect, or a shape the API cannot serve, gets no write; nor does an entry another
+    runcoach command changed in the send record since ``entry`` was read (it is read again under
+    ``record_lock()``, which is held through the write and the softened mark). A ``RecordError`` from
     saving the record after Garmin accepted is reported in the lines.
     """
     name = entry.name
@@ -112,6 +121,28 @@ def soften_today(client: GarminWorkoutClient, api_url: str, entry: SentEntry) ->
     except (ValueError, KeyError, TypeError) as exc:
         return False, [f"{name} not softened: {exc}; nothing sent"]
 
+    # F047 AC-14: the write, its read-back, any put-back and the softened mark happen under the record
+    # lock, after reading the entry again: an entry a sync's re-send (or any command) changed since
+    # ready read it gets no Garmin write, and a re-send cannot land between the update and the mark.
+    try:
+        with record_lock():
+            if read_record().get(entry.workout_id) != entry:
+                return False, [f"{name} changed by another runcoach command since it was read; nothing sent"]
+            return _write(client, entry, copy, update, knobs)
+    except RecordError as exc:
+        return False, [f"{name} not softened: {_printable(str(exc))}; nothing sent"]
+
+
+def _write(
+    client: GarminWorkoutClient,
+    entry: SentEntry,
+    copy: dict[str, Any],
+    update: dict[str, Any],
+    knobs: dict[str, int],
+) -> tuple[bool, list[str]]:
+    """The update, its read-back, a put-back once when either fails, and the softened mark; the
+    caller holds ``record_lock()``."""
+    name = entry.name
     why: str | None
     try:
         client.update_workout(entry.workout_id, update)
@@ -139,7 +170,7 @@ def soften_today(client: GarminWorkoutClient, api_url: str, entry: SentEntry) ->
     lines = [f"Softened {name} to {new_name} for {_label(entry.day)}; sync your watch to get it"]
     at = datetime.now(UTC).isoformat()
     try:
-        saved = change_entry(
+        saved = change_entry_in_lock(
             entry.workout_id, lambda e: None if e is None else mark_softened(e, knobs, new_name, at)
         )
     except RecordError as exc:

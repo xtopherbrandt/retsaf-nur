@@ -295,8 +295,11 @@ def _take_over_stale(lock: Path, judged: str, text: str | None = None) -> bool:
         _unlink_if_text(breaker, mine)
 
 
-# Never hold the lock across a Garmin call or a prompt: take it only for the re-read and the write
-# (``change_entry`` does), or a second command waits out a login or the athlete's answer and fails.
+# Never hold the lock across a prompt or a login: a second command would wait out the athlete's
+# answer and fail. Most commands take it only for the re-read and the write (``change_entry``). Sync's
+# re-send and ``runcoach ready``'s soften also hold it across their own Garmin write of one recorded
+# entry (update, read-back, any put-back) and the save after it, so neither writes over the other;
+# those calls are bounded by the Garmin client's own timeouts.
 @contextmanager
 def _record_lock(wait_s: float) -> Iterator[None]:
     lock = _lock_path()
@@ -341,13 +344,24 @@ def change_entry(workout_id: int, change: Callable[[SentEntry | None], SentEntry
     prompt.
     """
     with record_lock():
-        entries = read_record()
-        new = change(entries.get(workout_id))
-        if new is None:
-            entries.pop(workout_id, None)
-        else:
-            entries[workout_id] = new
-        write_record(entries)
+        return change_entry_in_lock(workout_id, change)
+
+
+def change_entry_in_lock(
+    workout_id: int, change: Callable[[SentEntry | None], SentEntry | None]
+) -> SentEntry | None:
+    """``change_entry`` for a caller already inside ``record_lock()``, which is not re-entrant.
+
+    Re-reads the record, sets ``workout_id`` to ``change(current)`` (``None`` drops it) and writes,
+    keeping every other entry as re-read; returns the new entry. Never call it without the lock held.
+    """
+    entries = read_record()
+    new = change(entries.get(workout_id))
+    if new is None:
+        entries.pop(workout_id, None)
+    else:
+        entries[workout_id] = new
+    write_record(entries)
     return new
 
 
