@@ -210,33 +210,47 @@ def _lock_is_stale(lock: Path) -> bool:
     return False
 
 
-def _create_lock(lock: Path) -> bool:
-    """Create the lock with ``O_EXCL`` and write ``"<pid> <ISO UTC time>"``; ``False`` if it exists."""
+def _create_lock(lock: Path, text: str | None = None) -> bool:
+    """Create the lock with ``O_EXCL`` and write ``text`` (default ``"<pid> <ISO UTC time>"``).
+
+    ``False`` if the lock exists.
+    """
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
+    if text is None:
+        text = f"{os.getpid()} {datetime.now(UTC).isoformat()}"
     try:
-        os.write(fd, f"{os.getpid()} {datetime.now(UTC).isoformat()}".encode())
+        os.write(fd, text.encode())
     finally:
         os.close(fd)
     return True
 
 
-def _take_over_stale(lock: Path) -> bool:
+def _take_over_stale(lock: Path, judged: str) -> bool:
     """Rename the stale lock aside, then create a new one with ``O_EXCL``; ``True`` when taken.
 
-    Never unlink-then-create: two takers could both succeed. A ``FileNotFoundError`` on the rename
-    means another taker won, so the caller keeps waiting.
+    ``judged`` is the lock's text as read when it was judged stale. Never unlink-then-create: two
+    takers could both succeed. A ``FileNotFoundError`` on the rename means another taker won, so
+    the caller keeps waiting. When the copy renamed aside is not the lock judged stale (another
+    taker's fresh lock replaced it meanwhile), it is put back if the lock path is still free and
+    the caller keeps waiting: a takeover never creates over a lock it did not judge stale.
     """
-    # shortcut: a lock re-created between the stale check and the rename is renamed aside too;
-    # revisit if commands ever hold the lock for longer than a re-read and a write.
     aside = lock.with_name(lock.name + f".stale.{os.getpid()}")
     try:
         os.replace(lock, aside)
     except FileNotFoundError:
         return False
     try:
+        try:
+            moved = aside.read_text(encoding="utf-8")
+        except OSError:
+            moved = None
+        if moved != judged:
+            if moved is not None:
+                _create_lock(lock, moved)
+            return False
         return _create_lock(lock)
     finally:
         try:
@@ -254,7 +268,8 @@ def _record_lock(wait_s: float) -> Iterator[None]:
     deadline = time.monotonic() + wait_s
     while not _create_lock(lock):
         try:
-            if _lock_is_stale(lock) and _take_over_stale(lock):
+            judged = lock.read_text(encoding="utf-8")
+            if _lock_is_stale(lock) and _take_over_stale(lock, judged):
                 break
         except FileNotFoundError:
             continue

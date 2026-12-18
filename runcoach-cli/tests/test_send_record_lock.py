@@ -219,3 +219,35 @@ def test_stale_takeover_is_atomic(monkeypatch: pytest.MonkeyPatch) -> None:
         assert lock.exists()
         assert not os.path.exists(aside[0][2])  # the aside copy is cleaned up
     assert not lock.exists()
+
+
+def test_two_takeovers_of_one_stale_lock_leave_one_holder(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Commands A and B both see the same stale lock. B takes it over first; A's takeover, judged
+    # on the stale lock it saw, must not move B's fresh lock aside and acquire beside B.
+    write_record({1: _entry(1, "A")})
+    _write_lock(os.getpid(), age_s=workouts_record.LOCK_STALE_S + 30)
+    lock = _lock_path()
+    real_is_stale = workouts_record._lock_is_stale
+    b_holds: list[object] = []
+
+    def b_takes_over_between_a_check_and_a_rename(path):
+        stale = real_is_stale(path)
+        if stale and not b_holds:
+            b = record_lock(wait_s=0.5)
+            b_holds.append(b)
+            b.__enter__()  # B: renames the stale lock aside, writes its fresh lock
+        return stale
+
+    monkeypatch.setattr(workouts_record, "_lock_is_stale", b_takes_over_between_a_check_and_a_rename)
+
+    assert len(b_holds) == 0
+    with pytest.raises(RecordError), record_lock(wait_s=0.3):  # A
+        pytest.fail("A acquired the lock while B held it")
+
+    assert len(b_holds) == 1
+    b_lock_text = lock.read_text(encoding="utf-8")
+    assert b_lock_text.split()[0] == str(os.getpid())
+    assert b_lock_text != f"{os.getpid()} 2026-12-18T10:00:00+00:00"  # B's, not the stale one
+    assert list(lock.parent.glob(LOCK_FILE_NAME + ".stale.*")) == []
+    b_holds[0].__exit__(None, None, None)
+    assert not lock.exists()
