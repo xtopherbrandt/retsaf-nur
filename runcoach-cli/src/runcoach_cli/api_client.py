@@ -8,6 +8,7 @@ body - that boundary belongs to the caller (see status command / T010-T011).
 
 import uuid
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -617,5 +618,42 @@ def list_sessions_on(base_url: str, day: str, since: str | None, limit: int) -> 
         params["since"] = since
     try:
         return client.get(f"{base_url}/sessions", params=params, timeout=LIST_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+# ---------------------------------------------------------------------------
+# Readiness (F047): GET /readiness and POST /wellness. Each returns the raw response; only
+# network-layer failures are translated into ApiUnreachableError.
+# ---------------------------------------------------------------------------
+
+
+def get_readiness(base_url: str, day: str | None, workout: str) -> httpx.Response:
+    """Call GET {base_url}/readiness with ``workout`` and ``day`` (omitted when ``None``; the API's
+    default is the athlete's local today) as the query string and return the raw response.
+
+    Each value is sent as given (``workout`` is the planned workout's kind); the API validates it. The
+    route reads the HRV verdict, the resting-HR window, the recent sessions' loads and the feel
+    answers on each call, so the call gets the list call's timeout. Only network-layer failures
+    (timeouts included) are translated into ApiUnreachableError; status and body are the caller's job.
+    """
+    # AC-3: `runcoach ready` prints the four signal lines from this reply.
+    params = {"workout": workout} if day is None else {"workout": workout, "day": day}
+    try:
+        return client.get(f"{base_url}/readiness", params=params, timeout=LIST_TIMEOUT)
+    except httpx.TransportError as exc:
+        raise ApiUnreachableError(base_url) from exc
+
+
+def post_wellness(base_url: str, body: dict[str, Any]) -> httpx.Response:
+    """Send ``body`` (the day's feel answers) as the JSON body of POST {base_url}/wellness and return
+    the raw response.
+
+    The body is sent as given; the API validates it. Only network-layer failures are translated into
+    ApiUnreachableError; status and body are the caller's job.
+    """
+    # AC-1: the morning answers are stored through this call.
+    try:
+        return client.post(f"{base_url}/wellness", json=body)
     except httpx.TransportError as exc:
         raise ApiUnreachableError(base_url) from exc
