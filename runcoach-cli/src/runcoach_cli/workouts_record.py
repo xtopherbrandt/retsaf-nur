@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -169,6 +172,134 @@ def write_record(entries: dict[int, SentEntry]) -> None:
         except OSError:
             pass
         raise RecordError(f"could not save the send record at {path}: {exc}") from exc
+
+
+# The lock file beside the record. Two runcoach commands (a remove and a sync's re-send, say) that
+# each read the whole record, worked and wrote it all back undid each other's change; a change now
+# goes through ``change_entry``, which re-reads and writes back one entry under this lock.
+LOCK_FILE_NAME = "workouts-sent.json.lock"
+LOCK_WAIT_S = 10.0
+LOCK_STALE_S = 60.0
+_LOCK_POLL_S = 0.1
+
+
+def _lock_path() -> Path:
+    return record_path().with_name(LOCK_FILE_NAME)
+
+
+def _lock_is_stale(lock: Path) -> bool:
+    """Older than ``LOCK_STALE_S`` by mtime, or (POSIX only) its PID is not alive.
+
+    Off POSIX the age alone decides: on Windows ``os.kill(pid, 0)`` terminates the process instead
+    of probing it. Raises ``FileNotFoundError`` when the lock went away meanwhile.
+    """
+    if time.time() - os.stat(lock).st_mtime > LOCK_STALE_S:
+        return True
+    if os.name != "posix":
+        return False
+    try:
+        pid = int(lock.read_text(encoding="utf-8").split()[0])
+    except (ValueError, IndexError):
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def _create_lock(lock: Path) -> bool:
+    """Create the lock with ``O_EXCL`` and write ``"<pid> <ISO UTC time>"``; ``False`` if it exists."""
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    try:
+        os.write(fd, f"{os.getpid()} {datetime.now(UTC).isoformat()}".encode())
+    finally:
+        os.close(fd)
+    return True
+
+
+def _take_over_stale(lock: Path) -> bool:
+    """Rename the stale lock aside, then create a new one with ``O_EXCL``; ``True`` when taken.
+
+    Never unlink-then-create: two takers could both succeed. A ``FileNotFoundError`` on the rename
+    means another taker won, so the caller keeps waiting.
+    """
+    # shortcut: a lock re-created between the stale check and the rename is renamed aside too;
+    # revisit if commands ever hold the lock for longer than a re-read and a write.
+    aside = lock.with_name(lock.name + f".stale.{os.getpid()}")
+    try:
+        os.replace(lock, aside)
+    except FileNotFoundError:
+        return False
+    try:
+        return _create_lock(lock)
+    finally:
+        try:
+            os.unlink(aside)
+        except FileNotFoundError:
+            pass
+
+
+# Never hold the lock across a Garmin call or a prompt: take it only for the re-read and the write
+# (``change_entry`` does), or a second command waits out a login or the athlete's answer and fails.
+@contextmanager
+def _record_lock(wait_s: float) -> Iterator[None]:
+    lock = _lock_path()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + wait_s
+    while not _create_lock(lock):
+        try:
+            if _lock_is_stale(lock) and _take_over_stale(lock):
+                break
+        except FileNotFoundError:
+            continue
+        if time.monotonic() >= deadline:
+            raise RecordError(
+                f"the send record at {record_path()} is in use by another runcoach command "
+                f"(lock {lock}); try again"
+            )
+        time.sleep(_LOCK_POLL_S)
+    try:
+        yield
+    finally:
+        try:
+            os.unlink(lock)
+        except FileNotFoundError:
+            pass
+
+
+def record_lock(wait_s: float = LOCK_WAIT_S) -> AbstractContextManager[None]:
+    """Hold ``workouts-sent.json.lock`` beside the record for the ``with`` block.
+
+    Waits up to ``wait_s`` seconds for another command's lock, polling every 0.1 s, and takes over a
+    stale one (see ``_lock_is_stale``). Raises ``RecordError`` naming the record and the lock when
+    the wait runs out. The lock file is removed on leaving the block.
+    """
+    return _record_lock(wait_s)
+
+
+def change_entry(workout_id: int, change: Callable[[SentEntry | None], SentEntry | None]) -> SentEntry | None:
+    """Re-read the record under ``record_lock()``, set ``workout_id`` to ``change(current)``, write.
+
+    ``change`` gets the entry as re-read (``None`` when absent); its ``None`` drops the entry. Every
+    other entry is written back exactly as re-read, so a change another command made meanwhile
+    survives. Returns the new entry. ``change`` runs under the lock: it must not call Garmin or
+    prompt.
+    """
+    with record_lock():
+        entries = read_record()
+        new = change(entries.get(workout_id))
+        if new is None:
+            entries.pop(workout_id, None)
+        else:
+            entries[workout_id] = new
+        write_record(entries)
+    return new
 
 
 def on_day(entries: dict[int, SentEntry], day: date) -> SentEntry | None:

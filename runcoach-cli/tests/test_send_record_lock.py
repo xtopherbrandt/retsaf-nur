@@ -1,0 +1,221 @@
+"""The send record changes one entry at a time under a lock file beside it.
+
+Two runcoach commands (a remove and a sync's re-send, say) each read the record, worked, and wrote
+the whole dict back, so the later write undid the earlier one. ``change_entry`` re-reads under
+``record_lock`` and writes back only its own key; these tests pin the re-read, the wait, the stale
+takeover (by rename, never unlink-then-create) and the POSIX-only PID probe.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from dataclasses import replace
+from datetime import date
+
+import pytest
+from runcoach_cli import workouts_record
+from runcoach_cli.workouts_record import (
+    LOCK_FILE_NAME,
+    RecordError,
+    SentEntry,
+    change_entry,
+    read_record,
+    record_lock,
+    record_path,
+    write_record,
+)
+
+
+def _entry(workout_id: int, name: str) -> SentEntry:
+    return SentEntry(
+        workout_id=workout_id,
+        schedule_id=workout_id + 1000,
+        day=date(2026, 12, 20),
+        name=name,
+        shape="threshold",
+        knobs={"reps": 3},
+        rows=["3 x 8 min"],
+        targets_mps=[(4.0, 4.2)],
+        anchors_line="anchors",
+        sent_at="2026-12-18T10:00:00+00:00",
+        state="sent",
+    )
+
+
+def _lock_path():
+    return record_path().with_name(LOCK_FILE_NAME)
+
+
+def _write_lock(pid: int, age_s: float = 0.0) -> None:
+    lock = _lock_path()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(f"{pid} 2026-12-18T10:00:00+00:00", encoding="utf-8")
+    if age_s:
+        stamp = time.time() - age_s
+        os.utime(lock, (stamp, stamp))
+
+
+def _dead_pid() -> int:
+    """A PID with no live process (POSIX: os.kill(pid, 0) raises ProcessLookupError)."""
+    pid = 4_000_000
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return pid
+        except PermissionError:
+            pass
+        pid += 1
+
+
+def test_change_entry_rereads_and_changes_only_its_entry() -> None:
+    a, b = _entry(1, "A"), _entry(2, "B")
+    write_record({1: a, 2: b})
+    stale_view = read_record()
+    # Another process changes B on disk after this one read the record.
+    write_record({1: a, 2: replace(b, name="B changed elsewhere")})
+
+    seen: list[SentEntry | None] = []
+
+    def rename_a(current: SentEntry | None) -> SentEntry | None:
+        seen.append(current)
+        assert current is not None
+        return replace(current, name="A changed here")
+
+    result = change_entry(1, rename_a)
+
+    after = read_record()
+    assert seen == [stale_view[1]]
+    assert result is not None and result.name == "A changed here"
+    assert after[1].name == "A changed here"
+    assert after[2].name == "B changed elsewhere"
+    assert after[2] == replace(b, name="B changed elsewhere")
+    assert not _lock_path().exists()
+
+
+def test_change_entry_drops_the_entry_when_change_returns_none() -> None:
+    write_record({1: _entry(1, "A"), 2: _entry(2, "B")})
+
+    assert change_entry(1, lambda current: None) is None
+
+    assert set(read_record()) == {2}
+    assert not _lock_path().exists()
+
+
+def test_change_entry_waits_for_a_held_lock() -> None:
+    write_record({1: _entry(1, "A")})
+    held = threading.Event()
+    released_at: list[float] = []
+
+    def hold() -> None:
+        with record_lock():
+            held.set()
+            time.sleep(0.3)
+            released_at.append(time.monotonic())
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+
+    changed_at: list[float] = []
+
+    def rename(current: SentEntry | None) -> SentEntry | None:
+        changed_at.append(time.monotonic())
+        assert current is not None
+        return replace(current, name="after release")
+
+    change_entry(1, rename)
+    holder.join()
+
+    assert released_at and changed_at
+    assert changed_at[0] >= released_at[0]
+    assert read_record()[1].name == "after release"
+
+
+def test_change_entry_times_out_with_a_record_error_naming_the_lock() -> None:
+    write_record({1: _entry(1, "A")})
+    _write_lock(os.getpid())  # fresh and alive: not stale
+
+    with pytest.raises(RecordError) as caught, record_lock(wait_s=0.2):
+        pytest.fail("the lock was taken while another command held it")
+
+    message = str(caught.value)
+    assert str(record_path()) in message
+    assert str(_lock_path()) in message
+    assert "in use by another runcoach command" in message
+    assert _lock_path().exists()  # the holder's lock is left alone
+
+
+def test_change_entry_takes_over_a_stale_lock() -> None:
+    write_record({1: _entry(1, "A")})
+    # Old by mtime (a live PID, so only age makes it stale).
+    _write_lock(os.getpid(), age_s=workouts_record.LOCK_STALE_S + 30)
+
+    change_entry(1, lambda current: replace(current, name="old lock taken"))
+
+    assert read_record()[1].name == "old lock taken"
+    assert not _lock_path().exists()
+    assert list(_lock_path().parent.glob(LOCK_FILE_NAME + ".stale.*")) == []
+
+    if os.name == "posix":
+        # Fresh by mtime but its PID is gone: stale on POSIX.
+        _write_lock(_dead_pid())
+        change_entry(1, lambda current: replace(current, name="dead pid taken"))
+        assert read_record()[1].name == "dead pid taken"
+        assert not _lock_path().exists()
+
+
+def test_no_pid_probe_off_posix(monkeypatch: pytest.MonkeyPatch) -> None:
+    write_record({1: _entry(1, "A")})
+    _write_lock(4_000_000)  # a PID that is not alive, fresh mtime
+
+    def no_kill(pid: int, sig: int) -> None:
+        pytest.fail(f"os.kill({pid}, {sig}) called off POSIX: it terminates on Windows")
+
+    monkeypatch.setattr(workouts_record.os, "name", "nt")
+    monkeypatch.setattr(workouts_record.os, "kill", no_kill)
+
+    with pytest.raises(RecordError), record_lock(wait_s=0.2):
+        pytest.fail("a fresh lock was taken over off POSIX")
+
+    assert read_record()[1].name == "A"
+
+
+def test_stale_takeover_is_atomic(monkeypatch: pytest.MonkeyPatch) -> None:
+    write_record({1: _entry(1, "A")})
+    _write_lock(os.getpid(), age_s=workouts_record.LOCK_STALE_S + 30)
+    lock = _lock_path()
+    calls: list[tuple[str, str, str | None]] = []
+    real_replace, real_unlink, real_open = os.replace, os.unlink, os.open
+
+    def spy_replace(src, dst, *args, **kwargs):
+        calls.append(("replace", str(src), str(dst)))
+        return real_replace(src, dst, *args, **kwargs)
+
+    def spy_unlink(path, *args, **kwargs):
+        calls.append(("unlink", str(path), None))
+        return real_unlink(path, *args, **kwargs)
+
+    def spy_open(path, flags, *args, **kwargs):
+        if str(path) == str(lock):
+            calls.append(("open", str(path), None))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(workouts_record.os, "replace", spy_replace)
+    monkeypatch.setattr(workouts_record.os, "unlink", spy_unlink)
+    monkeypatch.setattr(workouts_record.os, "open", spy_open)
+
+    with record_lock(wait_s=0.5):
+        aside = [c for c in calls if c[0] == "replace" and c[1] == str(lock)]
+        assert len(aside) == 1
+        assert aside[0][2].startswith(str(lock) + ".stale.")
+        rename_at = calls.index(aside[0])
+        winning_open = max(i for i, c in enumerate(calls) if c[0] == "open")
+        assert winning_open > rename_at
+        # The live lock path is never unlinked before the new O_EXCL create.
+        assert ("unlink", str(lock), None) not in calls[:winning_open]
+        assert lock.exists()
+        assert not os.path.exists(aside[0][2])  # the aside copy is cleaned up
+    assert not lock.exists()
