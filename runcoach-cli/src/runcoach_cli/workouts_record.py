@@ -355,3 +355,35 @@ def confirm_pending(entry: SentEntry, at: str) -> SentEntry:
 def mark_left_alone(entry: SentEntry) -> SentEntry:
     """``entry`` in state ``left_alone``: edited in Connect, never written again."""
     return replace(entry, state="left_alone", extra=dict(entry.extra))
+
+
+# Softened fields (F047 AC-9, AC-14). They live in ``SentEntry.extra`` so an older record reads
+# unchanged: ``softened_at`` (ISO UTC), ``softened_knobs`` (the cut knobs) and ``softened_name``
+# (the Garmin name after the cut). The entry's own ``knobs``, ``name``, ``targets_mps`` and ``rows``
+# stay as sent: ``workout list`` reads today's range from the shape route with ``knobs``, and a cut
+# knob below send's range would answer 422 there. ``SOFTENED_AT_KEY`` is the key the re-send walk
+# refuses to write over (``resend.SOFTENED_KEY``).
+
+SOFTENED_AT_KEY = "softened_at"
+SOFTENED_KNOBS_KEY = "softened_knobs"
+SOFTENED_NAME_KEY = "softened_name"
+
+
+def mark_softened(entry: SentEntry, knobs: dict[str, int], name: str, at: str) -> SentEntry:
+    """``entry`` marked softened at ``at`` with the cut ``knobs`` and ``name``; state stays as it was."""
+    extra = dict(entry.extra)
+    extra[SOFTENED_AT_KEY] = at
+    extra[SOFTENED_KNOBS_KEY] = dict(knobs)
+    extra[SOFTENED_NAME_KEY] = name
+    return replace(entry, extra=extra)
+
+
+def is_softened(entry: SentEntry) -> bool:
+    """Whether ``entry`` was softened (``softened_at`` in its extra)."""
+    return SOFTENED_AT_KEY in entry.extra
+
+
+def softened_at(entry: SentEntry) -> str | None:
+    """When ``entry`` was softened (ISO UTC), or ``None`` when it was not."""
+    value = entry.extra.get(SOFTENED_AT_KEY)
+    return None if value is None else str(value)
