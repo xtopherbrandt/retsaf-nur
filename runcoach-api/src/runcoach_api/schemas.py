@@ -3757,3 +3757,114 @@ class CourseFromRunInput(BaseModel):
             " the course is named by the run's local date and its name (the date alone for a run with none)."
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# GET /readiness and POST /wellness: the morning readiness check (F047)
+#
+# One nested model per signal, mirroring ``metrics.readiness_types``. Datetimes
+# are served as local ISO-8601 with the offset, so a client prints local times
+# without its own clock.
+# ---------------------------------------------------------------------------
+
+
+class ReadinessHrv(BaseModel):
+    """The HRV signal: the F005/F028 verdict for the day."""
+
+    verdict: str = Field(description="The HRV trend verdict: `hrv_normal`, `hrv_suppressed` or `hrv_unavailable`.")
+    cause: str | None = Field(
+        description="Which of the six causes made the verdict `hrv_unavailable`; null for any other verdict."
+    )
+    day: datetime.date | None = Field(description="The local day of the HRV reading judged; null when none was read.")
+
+
+class ReadinessRestingHr(BaseModel):
+    """The resting-HR signal: today's Garmin resting HR against the mean of the 28 days before."""
+
+    state: Literal["elevated", "normal", "not_enough_days", "no_reading"] = Field(
+        description=(
+            "`elevated`: at or above the threshold today and on at least one of the two days before. "
+            "`not_enough_days`: fewer than 14 of the 28 days before hold a reading. `no_reading`: none for the day."
+        )
+    )
+    bpm: float | None = Field(description="The day's resting heart rate, in bpm; null when none was read.")
+    mean_bpm: float | None = Field(description="The mean resting heart rate of the 28 days before, in bpm.")
+    threshold_bpm: float | None = Field(
+        description="The mean plus max(2 SD, 3 bpm), in bpm: at or above it reads as elevated."
+    )
+    day: datetime.date | None = Field(description="The local day of the resting HR reading used.")
+
+
+class ReadinessRecovery(BaseModel):
+    """The recovery signal: the last hard run (HR load 60 or more) and whether its recovery time has passed."""
+
+    state: Literal["pending", "passed", "none"] = Field(
+        description="`pending`: the recovery time has not passed; `passed`: it has; `none`: no hard run to judge."
+    )
+    session_end: str | None = Field(
+        description="When the hard run ended, local ISO-8601 with the offset; null when `state` is `none`."
+    )
+    load: float | None = Field(description="The hard run's F017 HR load; null when `state` is `none`.")
+    hours: int | None = Field(description="The recovery time in h: 48, or 72 at load 90 or more.")
+    recovered_at: str | None = Field(
+        description="`session_end` plus `hours`, local ISO-8601 with the offset; null when `state` is `none`."
+    )
+
+
+class ReadinessFeel(BaseModel):
+    """The feel signal: the five answers, each a z-score against the athlete's own last 42 days."""
+
+    counted: bool = Field(description="Whether 28 or more of the last 42 days hold an answer, so the signal counts.")
+    days_collected: int = Field(description="The days with at least one answer in the last 42.")
+    worse_items: list[str] = Field(
+        description="The items 1.5 z or more worse than usual, in the order fatigue, sleep, soreness, stress, mood."
+    )
+    day: datetime.date | None = Field(description="The local day of the answers judged; null when none was given.")
+
+
+class ReadinessResponse(BaseModel):
+    """`GET /readiness`: the day's GREEN, AMBER or RED verdict, what fired, and each signal's reading."""
+
+    day: datetime.date = Field(description="The athlete's local day judged.")
+    timezone: str = Field(description="The configured `athlete_timezone` the day and local times are in.")
+    verdict: Literal["GREEN", "AMBER", "RED"] = Field(description="The day's readiness verdict.")
+    fired: list[str] = Field(
+        description=(
+            "The signals that fired, in this order: `hrv_suppressed`, `resting_hr_elevated`, `feel_worse`, "
+            "`recovery_pending`; empty for GREEN."
+        )
+    )
+    hrv: ReadinessHrv = Field(description="The HRV signal.")
+    resting_hr: ReadinessRestingHr = Field(description="The resting heart rate signal.")
+    recovery: ReadinessRecovery = Field(description="The recent hard session signal.")
+    feel: ReadinessFeel = Field(description="The how-you-feel signal.")
+    workout: Literal["hard", "easy", "none", "unknown"] = Field(
+        description="Today's planned workout as judged: hard, easy, none scheduled, or unknown (calendar unread)."
+    )
+
+
+class WellnessReport(BaseModel):
+    """`POST /wellness`: the morning's five answers on a 1-5 scale (1 = best); a skipped item is null."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    day: datetime.date | None = Field(None, description="The local day answered for; absent, the athlete's today.")
+    fatigue: int | None = Field(None, ge=1, le=5, description="1 (best) to 5; null when skipped.")
+    sleep: int | None = Field(None, ge=1, le=5, description="1 (best) to 5; null when skipped.")
+    soreness: int | None = Field(None, ge=1, le=5, description="1 (best) to 5; null when skipped.")
+    stress: int | None = Field(None, ge=1, le=5, description="1 (best) to 5; null when skipped.")
+    mood: int | None = Field(None, ge=1, le=5, description="1 (best) to 5; null when skipped.")
+    sleep_duration_h: float | None = Field(None, description="Hours slept, in h; accepted and not stored.")
+    illness_flag: bool | None = Field(None, description="Whether the athlete is ill; accepted and not stored.")
+
+
+class WellnessDay(BaseModel):
+    """One local day's stored answers; a skipped item is null."""
+
+    day: datetime.date = Field(description="The local day the answers are for.")
+    fatigue: int | None = Field(description="1 (best) to 5; null when skipped.")
+    sleep: int | None = Field(description="1 (best) to 5; null when skipped.")
+    soreness: int | None = Field(description="1 (best) to 5; null when skipped.")
+    stress: int | None = Field(description="1 (best) to 5; null when skipped.")
+    mood: int | None = Field(description="1 (best) to 5; null when skipped.")
+    answered_at: str = Field(description="When the answers were stored, local ISO-8601 with the offset.")
