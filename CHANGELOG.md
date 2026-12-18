@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026-12-17 through 2026-12-18 — Sprints 034–035: Today's paces, send a workout to the watch, re-send moved paces
 
 ### Send a workout to the watch: `runcoach workout send`, `list` and `remove`
 
