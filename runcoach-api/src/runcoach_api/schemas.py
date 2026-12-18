@@ -3793,6 +3793,13 @@ class ReadinessRestingHr(BaseModel):
         description="The mean plus max(2 SD, 3 bpm), in bpm: at or above it reads as elevated."
     )
     day: datetime.date | None = Field(description="The local day of the resting HR reading used.")
+    watch: str | None = Field(
+        None,
+        description=(
+            "The watch that wrote the judged day's figure, so a change of watch is visible; null when the day "
+            "has no reading."
+        ),
+    )
 
 
 class ReadinessRecovery(BaseModel):

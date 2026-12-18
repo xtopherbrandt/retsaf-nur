@@ -480,15 +480,15 @@ def test_ac4_not_enough_days(client, hrv) -> None:
     hrv("normal")
     _feel(FEEL_NONE_WORSE)
     _runs()
-    thirteen = _alternating(D - timedelta(days=28), D - timedelta(days=16), (48, 50))
-    assert len(thirteen) == 13
+    twelve = _alternating(D - timedelta(days=28), D - timedelta(days=17), (48, 50))
+    assert len(twelve) == 12  # with D-1 below, 13 of the 28 days before D hold a figure
     outside = {D - timedelta(days=29): 49}
-    _rhr({**thirteen, **outside, D - timedelta(days=1): 60, D: 60})
+    _rhr({**twelve, **outside, D - timedelta(days=1): 60, D: 60})
     body = _ready(client)
     assert body["resting_hr"]["state"] == "not_enough_days", body["resting_hr"]
     assert "resting_hr_elevated" not in body["fired"], body
 
-    fourteen = {**thirteen, D - timedelta(days=15): 49}
+    fourteen = {**twelve, D - timedelta(days=16): 49, D - timedelta(days=15): 49}
     _rhr({**fourteen, D: 49})
     assert _ready(client)["resting_hr"]["state"] == "normal"
 

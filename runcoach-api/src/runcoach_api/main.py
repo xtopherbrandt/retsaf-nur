@@ -4536,3 +4536,153 @@ def post_wellness(report: WellnessReport) -> WellnessDay:
     finally:
         conn.close()
     return WellnessDay(day=day, answered_at=answered_at, **answers)
+
+
+# ---------------------------------------------------------------------------
+# GET /readiness (F047)
+#
+# Appended below the earlier routes with its own imports, as the routes
+# above are, so the lines cited by number stay in place.
+# ---------------------------------------------------------------------------
+from typing import Literal
+
+from runcoach_api.metrics import readiness as _readiness
+from runcoach_api.metrics import readiness_signals as _readiness_signals
+from runcoach_api.metrics.readiness_types import (
+    FEEL_WINDOW_DAYS,
+    RHR_WINDOW_DAYS,
+    HrvSignal,
+    RecoverySignal,
+)
+from runcoach_api.schemas import (
+    ReadinessFeel,
+    ReadinessHrv,
+    ReadinessRecovery,
+    ReadinessResponse,
+    ReadinessRestingHr,
+)
+
+# The 28-day window of the day itself and of each of the two days before it.
+_READINESS_RHR_READ_DAYS = RHR_WINDOW_DAYS + 2
+# Runs started in the 4 local days before the judged one: 72 h is the longest recovery.
+_READINESS_RUN_READ_DAYS = 4
+
+
+def _readiness_hrv(day: datetime.date) -> HrvSignal:
+    """The F005/F028 verdict for ``day`` as ``GET /metrics/hrv`` serves it; its day is the newest
+    reading the 7-day window judged on (null when it judged on none)."""
+    trend = get_hrv_trend(from_=day, to=day)
+    newest = max((reading.date for reading in trend.included), default=None)
+    return HrvSignal(verdict=trend.verdict, cause=trend.unavailable_reason, day=newest)
+
+
+def _readiness_rhr_days(rows: list[dict]) -> tuple[dict[datetime.date, float], dict[datetime.date, str]]:
+    """One Garmin day figure per local day: ``settled`` over ``not_final``, then the later
+    ``reading_time`` (F036's first two rank steps), across every watch; and the watch that wrote it."""
+    chosen: dict[datetime.date, dict] = {}
+    for row in rows:
+        if row["garmin_day_bpm"] is None:
+            continue
+        day = datetime.date.fromisoformat(row["day"])
+        rank = (row["state"] == "settled", datetime.datetime.fromisoformat(row["reading_time"]))
+        held = chosen.get(day)
+        if held is None or rank > (
+            held["state"] == "settled",
+            datetime.datetime.fromisoformat(held["reading_time"]),
+        ):
+            chosen[day] = row
+    return (
+        {day: float(row["garmin_day_bpm"]) for day, row in chosen.items()},
+        {day: row["watch"] for day, row in chosen.items()},
+    )
+
+
+def _local_iso(moment: datetime.datetime | None, zone: ZoneInfo) -> str | None:
+    return None if moment is None else moment.astimezone(zone).isoformat()
+
+
+def _utc_text(moment: datetime.datetime) -> str:
+    """``moment`` in the stored ``start_time`` form, UTC with ``+00:00``."""
+    return moment.astimezone(datetime.UTC).isoformat()
+
+
+@app.get(
+    "/readiness",
+    response_model=ReadinessResponse,
+    operation_id="getReadiness",
+    tags=["Subjective"],
+)
+def get_readiness(
+    day: datetime.date | None = Query(None),  # noqa: B008 -- FastAPI's parameter idiom
+    workout: Literal["hard", "easy", "none", "unknown"] = Query(...),
+) -> ReadinessResponse:
+    """The morning readiness verdict for one local day (F047 AC-3 to AC-8, AC-13).
+
+    ``day`` defaults to the athlete's local today in ``athlete_timezone`` (through the ``_utcnow``
+    seam); a ``workout`` outside hard, easy, none and unknown is a 422. The four signals are read
+    here and fused by ``metrics.readiness.fuse``: the HRV verdict as ``get_hrv_trend`` serves it, one
+    Garmin resting HR per local day from ``daily_resting_hr``, the answers of the 42 days before and
+    the run loads of the 4 days before. Recovery is judged at now for today and at the start of the
+    judged local day otherwise, so a past day reads the same every time. Times are served in the
+    configured zone with their offset. Nothing is written.
+    """
+    zone = ZoneInfo(db._load_config_cached().athlete_timezone)
+    now = _utcnow()
+    today = now.astimezone(zone).date()
+    if day is None:
+        day = today
+    day_start = datetime.datetime.combine(day, datetime.time.min, tzinfo=zone)
+    at = now if day == today else day_start
+    runs_from = datetime.datetime.combine(
+        day - datetime.timedelta(days=_READINESS_RUN_READ_DAYS), datetime.time.min, tzinfo=zone
+    )
+    runs_until = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time.min, tzinfo=zone)
+
+    hrv = _readiness_hrv(day)  # AC-8: an unavailable verdict keeps its cause
+    conn = db.get_connection()
+    try:
+        rhr_rows = db.list_resting_hr(conn, day - datetime.timedelta(days=_READINESS_RHR_READ_DAYS), day)
+        feel_rows = db.read_wellness(conn, day - datetime.timedelta(days=FEEL_WINDOW_DAYS), day)
+        loads = db.read_run_loads(conn, _utc_text(runs_from), _utc_text(runs_until))
+    finally:
+        conn.close()
+
+    # AC-4: one figure per local day; AC-13: with no figure for the day, the newest day held.
+    by_day, watches = _readiness_rhr_days(rhr_rows)
+    resting_hr = _readiness_signals.resting_hr_signal(by_day, day)
+    if resting_hr.state == "no_reading":
+        resting_hr = replace(resting_hr, day=max(by_day, default=None))
+    feel = _readiness_signals.feel_signal(feel_rows, day)
+    # AC-3: a load of null or under 60 is never hard; the signal reads only runs ended by ``at``.
+    recovery: RecoverySignal = _readiness_signals.recovery_signal(loads, at)
+
+    fused = _readiness.fuse(day, hrv, resting_hr, feel, recovery, workout)
+    return ReadinessResponse(
+        day=fused.day,
+        timezone=zone.key,
+        verdict=fused.verdict,
+        fired=list(fused.fired),
+        hrv=ReadinessHrv(verdict=hrv.verdict, cause=hrv.cause, day=hrv.day),
+        resting_hr=ReadinessRestingHr(
+            state=resting_hr.state,
+            bpm=resting_hr.bpm,
+            mean_bpm=resting_hr.mean_bpm,
+            threshold_bpm=resting_hr.threshold_bpm,
+            day=resting_hr.day,
+            watch=watches.get(day) if day in by_day else None,
+        ),
+        recovery=ReadinessRecovery(
+            state=recovery.state,
+            session_end=_local_iso(recovery.session_end, zone),
+            load=recovery.load,
+            hours=recovery.hours,
+            recovered_at=_local_iso(recovery.recovered_at, zone),
+        ),
+        feel=ReadinessFeel(
+            counted=feel.counted,
+            days_collected=feel.days_collected,
+            worse_items=list(feel.worse_items),
+            day=feel.day,
+        ),
+        workout=fused.workout,
+    )
