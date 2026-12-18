@@ -666,7 +666,7 @@ Not: critical speed for either row, not read while it is slower than threshold p
 Pinned: none
 Why: research/04 section 3 sets VO2max reps at about 3K to 5K pace, speed reps faster than VO2max pace and strides at mile to 3K effort; with no vVO2max served the race line stands in, and the clamp keeps the rows from overlapping, the athlete's engineering defaults (H-53); a missing race line or threshold degrades as Scope says, never to a guessed pace.
 
-**REG-38.** The day-of readiness gate MUST read RED when the HRV axis is degraded, the HRV verdict being `hrv_suppressed` or `hrv_unavailable` with resting HR elevated under REG-40, and 2 or more wellness items each read 1.5 z or more worse than the athlete's own baseline under REG-41.
+**REG-38.** The day-of readiness gate MUST read RED when the HRV axis is degraded, the HRV verdict being `hrv_suppressed`, or `hrv_unavailable` with resting HR elevated under REG-40, and 2 or more wellness items each read 1.5 z or more worse than the athlete's own baseline under REG-41.
 Scope: `runcoach ready` and `GET /readiness`, judging one local day of the athlete; the injury-risk verdict and hard flags of spec/06 section 6.4 are out, no pain input being served, so RED comes from HRV, resting HR and the wellness items only.
 Not: a single wellness item or a single degraded axis, which REG-39 reads; an absolute cutoff on any input; a RED that reschedules the displaced session, which needs the weekly plan; a write to Garmin, which REG-43 governs.
 Pinned: none
