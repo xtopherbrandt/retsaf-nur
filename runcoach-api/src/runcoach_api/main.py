@@ -4499,3 +4499,40 @@ def get_workout_shape(
         knobs=ShapeKnobs(**dataclasses.asdict(shape.knobs)),
         steps=[_served_step(step, row.anchor_type) for step in shape.steps],
     )
+
+
+# ---------------------------------------------------------------------------
+# POST /wellness (F047)
+#
+# Appended below the earlier routes with its own imports, as the routes
+# above are, so the lines cited by number stay in place.
+# ---------------------------------------------------------------------------
+from runcoach_api.schemas import WellnessDay, WellnessReport
+
+
+@app.post(
+    "/wellness",
+    response_model=WellnessDay,
+    operation_id="postWellness",
+    tags=["Subjective"],
+)
+def post_wellness(report: WellnessReport) -> WellnessDay:
+    """Store the morning's five answers for one local day (F047 AC-1) and return the stored day.
+
+    ``day`` defaults to the athlete's local today in ``athlete_timezone`` (read as ``get_hrv_trend``
+    reads it, through the ``_utcnow`` seam), never the machine's day. The POST replaces the day's
+    row: an item it leaves out is stored as no answer (null). ``WellnessReport`` refuses an answer
+    outside 1-5 with a 422 before any write; ``sleep_duration_h`` and ``illness_flag`` are accepted
+    and not stored.
+    """
+    zone = ZoneInfo(db._load_config_cached().athlete_timezone)
+    now = _utcnow().astimezone(zone)
+    day = report.day if report.day is not None else now.date()
+    answers = {item: getattr(report, item) for item in db.WELLNESS_ITEMS}
+    answered_at = now.isoformat(timespec="seconds")
+    conn = db.get_connection()
+    try:
+        db.persist_wellness(conn, day, answers, answered_at)
+    finally:
+        conn.close()
+    return WellnessDay(day=day, answered_at=answered_at, **answers)

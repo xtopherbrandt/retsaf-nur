@@ -73,7 +73,7 @@ tags:
   - name: Workouts
     description: "Engine-planned/structured workouts + compliance. x-readiness: planned. Owner: spec/05."
   - name: Subjective
-    description: "Session-RPE, wellness, pain reports. x-readiness: planned. Owner: research/03, routed per spec/08 §8.4."
+    description: "Session-RPE, wellness, pain reports. x-readiness: implemented for POST /wellness (the five morning answers; F047); planned otherwise; each operation's own x-readiness is authoritative. Owner: research/03, routed per spec/08 §8.4."
   - name: State & Metrics
     description: "Physiological state model + derived metrics, with confidence. x-readiness: implemented for getState (GET /state, threshold pace, the endurance exponent b, and critical speed with D'), getHrvTrend (GET /metrics/hrv) and getLoadChart (GET /metrics/load, the fitness, fatigue and form chart) and recomputeSessionResponse (POST /sessions/{session_id}/response/recompute, a running session's steady-stretch response summary) and getResponseMetrics (GET /metrics/response, the weekly heart rate and efficiency at 4:45-5:15/km and per-run decoupling) and getBuildups (GET /metrics/buildups, each training build-up since 2019 with its load, cost of work, resting heart rate, races and how it ended); planned otherwise. Owner: spec/03, spec/04."
   - name: Decisions & Changes
@@ -1096,7 +1096,16 @@ paths:
       tags: [Subjective]
       operationId: postWellness
       summary: Five-item wellness check-in
-      x-readiness: planned
+      description: >
+        F047. The morning's five answers for one local day, each 1-5 (1 = best)
+        or null when skipped; day defaults to the athlete's local today in
+        athlete_timezone. A POST replaces the day's stored answers, an item it
+        leaves out stored as null. 422, with nothing written, for an answer
+        outside 1-5 or an extra key. sleep_duration_h and illness_flag are
+        accepted and not stored. The 200 response is the stored WellnessDay;
+        the planned ChangeSet (a loop-closure summary) has no implementation.
+        As-built errors are FastAPI {detail}.
+      x-readiness: implemented
       x-owner-spec: "research/03 §3.3 (five-item wellness); spec/06 §6.2.4 (readiness fusion)"
       x-story: [subjective-feedback]
       requestBody:
@@ -1106,10 +1115,10 @@ paths:
             schema: { $ref: "#/components/schemas/WellnessReport" }
       responses:
         "200":
-          description: Captured; loop-closure summary
+          description: Stored; the day's answers as stored
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ChangeSet" }
+              schema: { $ref: "#/components/schemas/WellnessDay" }
 
   /pain:
     post:
@@ -3268,16 +3277,30 @@ components:
 
     WellnessReport:
       type: object
-      description: Five-item wellness (research/03 §3.3), each 1–5.
-      required: [fatigue, sleep, soreness, stress, mood]
+      description: Five-item wellness (research/03 §3.3), each 1–5 (1 = best); a skipped item is null or absent.
+      additionalProperties: false
       properties:
-        fatigue: { type: integer, minimum: 1, maximum: 5 }
-        sleep: { type: integer, minimum: 1, maximum: 5 }
-        soreness: { type: integer, minimum: 1, maximum: 5 }
-        stress: { type: integer, minimum: 1, maximum: 5 }
-        mood: { type: integer, minimum: 1, maximum: 5 }
-        sleep_duration_h: { type: number, nullable: true }
-        illness_flag: { type: boolean, nullable: true }
+        day: { type: string, format: date, nullable: true, description: "The local day answered for; absent, the athlete's today." }
+        fatigue: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        sleep: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        soreness: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        stress: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        mood: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        sleep_duration_h: { type: number, nullable: true, description: "Hours slept; accepted and not stored." }
+        illness_flag: { type: boolean, nullable: true, description: "Accepted and not stored." }
+
+    WellnessDay:
+      type: object
+      description: One local day's stored wellness answers (F047); a skipped item is null.
+      required: [day, fatigue, sleep, soreness, stress, mood, answered_at]
+      properties:
+        day: { type: string, format: date, description: "The local day the answers are for." }
+        fatigue: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        sleep: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        soreness: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        stress: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        mood: { type: integer, minimum: 1, maximum: 5, nullable: true }
+        answered_at: { type: string, description: "When the answers were stored, local ISO-8601 with the offset." }
 
     PainReport:
       type: object

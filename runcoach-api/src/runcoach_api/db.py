@@ -419,6 +419,11 @@ _SCHEMA_DDL = """
                       garmin_day_bpm INTEGER, garmin_7day_avg_bpm INTEGER NULL,
                       reading_time TEXT, utc_offset_s INTEGER, file_time_created TEXT NULL,
                       PRIMARY KEY (day, watch_serial));
+    -- F047: the morning's five answers, one row per local day (YYYY-MM-DD in
+    -- athlete_timezone), each 1-5 or NULL when skipped; answered_at is local
+    -- ISO-8601 with the offset. Written by persist_wellness; names no session.
+    CREATE TABLE IF NOT EXISTS wellness_answers (day TEXT PRIMARY KEY, fatigue INTEGER,
+      sleep INTEGER, soreness INTEGER, stress INTEGER, mood INTEGER, answered_at TEXT NOT NULL);
 """
 
 # The entered-values table's name, for callers and tests that address it.
@@ -4481,3 +4486,33 @@ def read_buildup_inputs(conn: sqlite3.Connection) -> dict:
         "episodes": episodes,
         "races": races,
     }
+
+
+# ---------------------------------------------------------------------------
+# F047: the morning wellness answers
+#
+# Appended below the earlier functions, so the lines cited by number stay in place.
+# ---------------------------------------------------------------------------
+WELLNESS_ITEMS: tuple[str, ...] = ("fatigue", "sleep", "soreness", "stress", "mood")
+
+
+def persist_wellness(conn: sqlite3.Connection, day: date, answers: Mapping[str, int | None], at: str) -> None:
+    """Store ``day``'s five answers, replacing any row the day already has (F047 AC-1).
+
+    ``answers`` maps each of ``WELLNESS_ITEMS`` to 1-5; an item absent or None was skipped and is
+    stored NULL, so a later POST that skips an item clears that item's earlier answer. ``at`` is
+    ``answered_at``. Values are not screened here: the route's ``WellnessReport`` does that. The
+    caller has run ``init_schema`` and holds no open transaction; a fault rolls the write back."""
+    values = [answers.get(item) for item in WELLNESS_ITEMS]
+    try:
+        conn.execute(
+            "INSERT INTO wellness_answers (day, fatigue, sleep, soreness, stress, mood, answered_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day) DO UPDATE SET fatigue = excluded.fatigue, "
+            "sleep = excluded.sleep, soreness = excluded.soreness, stress = excluded.stress, "
+            "mood = excluded.mood, answered_at = excluded.answered_at",
+            (day.isoformat(), *values, at),
+        )
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
