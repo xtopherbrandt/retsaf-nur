@@ -23,8 +23,9 @@ The served field names are read from the response models.
 
 **The resting heart rate claim.** Before the build-up report, the daily resting heart rate rows were
 "stored and shown only" and "fed no metric". The report reads them (allowed by statement in
-``test_resting_hr_feeds_nothing.py``), and nothing reads the report, so the live documents now say
-that only the build-up report reads them. The sweep test fails when a live document says again that
+``test_resting_hr_feeds_nothing.py``), and nothing reads the report; the morning readiness check
+(F047) reads them too, for its resting HR signal, so the live documents now say that the readiness
+check and, besides it, only the build-up report read them. The sweep test fails when a live document says again that
 no metric reads them; the dated CHANGELOG sections are records and are not read.
 
 **What this file does not show.** It pins words, not their truth on the athlete's store. The
@@ -249,24 +250,40 @@ def test_no_claim_says_nothing_reads_resting_hr():
     for hit in hits:
         print(f"  {hit}")
     assert not hits
-    # Each live statement of who reads the rows names the build-up report instead.
+    # Each live statement of who reads the rows names the readiness check and the build-up report.
     spec02 = _flat(SPEC02.read_text(encoding="utf-8"))
     assert (
-        "they feed no decision: only the build-up report (`GET /metrics/buildups`, dated note 2026-11-25 in "
-        "spec/03 section 3.5) reads them, nothing reads the report, and a test fails when anything else "
-        "starts to read them"
+        "they feed one decision, the readiness check (`GET /readiness`, F047, `research/00` REG-40), and "
+        "besides it only the build-up report (`GET /metrics/buildups`, dated note 2026-11-25 in spec/03 "
+        "section 3.5) reads them; nothing reads the report, and a test fails when anything else starts to "
+        "read them"
     ) in spec02
-    assert "feed no decision; only the build-up report reads them (section 2.3.6)" in spec02
+    assert (
+        "feed one decision, the readiness check (`GET /readiness`, F047); besides it only the build-up report "
+        "reads them (section 2.3.6)"
+    ) in spec02
     contract = _read(CONTRACT)
     # The tag, and the listRestingHr operation as the contract and the route's docstring both word it.
-    assert "stored and shown; read only by getBuildups, which nothing reads." in contract
-    assert "stored as written and shown; only GET /metrics/buildups reads them." in contract
-    sentence = "stored and shown, and read only by GET /metrics/buildups, which nothing reads."
+    assert (
+        "stored and shown; read only by getReadiness, for its resting HR signal, and by getBuildups, which "
+        "nothing reads."
+    ) in contract
+    assert "stored as written and shown; only GET /readiness and GET /metrics/buildups read them." in contract
+    sentence = (
+        "stored and shown, and read only by GET /readiness, for its resting HR signal, and by "
+        "GET /metrics/buildups, which nothing reads."
+    )
     main = _read(API_SRC / "main.py")
     assert sentence in contract and sentence in main
-    assert "The rows are stored and shown; no decision reads them, only the build-up report (F041)." in main
+    assert (
+        "The rows are stored and shown; one decision reads them, the readiness check (F047), and besides it "
+        "only the build-up report (F041)."
+    ) in main
     schemas_source = _read(API_SRC / "schemas.py")
-    assert "stored as written and shown; no decision reads them, only the build-up report (F041)." in schemas_source
+    assert (
+        "stored as written and shown; one decision reads them, the readiness check (F047), and besides it "
+        "only the build-up report (F041)."
+    ) in schemas_source
     # The report itself: nothing reads it, in the route, the model and the contract.
     assert "Computed on read; nothing is written, and nothing reads the report." in main
     assert "Computed on read; nothing is written, and nothing reads the report." in contract

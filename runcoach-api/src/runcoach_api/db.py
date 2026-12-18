@@ -2212,8 +2212,9 @@ def _write_race_tag(conn: sqlite3.Connection, session_id: str, tag: str | None) 
     conn.execute("UPDATE sessions SET activity_tag = ? WHERE session_id = ?", (tag, session_id))
 
 
-# What a stored run is, by sport, written once: the race-tag apply, the lap-candidate read and the
-# Strava load reconcile (``STRAVA_RECONCILE_SQL``, which prefixes its table alias) all read it.
+# What a stored run is, by sport, written once: the race-tag apply, the lap-candidate read, the
+# Strava load reconcile (``STRAVA_RECONCILE_SQL``) and ``read_run_loads`` all read it, the last two
+# with their table alias prefixed.
 _SPORT_IS_RUNNING = "sport = 'running'"
 
 
@@ -4549,7 +4550,7 @@ def read_run_loads(conn: sqlite3.Connection, since_iso: str, until_iso: str) -> 
         f"""
         SELECT s.start_time, s.timer_time_s, l.load_value
         FROM sessions s JOIN {SESSION_LOADS_TABLE} l USING (session_id)
-        WHERE s.sport = 'running' AND s.start_time >= ? AND s.start_time < ?
+        WHERE s.{_SPORT_IS_RUNNING} AND s.start_time >= ? AND s.start_time < ?
         ORDER BY s.start_time
         """,
         (since_iso, until_iso),

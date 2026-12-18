@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 2026-12-18 — Sprint 036: Morning readiness check, and the send-record fixes
 
 ### How ready are you today: `runcoach ready`
