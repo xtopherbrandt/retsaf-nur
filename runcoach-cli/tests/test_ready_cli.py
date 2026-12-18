@@ -34,11 +34,12 @@ import importlib.util
 import json
 import re
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -634,7 +635,7 @@ def test_ac9_amber_offers_softened_and_writes_only_on_y(ready, fake_garmin_worko
 
 def test_ac9_already_softened_offers_nothing_on_amber(ready, fake_garmin_workouts) -> None:
     # @AC-9: a workout already softened today is not offered again on AMBER: the line names when (in
-    # the served zone, 14:05Z is 06:05 in Vancouver), with no prompt and no write. On RED its removal
+    # the served zone, 14:05Z in Vancouver's local time), with no prompt and no write. On RED its removal
     # is still offered.
     softened = _tempo_entry(
         softened_at="2026-12-17T14:05:00+00:00",
@@ -646,7 +647,11 @@ def test_ac9_already_softened_offers_nothing_on_amber(ready, fake_garmin_workout
     out = run.result.output
     assert run.result.exit_code == 0, out
     [line] = [line for line in out.splitlines() if "already softened at" in line]
-    assert "06:05" in line, line
+    local = (
+        datetime.fromisoformat("2026-12-17T14:05:00+00:00").astimezone(ZoneInfo(ZONE_NAME)).strftime("%H:%M")
+    )
+    assert local != "14:05", local  # the zone conversion is still proven
+    assert local in line, (local, line)
     assert "[y/N]" not in out and SOFTEN_PROMPT not in out, out
     assert fake.writes == [], fake.calls
 
@@ -813,7 +818,9 @@ def test_ac13_failed_fetch_judges_stored_data_dated(ready, fake_garmin_workouts)
         assert run.result.exit_code == 0, (label, out)
         assert "Could not fetch from Garmin" in out, (label, out)
         # AC-13: "if the fetch fails, it says why": the injected reason is printed.
-        reason = "connection refused" if label == "open fails" else "could not reach Garmin Connect (timed out)"
+        reason = (
+            "connection refused" if label == "open fails" else "could not reach Garmin Connect (timed out)"
+        )
         assert reason in out, (label, out)
         assert all(out.count(_prompt(item)) == 1 for item in ITEMS), (label, out)
         assert len(run.api.wellness) == 1, (label, run.api.wellness)

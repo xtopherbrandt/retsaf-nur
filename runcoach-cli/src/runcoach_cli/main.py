@@ -11,6 +11,7 @@ from runcoach_cli.commands import (
     loads,
     paces,
     profile,
+    ready,
     response,
     resting_hr,
     sessions,
@@ -41,6 +42,7 @@ app.command(name="resting-hr")(resting_hr.resting_hr)
 app.command(name="buildups")(buildups.buildups)
 app.command(name="import")(imports.import_archive)
 app.command(name="import-status")(imports.import_status)
+app.command(name="ready")(ready.ready)  # AC-1 AC-13
 profile_app.command(name="show")(profile.show)
 profile_app.command(name="set")(profile.set_profile)
 history_app.command(name="add")(profile.history_add)
