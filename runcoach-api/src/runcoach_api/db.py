@@ -4516,3 +4516,42 @@ def persist_wellness(conn: sqlite3.Connection, day: date, answers: Mapping[str, 
         conn.rollback()
         raise
     conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# F047: the readiness readers (appended so the lines cited above stay in place)
+# ---------------------------------------------------------------------------
+_WELLNESS_COLUMNS: tuple[str, ...] = ("day", *WELLNESS_ITEMS, "answered_at")
+_RUN_LOAD_COLUMNS: tuple[str, ...] = ("start_time", "timer_time_s", "load_value")
+
+
+def read_wellness(conn: sqlite3.Connection, since: date, until: date) -> list[dict]:
+    """The ``wellness_answers`` rows with ``day`` in [``since``, ``until``] (both inclusive), by day.
+
+    Each row is a dict of ``day`` (``YYYY-MM-DD``), the five ``WELLNESS_ITEMS`` (1-5 or None when
+    skipped) and ``answered_at`` as stored. One SELECT; nothing is written."""
+    rows = conn.execute(
+        f"SELECT {', '.join(_WELLNESS_COLUMNS)} FROM wellness_answers WHERE day >= ? AND day <= ? ORDER BY day",
+        (since.isoformat(), until.isoformat()),
+    ).fetchall()
+    return [dict(zip(_WELLNESS_COLUMNS, row)) for row in rows]
+
+
+def read_run_loads(conn: sqlite3.Connection, since_iso: str, until_iso: str) -> list[dict]:
+    """Every running session with a saved load whose ``start_time`` is in [``since_iso``, ``until_iso``).
+
+    The bounds are UTC ISO text in the stored form (``2026-12-15T05:00:00+00:00``) and compare as
+    text against ``sessions.start_time``; the caller converts local bounds to UTC. Each row is a dict
+    of ``start_time``, ``timer_time_s`` and ``load_value`` (None when the load was unavailable), by
+    ``start_time``. A session with no ``SESSION_LOADS_TABLE`` row is not returned. One SELECT; nothing
+    is written."""
+    rows = conn.execute(
+        f"""
+        SELECT s.start_time, s.timer_time_s, l.load_value
+        FROM sessions s JOIN {SESSION_LOADS_TABLE} l USING (session_id)
+        WHERE s.sport = 'running' AND s.start_time >= ? AND s.start_time < ?
+        ORDER BY s.start_time
+        """,
+        (since_iso, until_iso),
+    ).fetchall()
+    return [dict(zip(_RUN_LOAD_COLUMNS, row)) for row in rows]
