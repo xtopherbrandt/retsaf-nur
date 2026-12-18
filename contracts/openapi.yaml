@@ -73,7 +73,7 @@ tags:
   - name: Workouts
     description: "Engine-planned/structured workouts + compliance. x-readiness: planned. Owner: spec/05."
   - name: Subjective
-    description: "Session-RPE, wellness, pain reports. x-readiness: implemented for POST /wellness (the five morning answers; F047); planned otherwise; each operation's own x-readiness is authoritative. Owner: research/03, routed per spec/08 §8.4."
+    description: "Session-RPE, wellness, pain reports. x-readiness: implemented for POST /wellness (the five morning answers; F047) and GET /readiness (the morning readiness verdict; F047); planned otherwise; each operation's own x-readiness is authoritative. Owner: research/03, routed per spec/08 §8.4."
   - name: State & Metrics
     description: "Physiological state model + derived metrics, with confidence. x-readiness: implemented for getState (GET /state, threshold pace, the endurance exponent b, and critical speed with D'), getHrvTrend (GET /metrics/hrv) and getLoadChart (GET /metrics/load, the fitness, fatigue and form chart) and recomputeSessionResponse (POST /sessions/{session_id}/response/recompute, a running session's steady-stretch response summary) and getResponseMetrics (GET /metrics/response, the weekly heart rate and efficiency at 4:45-5:15/km and per-run decoupling) and getBuildups (GET /metrics/buildups, each training build-up since 2019 with its load, cost of work, resting heart rate, races and how it ended); planned otherwise. Owner: spec/03, spec/04."
   - name: Decisions & Changes
@@ -1119,6 +1119,43 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/WellnessDay" }
+
+  /readiness:
+    get:
+      tags: [Subjective]
+      operationId: getReadiness
+      summary: Morning readiness verdict (GREEN, AMBER or RED) with its four signals
+      description: >
+        F047. The readiness verdict for one local day in athlete_timezone, fused
+        from four signals: the HRV trend verdict as GET /metrics/hrv serves it,
+        Garmin's resting heart rate for the day against the 28 days before, the
+        morning answers against the athlete's own last 42 days, and the last hard
+        run (HR load 60 or more) with its recovery time. The caller says what
+        today's planned workout is. Recovery is judged at now for today and at
+        the start of the judged day otherwise. Times are local ISO-8601 with the
+        offset of `timezone`. Computed on read; nothing is written. As-built
+        errors are FastAPI {detail}.
+      x-readiness: implemented
+      x-owner-spec: "research/03 §3.3 (five-item wellness); spec/06 §6.2.4 (readiness fusion); runcoach-api F047"
+      x-story: [subjective-feedback]
+      parameters:
+        - name: day
+          in: query
+          required: false
+          description: "The athlete-local day to judge (YYYY-MM-DD); default the athlete's local today."
+          schema: { type: string, format: date }
+        - name: workout
+          in: query
+          required: true
+          description: "Today's planned workout as the caller judged it: hard, easy, none (nothing scheduled) or unknown (calendar unread). Any other value is 422."
+          schema: { type: string, enum: [hard, easy, none, unknown] }
+      responses:
+        "200":
+          description: The day's verdict, what fired and each signal's reading
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReadinessResponse" }
+        "422": { $ref: "#/components/responses/RequestValidationError" }
 
   /pain:
     post:
@@ -3301,6 +3338,72 @@ components:
         stress: { type: integer, minimum: 1, maximum: 5, nullable: true }
         mood: { type: integer, minimum: 1, maximum: 5, nullable: true }
         answered_at: { type: string, description: "When the answers were stored, local ISO-8601 with the offset." }
+
+    ReadinessResponse:
+      type: object
+      description: "getReadiness (F047): the day's GREEN, AMBER or RED verdict, the signals that fired, each signal's reading, and the workout judged."
+      required: [day, timezone, verdict, fired, hrv, resting_hr, recovery, feel, workout]
+      properties:
+        day: { type: string, format: date, description: "The athlete's local day judged." }
+        timezone: { type: string, description: "The configured athlete_timezone the day and the local times are in." }
+        verdict: { type: string, enum: [GREEN, AMBER, RED], description: "The day's readiness verdict." }
+        fired:
+          type: array
+          description: "The signals that fired, in this order: hrv_suppressed, resting_hr_elevated, feel_worse, recovery_pending; empty for GREEN."
+          items: { type: string, enum: [hrv_suppressed, resting_hr_elevated, feel_worse, recovery_pending] }
+        hrv: { $ref: "#/components/schemas/ReadinessHrv" }
+        resting_hr: { $ref: "#/components/schemas/ReadinessRestingHr" }
+        recovery: { $ref: "#/components/schemas/ReadinessRecovery" }
+        feel: { $ref: "#/components/schemas/ReadinessFeel" }
+        workout: { type: string, enum: [hard, easy, none, unknown], description: "Today's planned workout as judged: hard, easy, none scheduled, or unknown (calendar unread)." }
+
+    ReadinessHrv:
+      type: object
+      description: The HRV signal, the HRV trend verdict for the day.
+      required: [verdict, cause, day]
+      properties:
+        verdict: { type: string, enum: [hrv_normal, hrv_suppressed, hrv_unavailable], description: "The HRV trend verdict." }
+        cause: { type: string, nullable: true, description: "Which cause made the verdict hrv_unavailable; null for any other verdict." }
+        day: { type: string, format: date, nullable: true, description: "The local day of the HRV reading judged; null when none was read." }
+
+    ReadinessRestingHr:
+      type: object
+      description: "The resting heart rate signal: the day's Garmin resting HR, in bpm, against the mean of the 28 days before."
+      required: [state, bpm, mean_bpm, threshold_bpm, day]
+      properties:
+        state:
+          type: string
+          enum: [elevated, normal, not_enough_days, no_reading]
+          description: "elevated: at or above the threshold on the day and on at least one of the two days before. not_enough_days: fewer than 14 of the 28 days before hold a reading. no_reading: none for the day."
+        bpm: { type: number, nullable: true, description: "The day's resting heart rate, in bpm; null when none was read." }
+        mean_bpm: { type: number, nullable: true, description: "The mean resting heart rate of the 28 days before, in bpm; null when not_enough_days or no_reading." }
+        threshold_bpm: { type: number, nullable: true, description: "The mean plus max(2 SD, 3 bpm), in bpm: at or above it reads as elevated; null when the mean is null." }
+        day: { type: string, format: date, nullable: true, description: "The local day of the resting HR reading used; with no reading for the judged day, the newest day held; null when none is held." }
+        watch: { type: string, nullable: true, description: "The watch that wrote the judged day's figure, so a change of watch is visible; null when the day has no reading." }
+
+    ReadinessRecovery:
+      type: object
+      description: "The recent hard session signal: the last run with HR load 60 or more and whether its recovery time has passed. A run with a null load is never hard."
+      required: [state, session_end, load, hours, recovered_at]
+      properties:
+        state: { type: string, enum: [pending, passed, none], description: "pending: the recovery time has not passed; passed: it has; none: no hard run to judge." }
+        session_end: { type: string, nullable: true, description: "When the hard run ended, local ISO-8601 with the offset; null when state is none." }
+        load: { type: number, nullable: true, description: "The hard run's F017 HR load; null when state is none." }
+        hours: { type: integer, nullable: true, description: "The recovery time in h: 48, or 72 at load 90 or more; null when state is none." }
+        recovered_at: { type: string, nullable: true, description: "session_end plus hours, local ISO-8601 with the offset; null when state is none." }
+
+    ReadinessFeel:
+      type: object
+      description: The how-you-feel signal, the five answers each as a z-score against the athlete's own last 42 days.
+      required: [counted, days_collected, worse_items, day]
+      properties:
+        counted: { type: boolean, description: "Whether 28 or more of the last 42 days hold an answer, so the signal counts." }
+        days_collected: { type: integer, description: "The days with at least one answer in the last 42." }
+        worse_items:
+          type: array
+          description: "The items 1.5 z or more worse than usual, in the order fatigue, sleep, soreness, stress, mood."
+          items: { type: string, enum: [fatigue, sleep, soreness, stress, mood] }
+        day: { type: string, format: date, nullable: true, description: "The local day of the answers judged; null when none was given." }
 
     PainReport:
       type: object
