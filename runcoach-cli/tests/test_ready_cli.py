@@ -812,6 +812,9 @@ def test_ac13_failed_fetch_judges_stored_data_dated(ready, fake_garmin_workouts)
         out = run.result.output
         assert run.result.exit_code == 0, (label, out)
         assert "Could not fetch from Garmin" in out, (label, out)
+        # AC-13: "if the fetch fails, it says why": the injected reason is printed.
+        reason = "connection refused" if label == "open fails" else "could not reach Garmin Connect (timed out)"
+        assert reason in out, (label, out)
         assert all(out.count(_prompt(item)) == 1 for item in ITEMS), (label, out)
         assert len(run.api.wellness) == 1, (label, run.api.wellness)
         lines = _signal_lines(out)
