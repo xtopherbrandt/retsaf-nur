@@ -3,7 +3,7 @@
 Two runcoach commands (a remove and a sync's re-send, say) each read the record, worked, and wrote
 the whole dict back, so the later write undid the earlier one. ``change_entry`` re-reads under
 ``record_lock`` and writes back only its own key; these tests pin the re-read, the wait, the stale
-takeover (by rename, never unlink-then-create) and the POSIX-only PID probe.
+takeover (serialized behind a breaker file, never moving a lock) and the POSIX-only PID probe.
 """
 
 from __future__ import annotations
@@ -183,24 +183,24 @@ def test_no_pid_probe_off_posix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert read_record()[1].name == "A"
 
 
-def test_stale_takeover_is_atomic(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stale_takeover_is_serialized_behind_a_breaker(monkeypatch: pytest.MonkeyPatch) -> None:
     write_record({1: _entry(1, "A")})
     _write_lock(os.getpid(), age_s=workouts_record.LOCK_STALE_S + 30)
     lock = _lock_path()
-    calls: list[tuple[str, str, str | None]] = []
+    breaker = lock.with_name(LOCK_FILE_NAME + ".breaker")
+    calls: list[tuple[str, str]] = []
     real_replace, real_unlink, real_open = os.replace, os.unlink, os.open
 
     def spy_replace(src, dst, *args, **kwargs):
-        calls.append(("replace", str(src), str(dst)))
+        calls.append(("replace", str(src)))
         return real_replace(src, dst, *args, **kwargs)
 
     def spy_unlink(path, *args, **kwargs):
-        calls.append(("unlink", str(path), None))
+        calls.append(("unlink", str(path)))
         return real_unlink(path, *args, **kwargs)
 
     def spy_open(path, flags, *args, **kwargs):
-        if str(path) == str(lock):
-            calls.append(("open", str(path), None))
+        calls.append(("open", str(path)))
         return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(workouts_record.os, "replace", spy_replace)
@@ -208,17 +208,45 @@ def test_stale_takeover_is_atomic(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(workouts_record.os, "open", spy_open)
 
     with record_lock(wait_s=0.5):
-        aside = [c for c in calls if c[0] == "replace" and c[1] == str(lock)]
-        assert len(aside) == 1
-        assert aside[0][2].startswith(str(lock) + ".stale.")
-        rename_at = calls.index(aside[0])
-        winning_open = max(i for i, c in enumerate(calls) if c[0] == "open")
-        assert winning_open > rename_at
-        # The live lock path is never unlinked before the new O_EXCL create.
-        assert ("unlink", str(lock), None) not in calls[:winning_open]
+        assert [c for c in calls if c[0] == "replace"] == []  # a lock is never moved
+        take_breaker = calls.index(("open", str(breaker)))
+        drop_stale = calls.index(("unlink", str(lock)))
+        create_own = max(i for i, c in enumerate(calls) if c == ("open", str(lock)))
+        drop_breaker = calls.index(("unlink", str(breaker)))
+        assert take_breaker < drop_stale < create_own < drop_breaker
         assert lock.exists()
-        assert not os.path.exists(aside[0][2])  # the aside copy is cleaned up
+        assert lock.read_text(encoding="utf-8") != f"{os.getpid()} 2026-12-18T10:00:00+00:00"
+        assert not breaker.exists()
     assert not lock.exists()
+
+
+def test_a_stale_breaker_is_cleared_and_a_held_one_is_not() -> None:
+    write_record({1: _entry(1, "A")})
+    lock = _lock_path()
+    breaker = lock.with_name(LOCK_FILE_NAME + ".breaker")
+    _write_lock(os.getpid(), age_s=workouts_record.LOCK_STALE_S + 30)
+
+    # A fresh breaker: another command is mid-takeover, so this one waits and leaves both alone.
+    breaker.write_text("4000000 2026-12-18T10:00:00+00:00", encoding="utf-8")
+    with pytest.raises(RecordError), record_lock(wait_s=0.2):
+        pytest.fail("the lock was taken while another command held the breaker")
+    assert breaker.exists() and lock.exists()
+
+    # A breaker left by a command that crashed holding it: cleared, then the stale lock is taken.
+    stamp = time.time() - workouts_record.LOCK_STALE_S - 30
+    os.utime(breaker, (stamp, stamp))
+    change_entry(1, lambda current: replace(current, name="taken past a dead breaker"))
+    assert read_record()[1].name == "taken past a dead breaker"
+    assert not lock.exists() and not breaker.exists()
+
+
+def test_a_release_leaves_another_holders_lock_alone() -> None:
+    write_record({1: _entry(1, "A")})
+    lock = _lock_path()
+    with record_lock():
+        # Another command took the lock over meanwhile (this one held it past LOCK_STALE_S).
+        lock.write_text("4000000 2026-12-18T11:00:00+00:00", encoding="utf-8")
+    assert lock.read_text(encoding="utf-8") == "4000000 2026-12-18T11:00:00+00:00"
 
 
 def test_two_takeovers_of_one_stale_lock_leave_one_holder(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,3 +279,99 @@ def test_two_takeovers_of_one_stale_lock_leave_one_holder(monkeypatch: pytest.Mo
     assert list(lock.parent.glob(LOCK_FILE_NAME + ".stale.*")) == []
     b_holds[0].__exit__(None, None, None)
     assert not lock.exists()
+
+
+def _b_takes_over_when_a_judges(monkeypatch: pytest.MonkeyPatch, lock, b_text: list[str]) -> list[object]:
+    """Patch ``_lock_is_stale`` so command B takes the stale lock over the moment A judges it stale."""
+    real_is_stale = workouts_record._lock_is_stale
+    b_holds: list[object] = []
+
+    def b_takes_over(path):
+        stale = real_is_stale(path)
+        if stale and not b_holds:
+            b = record_lock(wait_s=0.5)
+            b_holds.append(b)
+            b.__enter__()
+            b_text.append(lock.read_text(encoding="utf-8"))
+        return stale
+
+    monkeypatch.setattr(workouts_record, "_lock_is_stale", b_takes_over)
+    return b_holds
+
+
+def _when_a_takes_over(monkeypatch: pytest.MonkeyPatch, b_text: list[str], act) -> None:
+    """Run ``act`` once, at A's first lock-file create after B took over (A is mid-takeover)."""
+    real_create = workouts_record._create_lock
+    done: list[bool] = []
+
+    def create(path, *args, **kwargs):
+        if b_text and not done:  # B has finished taking over
+            done.append(True)
+            act()
+        return real_create(path, *args, **kwargs)
+
+    monkeypatch.setattr(workouts_record, "_create_lock", create)
+
+
+def test_three_contenders_for_one_stale_lock_leave_one_holder(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A and B (and D) all see the same stale lock. B takes it over first; A then acts on its stale
+    # judgement; D, still looping, tries to create the lock while A is mid-takeover.
+    write_record({1: _entry(1, "A")})
+    _write_lock(os.getpid(), age_s=workouts_record.LOCK_STALE_S + 30)
+    lock = _lock_path()
+    holders: dict[str, str] = {}
+    b_text: list[str] = []
+    b_holds = _b_takes_over_when_a_judges(monkeypatch, lock, b_text)
+    d_holds: list[object] = []
+
+    def d_tries() -> None:
+        d = record_lock(wait_s=0.3)
+        try:
+            d.__enter__()
+        except RecordError:
+            return
+        d_holds.append(d)
+        holders["D"] = lock.read_text(encoding="utf-8")
+
+    _when_a_takes_over(monkeypatch, b_text, d_tries)
+
+    a = record_lock(wait_s=0.3)
+    try:
+        a.__enter__()
+    except RecordError:
+        pass
+    else:
+        holders["A"] = lock.read_text(encoding="utf-8")
+        a.__exit__(None, None, None)
+        pytest.fail("A acquired the lock while B held it")
+
+    assert len(b_holds) == 1 and b_text
+    holders["B"] = b_text[0]
+    on_disk = lock.read_text(encoding="utf-8")
+    assert len(holders) == 1, f"two commands hold the lock: {sorted(holders)}"
+    assert {name: text == on_disk for name, text in holders.items()} == {"B": True}
+    assert list(lock.parent.glob(LOCK_FILE_NAME + ".*")) == []
+    b_holds[0].__exit__(None, None, None)
+    for d in d_holds:
+        d.__exit__(None, None, None)
+    assert not lock.exists()
+
+
+def test_a_released_lock_is_never_restored_as_an_orphan(monkeypatch: pytest.MonkeyPatch) -> None:
+    # B took the stale lock over; A, judged on the stale lock, is mid-takeover when B releases.
+    # A then gets the free lock, and after A leaves no lock file remains that nobody holds.
+    write_record({1: _entry(1, "A")})
+    _write_lock(os.getpid(), age_s=workouts_record.LOCK_STALE_S + 30)
+    lock = _lock_path()
+    b_text: list[str] = []
+    b_holds = _b_takes_over_when_a_judges(monkeypatch, lock, b_text)
+    _when_a_takes_over(monkeypatch, b_text, lambda: b_holds[0].__exit__(None, None, None))
+
+    a_ran: list[str] = []
+    with record_lock(wait_s=0.5):  # A
+        a_ran.append(lock.read_text(encoding="utf-8"))
+
+    assert len(b_holds) == 1 and b_text
+    assert a_ran and a_ran[0] != b_text[0]
+    assert not lock.exists(), f"orphan lock left behind: {lock.read_text(encoding='utf-8')!r}"
+    assert list(lock.parent.glob(LOCK_FILE_NAME + ".*")) == []

@@ -210,6 +210,10 @@ def _lock_is_stale(lock: Path) -> bool:
     return False
 
 
+def _lock_text() -> str:
+    return f"{os.getpid()} {datetime.now(UTC).isoformat()}"
+
+
 def _create_lock(lock: Path, text: str | None = None) -> bool:
     """Create the lock with ``O_EXCL`` and write ``text`` (default ``"<pid> <ISO UTC time>"``).
 
@@ -220,7 +224,7 @@ def _create_lock(lock: Path, text: str | None = None) -> bool:
     except FileExistsError:
         return False
     if text is None:
-        text = f"{os.getpid()} {datetime.now(UTC).isoformat()}"
+        text = _lock_text()
     try:
         os.write(fd, text.encode())
     finally:
@@ -228,35 +232,67 @@ def _create_lock(lock: Path, text: str | None = None) -> bool:
     return True
 
 
-def _take_over_stale(lock: Path, judged: str) -> bool:
-    """Rename the stale lock aside, then create a new one with ``O_EXCL``; ``True`` when taken.
-
-    ``judged`` is the lock's text as read when it was judged stale. Never unlink-then-create: two
-    takers could both succeed. A ``FileNotFoundError`` on the rename means another taker won, so
-    the caller keeps waiting. When the copy renamed aside is not the lock judged stale (another
-    taker's fresh lock replaced it meanwhile), it is put back if the lock path is still free and
-    the caller keeps waiting: a takeover never creates over a lock it did not judge stale.
-    """
-    aside = lock.with_name(lock.name + f".stale.{os.getpid()}")
+def _read_or_none(path: Path) -> str | None:
     try:
-        os.replace(lock, aside)
+        return path.read_text(encoding="utf-8")
     except FileNotFoundError:
+        return None
+
+
+def _unlink_if_text(path: Path, text: str) -> None:
+    """Remove ``path`` only while its text is still ``text`` (a lock never deletes another holder's).
+
+    On Windows an unlink fails while another command has the file open for its brief read; retry for
+    up to a second rather than leave a lock nobody holds behind.
+    """
+    deadline = time.monotonic() + 1.0
+    while _read_or_none(path) == text:
+        try:
+            os.unlink(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def _clear_stale_breaker(breaker: Path) -> None:
+    """Remove a breaker older than ``LOCK_STALE_S`` (its command crashed holding it), if unchanged."""
+    judged = _read_or_none(breaker)
+    try:
+        old = time.time() - os.stat(breaker).st_mtime > LOCK_STALE_S
+    except FileNotFoundError:
+        return
+    if judged is not None and old:
+        _unlink_if_text(breaker, judged)
+
+
+def _take_over_stale(lock: Path, judged: str, text: str | None = None) -> bool:
+    """Replace the stale lock with ours (``text``) under ``<lock>.breaker``; ``True`` when taken.
+
+    ``judged`` is the lock's text as read when it was judged stale. Only the command holding the
+    breaker (``O_EXCL``) may unlink a lock, and only while the lock's text still equals ``judged``:
+    a lock another command took over or released meanwhile is left alone. A lock is never moved,
+    so a command that gets ``False`` keeps waiting and never leaves a lock nobody holds.
+    """
+    breaker = lock.with_name(lock.name + ".breaker")
+    mine = _lock_text()
+    if not _create_lock(breaker, mine):
+        _clear_stale_breaker(breaker)
         return False
     try:
-        try:
-            moved = aside.read_text(encoding="utf-8")
-        except OSError:
-            moved = None
-        if moved != judged:
-            if moved is not None:
-                _create_lock(lock, moved)
+        if _read_or_none(lock) != judged:
             return False
-        return _create_lock(lock)
-    finally:
         try:
-            os.unlink(aside)
+            os.unlink(lock)
         except FileNotFoundError:
             pass
+        # A command creating the lock in this gap (not by takeover) wins the O_EXCL; we then wait.
+        return _create_lock(lock, text)
+    finally:
+        _unlink_if_text(breaker, mine)
 
 
 # Never hold the lock across a Garmin call or a prompt: take it only for the re-read and the write
@@ -266,10 +302,11 @@ def _record_lock(wait_s: float) -> Iterator[None]:
     lock = _lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + wait_s
-    while not _create_lock(lock):
+    own = _lock_text()
+    while not _create_lock(lock, own):
         try:
             judged = lock.read_text(encoding="utf-8")
-            if _lock_is_stale(lock) and _take_over_stale(lock, judged):
+            if _lock_is_stale(lock) and _take_over_stale(lock, judged, own):
                 break
         except FileNotFoundError:
             continue
@@ -282,10 +319,7 @@ def _record_lock(wait_s: float) -> Iterator[None]:
     try:
         yield
     finally:
-        try:
-            os.unlink(lock)
-        except FileNotFoundError:
-            pass
+        _unlink_if_text(lock, own)
 
 
 def record_lock(wait_s: float = LOCK_WAIT_S) -> AbstractContextManager[None]:
