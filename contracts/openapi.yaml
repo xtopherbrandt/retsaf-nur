@@ -60,8 +60,12 @@ servers:
 tags:
   - name: System
     description: "Liveness/version. x-readiness: implemented."
+  - name: Auth
+    description: "Sign-in (Apple, Google, emailed code, local owner), sessions, refresh, sign-out. x-readiness: planned. Owner: spec/ui-06 §6.2–§6.3."
   - name: Auth & Athlete
     description: "Session, profile, onboarding. x-readiness: implemented for GET /me (the profile and HR anchors), PATCH /me (entries and settings) and the dated HR history (GET, POST /me/hr-history and DELETE /me/hr-history/{entry_id}); planned otherwise (backend is single-athlete/no-auth today); each operation's own x-readiness is authoritative. Owner: spec/01, spec/04 section 4.4."
+  - name: Devices
+    description: "Push-notification device registration. x-readiness: planned. Owner: spec/ui-03 §3.10."
   - name: Connections & Sync
     description: "Garmin OAuth + sync controls. x-readiness: planned. Owner: spec/02; Garmin API per research/07 §10. `runcoach sync` (F022) implements none of these operations: it is a CLI client of ingestSession."
   - name: Goal
@@ -105,6 +109,250 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HealthResponse" }
+
+  # ------------------------------------------------------------------ Auth
+  /auth/config:
+    get:
+      tags: [Auth]
+      operationId: getAuthConfig
+      summary: Auth mode and the enabled sign-in providers (unauthenticated)
+      description: >
+        Read at boot so `/auth` renders only real options. `local` mode is a
+        single-owner install on the athlete's own machine (ui-06 §6.2).
+      security: []
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.2, §6.3.1"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #2"
+      responses:
+        "200":
+          description: Auth configuration
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthConfig" }
+              example: { mode: accounts, providers: [apple, google, email] }
+
+  /auth/providers/{provider}:start:
+    post:
+      tags: [Auth]
+      operationId: startProviderSignIn
+      summary: Begin Apple or Google sign-in (or link a provider to the signed-in account)
+      description: >
+        Returns the provider authorize URL; the backend is the `redirect_uri`
+        and finishes the exchange server-side, then redirects to
+        `/auth/callback/{provider}` with `status`, `reason` and, for a native
+        auth session, a single-use `handoff` code. In `link` mode the call
+        must carry the bearer token of the account being linked; in
+        `sign_in` mode it is unauthenticated.
+      security: [{}, { bearerAuth: [] }]
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.3"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #1, #11"
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, platform]
+              properties:
+                mode: { type: string, enum: [sign_in, link] }
+                platform: { type: string, enum: [web, native] }
+                return_to: { type: string, nullable: true, description: "App path to resume after sign-in (allow-listed by the backend)." }
+      responses:
+        "200":
+          description: Authorize URL to redirect to
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorize_url]
+                properties:
+                  authorize_url: { type: string, format: uri }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /auth/apple:exchangeIdentityToken:
+    post:
+      tags: [Auth]
+      operationId: exchangeAppleIdentityToken
+      summary: Exchange a native Sign in with Apple identity token for a session (iOS)
+      security: []
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.3"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #1"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identity_token, nonce]
+              properties:
+                identity_token: { type: string }
+                authorization_code: { type: string, nullable: true }
+                nonce: { type: string }
+                full_name: { type: string, nullable: true, description: "Apple supplies the name on first sign-in only." }
+      responses:
+        "200": { $ref: "#/components/responses/SessionIssued" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /auth/handoff:exchange:
+    post:
+      tags: [Auth]
+      operationId: exchangeHandoffCode
+      summary: Exchange the single-use hand-off code from a native auth session
+      security: []
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.3, §6.4"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #1"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [handoff_code, code_verifier]
+              properties:
+                handoff_code: { type: string }
+                code_verifier: { type: string, description: "PKCE-style verifier binding the code to the app instance that started the flow." }
+      responses:
+        "200": { $ref: "#/components/responses/SessionIssued" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /auth/email:start:
+    post:
+      tags: [Auth]
+      operationId: startEmailCode
+      summary: Email a one-time sign-in code
+      description: Always 202 for a well-formed address (no account enumeration). 429 with code `rate_limited`.
+      security: []
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.3"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #1"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "202":
+          description: Code sent if the address can receive mail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  resend_after_s: { type: integer }
+                  expires_in_s: { type: integer }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/email:verify:
+    post:
+      tags: [Auth]
+      operationId: verifyEmailCode
+      summary: Verify an emailed code and receive a session
+      security: []
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.3"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #1"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code, platform]
+              properties:
+                email: { type: string, format: email }
+                code: { type: string, pattern: "^[0-9]{6}$" }
+                platform: { type: string, enum: [web, native] }
+      responses:
+        "200": { $ref: "#/components/responses/SessionIssued" }
+        "401":
+          description: "`code_invalid` or `code_expired`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/local-owner:
+    post:
+      tags: [Auth]
+      operationId: createLocalOwnerSession
+      summary: Open the owner's session on a local install (local mode only)
+      description: >
+        Exists only when the backend runs in `local` mode. All four protections
+        of ui-06 §6.2 are required: local mode; loopback-only listener; any
+        request carrying `Forwarded` or `X-Forwarded-For` is refused; the
+        `Origin` header must equal the configured app origin. Otherwise 403
+        (or 404 when not in local mode).
+      security: []
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.2"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #3"
+      responses:
+        "200": { $ref: "#/components/responses/SessionIssued" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /auth/session:refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshSession
+      summary: Refresh the access token
+      description: Web sends the httpOnly refresh cookie; native sends `refresh_token` in the body. Refresh tokens rotate.
+      security: []
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.3; spec/ui-03 §3.10"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #1"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: { type: string, description: "Native only." }
+      responses:
+        "200": { $ref: "#/components/responses/SessionIssued" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /auth/session:signOut:
+    post:
+      tags: [Auth]
+      operationId: signOut
+      summary: End this device's session (revokes its refresh token; clears the web cookie)
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.3.4"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #1"
+      responses:
+        "204": { description: Signed out }
+
+  /auth/sessions:signOutAll:
+    post:
+      tags: [Auth]
+      operationId: signOutAllDevices
+      summary: End every session for this account
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.3.4, §6.9"
+      x-story: [authenticate]
+      x-addition: "ui-06 §6.13 #1"
+      responses:
+        "204": { description: All sessions revoked }
 
   # ------------------------------------------------------- Auth & Athlete
   /me:
@@ -170,6 +418,119 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Athlete" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      tags: [Auth & Athlete]
+      operationId: deleteAccount
+      summary: Delete the account and all its data
+      description: Also revokes every vendor connection and push registration, and ends every session. Irreversible; the UI confirms it (ui-06 §6.12).
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.9, §6.12"
+      x-addition: "ui-06 §6.13 #11"
+      responses:
+        "202": { description: Deletion accepted; sessions revoked immediately }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /me/sign-in-methods:
+    get:
+      tags: [Auth & Athlete]
+      operationId: listSignInMethods
+      summary: Sign-in methods linked to this account
+      description: Add a method with startProviderSignIn in `link` mode.
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.9"
+      x-addition: "ui-06 §6.13 #11"
+      responses:
+        "200":
+          description: Linked methods
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SignInMethod" }
+
+  /me/sign-in-methods/{method_id}:
+    delete:
+      tags: [Auth & Athlete]
+      operationId: removeSignInMethod
+      summary: Unlink a sign-in method (refused for the last one)
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.9"
+      x-addition: "ui-06 §6.13 #11"
+      parameters:
+        - { name: method_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Removed }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`last_method` — the account would have no way to sign in."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /me/data-export:
+    post:
+      tags: [Auth & Athlete]
+      operationId: requestDataExport
+      summary: Request an export of all the athlete's data
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.9; contents per spec/ui-12"
+      x-addition: "ui-06 §6.13 #11"
+      responses:
+        "202":
+          description: Export queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataExport" }
+
+  /me/data-export/{export_id}:
+    get:
+      tags: [Auth & Athlete]
+      operationId: getDataExport
+      summary: Export status and, when ready, a download link with expiry
+      x-readiness: planned
+      x-owner-spec: "spec/ui-06 §6.9"
+      x-addition: "ui-06 §6.13 #11"
+      parameters:
+        - { name: export_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Export
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataExport" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /me/notification-preferences:
+    get:
+      tags: [Auth & Athlete]
+      operationId: getNotificationPreferences
+      summary: Notification preferences (fields specified by spec/ui-12)
+      x-readiness: planned
+      x-owner-spec: "spec/ui-12"
+      x-addition: "ui-06 §6.13 #12"
+      responses:
+        "200":
+          description: Preferences
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationPreferences" }
+    put:
+      tags: [Auth & Athlete]
+      operationId: updateNotificationPreferences
+      summary: Replace notification preferences
+      x-readiness: planned
+      x-owner-spec: "spec/ui-12"
+      x-addition: "ui-06 §6.13 #12"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NotificationPreferences" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationPreferences" }
         "422": { $ref: "#/components/responses/ValidationError" }
 
   /me/hr-history:
@@ -251,16 +612,15 @@ paths:
     post:
       tags: [Auth & Athlete]
       operationId: createAthlete
-      summary: Create an athlete via the onboarding questionnaire (feeds cold-start)
+      summary: Create the athlete for the signed-in account from the onboarding questionnaire (feeds cold-start)
       description: >
-        Account creation fused with the onboarding questionnaire. The payload is
-        the data front-end for the cold-start estimator; it must collect exactly
-        the fields spec/04 §4.4 consumes, plus consent to import historical Garmin
-        data for the initial fit.
-      security: []
+        Authenticated: creates the athlete for the calling account; 409 when
+        the account already has one. The payload is the data front-end for the
+        cold-start estimator (spec/04 §4.4) and the athlete input (spec/01 §1.3).
       x-readiness: planned
-      x-owner-spec: "spec/04 §4.4 (cold-start fields); spec/01"
+      x-owner-spec: "spec/04 §4.4 (cold-start fields); spec/01 §1.3"
       x-story: [create-athlete, onboarding-starting-state]
+      x-addition: "ui-06 §6.13 #4, #5"
       requestBody:
         required: true
         content:
@@ -272,8 +632,109 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Athlete" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/ValidationError" }
+
+  /reference/activity-scale:
+    get:
+      tags: [Auth & Athlete]
+      operationId: getActivityScale
+      summary: The levels of the self-rated activity scale for the shipped non-exercise model
+      description: Ordered levels for whichever non-exercise model the engine ships (spec/04 §4.4.2's swappable coefficients). `OnboardingInput.self_rated_activity` is validated against these codes.
+      security: []
+      x-readiness: planned
+      x-owner-spec: "spec/04 §4.4.2"
+      x-story: [onboarding-starting-state]
+      x-addition: "ui-06 §6.13 #6"
+      responses:
+        "200":
+          description: Activity scale
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, levels]
+                properties:
+                  model: { type: string, description: "Identifier of the non-exercise model whose scale this is." }
+                  levels:
+                    type: array
+                    items:
+                      type: object
+                      required: [code, label]
+                      properties:
+                        code: { type: integer }
+                        label: { type: string }
+                        description: { type: string, nullable: true }
+
+  # ---------------------------------------------------------------- Devices
+  /devices:
+    post:
+      tags: [Devices]
+      operationId: registerPushDevice
+      summary: Register a push target (APNs or FCM token, or a Web Push subscription)
+      description: Idempotent per token/endpoint — re-registering returns the existing id.
+      x-readiness: planned
+      x-owner-spec: "spec/ui-03 §3.10"
+      x-addition: "ui-03 §3.14 #1"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PushDeviceInput" }
+      responses:
+        "201":
+          description: Registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PushDevice" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /devices/{device_id}:
+    delete:
+      tags: [Devices]
+      operationId: unregisterPushDevice
+      summary: Remove a push target (sign-out, permission revoked)
+      x-readiness: planned
+      x-owner-spec: "spec/ui-03 §3.10"
+      x-addition: "ui-03 §3.14 #1"
+      parameters:
+        - { name: device_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Removed }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # --------------------------------------------------- Connections & Sync
+  /connections:
+    get:
+      tags: [Connections & Sync]
+      operationId: listConnections
+      summary: Every vendor connection the backend supports, with status and capabilities
+      x-readiness: planned
+      x-owner-spec: "spec/02; spec/ui-06 §6.7"
+      x-story: [connect-garmin]
+      x-addition: "ui-06 §6.13 #8"
+      responses:
+        "200":
+          description: Connections (Garmin first)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Connection" }
+              example:
+                - vendor: garmin
+                  status: connected
+                  capabilities:
+                    - { capability: completed_activities, state: granted }
+                    - { capability: plan_push, state: granted }
+                    - { capability: resting_hrv, state: not_granted }
+                    - { capability: history, state: granted }
+                  account_label: null
+                  connected_at: "2026-11-02T08:20:00Z"
+                  history_import: { state: complete, imported_count: 412, total: 412, earliest_date: "2025-01-03", latest_date: "2026-11-01", error: null }
+                  devices_seen: [{ name: "Forerunner 965", last_seen_at: "2026-12-17T06:41:00Z", hr_source: chest_strap }]
+                  retention_on_disconnect: kept
 
   # --------------------------------------------------- Connections & Sync
   /connections/garmin:
@@ -295,11 +756,25 @@ paths:
       tags: [Connections & Sync]
       operationId: initiateGarminConnect
       summary: Begin the Garmin OAuth authorization handoff
-      description: Returns the provider authorize URL the client redirects to. Token exchange is server-side.
+      description: >
+        Returns the provider authorize URL the client redirects to. Token
+        exchange is server-side. On return the backend redirects to
+        `/setup/connections/garmin?status=<connected|denied|cancelled|error>&reason=<code>&from=<from>`
+        (on native, through the `runcoach://` scheme), preserving the `from`
+        value supplied here.
       x-readiness: planned
-      x-note: "Not implemented by `runcoach sync`, a CLI client of ingestSession."
-      x-owner-spec: "research/07 §4.3, §10 (Garmin Connect Developer OAuth)"
+      x-owner-spec: "research/02 (Garmin Connect Developer OAuth)"
       x-story: [connect-garmin]
+      x-addition: "ui-06 §6.13 #8"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                from: { type: string, nullable: true, enum: [onboarding, null], description: "Echoed on the return redirect." }
+                platform: { type: string, enum: [web, native], default: web }
       responses:
         "200":
           description: Authorize URL to redirect the athlete to
@@ -319,6 +794,35 @@ paths:
       x-story: [connect-garmin]
       responses:
         "204": { description: Disconnected }
+
+  /connections/garmin/history-import:
+    post:
+      tags: [Connections & Sync]
+      operationId: startHistoryImport
+      summary: Record consent to import Garmin history and start the import
+      description: Consent covers Garmin history only (ui-06 §6.5.3). Progress is read from `Connection.history_import`.
+      x-readiness: planned
+      x-owner-spec: "spec/02; spec/04 §4.4 (initial fit)"
+      x-story: [onboarding-starting-state, sync-completed-from-garmin]
+      x-addition: "ui-06 §6.13 #8"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consent]
+              properties:
+                consent: { type: boolean, const: true }
+      responses:
+        "202":
+          description: Import started
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connection" }
+        "409":
+          description: "`not_connected` or `import_in_progress`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   /sync/status:
     get:
@@ -362,19 +866,22 @@ paths:
       operationId: pushPlanToDevice
       summary: Push the current plan's upcoming workouts to the Garmin device
       description: >
-        Uses the Garmin Training API workout create/schedule capability
-        (research/07 §10). Normally automatic on plan change (apply-and-notify);
-        this is the manual "push now" control.
+        Uses the Garmin Training API workout create/schedule capability.
+        Normally automatic on plan change (apply-and-notify); this is the
+        manual "push now" control. 409 `no_plan` when there is no plan to push.
       x-readiness: planned
-      x-note: "Not implemented. `runcoach workout send` sends one workout from the CLI through the unofficial garminconnect route `runcoach sync` uses; the Garmin Training API is open only to approved businesses."
-      x-owner-spec: "research/07 §4.8, §10"
+      x-owner-spec: "research/02; spec/05 §5.8"
       x-story: [sync-plan-to-garmin]
+      x-addition: "ui-06 §6.13 #9"
       responses:
         "202":
           description: Push accepted
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SyncStatus" }
+        "409":
+          description: "`no_plan` or `not_connected`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   # ------------------------------------------------------------------ Goal
   /goal:
@@ -599,6 +1106,114 @@ paths:
         "500":
           description: "The load chart could not be built; the detail is the chart's message, and nothing is stored"
           content: { application/json: { schema: { type: object } } }
+    post:
+      tags: [Goal]
+      operationId: uploadGoalCourse
+      summary: Upload a course file (GPX, TCX or FIT) and resolve it to an elevation profile
+      description: >
+        Resolution (resampling, interpolation, quality flags) per spec/02's
+        course-geometry ingestion and spec/01 §1.2.1. A course not referenced
+        by any contract may be expired by the backend (recommended 7 days);
+        getGoalCourse then returns 404.
+      x-readiness: planned
+      x-owner-spec: "spec/01 §1.2.1; spec/02"
+      x-story: [initialize-race-goal]
+      x-addition: "ui-07 §7.11 #3"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: "One .gpx, .tcx or .fit file, ≤ 20 MB." }
+      responses:
+        "201":
+          description: Resolved course
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CourseProfile" }
+        "413":
+          description: "`too_large`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "422":
+          description: "`unreadable_file` or `unsupported_type`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /goal/course:fromSession:
+    post:
+      tags: [Goal]
+      operationId: createGoalCourseFromSession
+      summary: Resolve a course from a recorded session's track
+      x-readiness: planned
+      x-owner-spec: "spec/01 §1.2.1; spec/02"
+      x-story: [initialize-race-goal]
+      x-addition: "ui-07 §7.11 #3"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_id]
+              properties:
+                session_id: { type: string }
+      responses:
+        "201":
+          description: Resolved course
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CourseProfile" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: "`no_elevation` or `no_track` — the session cannot yield a course."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /goal/course/{course_id}:
+    get:
+      tags: [Goal]
+      operationId: getGoalCourse
+      summary: Read a resolved course back (with points)
+      x-readiness: planned
+      x-owner-spec: "spec/01 §1.2.1"
+      x-story: [initialize-race-goal]
+      x-addition: "ui-07 §7.11 #3"
+      parameters:
+        - { name: course_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Course
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CourseProfile" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /goal/history:
+    get:
+      tags: [Goal]
+      operationId: listGoalHistory
+      summary: Superseded and completed goal contracts, newest first
+      x-readiness: planned
+      x-owner-spec: "spec/01; spec/09 §9.3.4"
+      x-story: [initialize-race-goal]
+      x-addition: "ui-07 §7.11 #8"
+      parameters:
+        - $ref: "#/components/parameters/Since"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Page of past contracts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: "#/components/schemas/GoalHistoryEntry" }
 
   /goal/proposals:
     get:
@@ -621,16 +1236,46 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/GoalProposal" }
 
+  /goal/proposals/{proposal_id}:
+    get:
+      tags: [Goal]
+      operationId: getGoalProposal
+      summary: One proposal, in any status (the decide screen's read)
+      x-readiness: planned
+      x-owner-spec: "spec/08 §8.5.2"
+      x-story: [respond-to-goal-change-proposal]
+      x-addition: "ui-07 §7.11 #7"
+      parameters:
+        - $ref: "#/components/parameters/ProposalId"
+      responses:
+        "200":
+          description: Proposal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalProposal" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /goal/proposals/{proposal_id}:accept:
     post:
       tags: [Goal]
       operationId: acceptGoalProposal
-      summary: Accept a system-proposed goal change
+      summary: Accept one option of a goal-change proposal
+      description: Closes every other open proposal as `superseded`. 409 `proposal_not_open` when the proposal is no longer open.
       x-readiness: planned
       x-owner-spec: "spec/08 §8.5.2"
       x-story: [respond-to-goal-change-proposal]
+      x-addition: "ui-07 §7.11 #7"
       parameters:
         - $ref: "#/components/parameters/ProposalId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [option_id]
+              properties:
+                option_id: { type: string }
       responses:
         "200":
           description: Proposal accepted; new goal contract in force
@@ -638,6 +1283,31 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/GoalContract" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`proposal_not_open`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /goal/proposals/{proposal_id}:decline:
+    post:
+      tags: [Goal]
+      operationId: declineGoalProposal
+      summary: Keep the current goal (decline the proposal)
+      x-readiness: planned
+      x-owner-spec: "spec/08 §8.5.2; research/00 §1.9"
+      x-story: [respond-to-goal-change-proposal]
+      x-addition: "ui-02 §2.5.4 #7"
+      parameters:
+        - $ref: "#/components/parameters/ProposalId"
+      responses:
+        "200":
+          description: Declined
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalProposal" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`proposal_not_open`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   # -------------------------------------------------------- Plan & Calendar
   /calendar:
@@ -1077,8 +1747,10 @@ paths:
       x-readiness: planned
       x-owner-spec: "research/03 (session-RPE); routed per spec/08 §8.4"
       x-story: [subjective-feedback]
+      x-addition: "ui-03 §3.14 #2"
       parameters:
         - $ref: "#/components/parameters/WorkoutId"
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -1086,7 +1758,7 @@ paths:
             schema: { $ref: "#/components/schemas/SessionFeedback" }
       responses:
         "200":
-          description: Captured; loop-closure summary of any resulting plan change
+          description: Captured (or replayed — same key returns the original result); loop-closure summary of any resulting plan change
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChangeSet" }
@@ -1165,6 +1837,9 @@ paths:
       x-readiness: planned
       x-owner-spec: "research/03 §3.5 (pain traffic-light); spec/06 §6.4 (injury-risk verdict)"
       x-story: [subjective-feedback]
+      x-addition: "ui-03 §3.14 #2"
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -1172,7 +1847,7 @@ paths:
             schema: { $ref: "#/components/schemas/PainReport" }
       responses:
         "200":
-          description: Captured; may return a safety/escalation instruction
+          description: Captured (or replayed); may return a safety/escalation instruction
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChangeSet" }
@@ -1463,10 +2138,11 @@ paths:
       tags: [Decisions & Changes]
       operationId: getChanges
       summary: Apply-and-notify change feed (poll-first; upgradeable to SSE later)
-      description: The "what changed since you last looked" feed. Poll with the cursor; the client model is written so a later SSE/WebSocket transport needs no schema change.
+      description: The "what changed since you last looked" feed. Poll with the cursor; the client model is written so a later SSE/WebSocket transport needs no schema change. `unseen_count` drives the Today badge.
       x-readiness: planned
       x-owner-spec: "spec/06 §6.8 (apply-and-notify); spec/09"
       x-story: [review-changes]
+      x-addition: "ui-05 §5.9 #12"
       parameters:
         - $ref: "#/components/parameters/Since"
         - $ref: "#/components/parameters/Limit"
@@ -1479,10 +2155,78 @@ paths:
                 allOf:
                   - $ref: "#/components/schemas/Page"
                   - type: object
+                    required: [unseen_count]
                     properties:
                       items:
                         type: array
                         items: { $ref: "#/components/schemas/ChangeFeedItem" }
+                      unseen_count: { type: integer, minimum: 0, description: "Unseen items across the whole feed, not just this page." }
+              example:
+                items:
+                  - { id: chg_77, timestamp: "2026-12-18T05:01:00Z", kind: plan_change, summary: "Tuesday's intervals moved to Wednesday", decision_id: dec_8812, target_id: wk_501, seen: false, seen_at: null, safety_instruction: null, acknowledged_at: null }
+                next_cursor: null
+                unseen_count: 1
+
+  /changes/{change_id}:
+    get:
+      tags: [Decisions & Changes]
+      operationId: getChange
+      summary: One change-feed item by id (deep-link and notification target)
+      x-readiness: planned
+      x-owner-spec: "spec/06 §6.8; spec/09"
+      x-story: [review-changes]
+      x-addition: "ui-02 §2.5.4 #1"
+      parameters:
+        - $ref: "#/components/parameters/ChangeId"
+      responses:
+        "200":
+          description: Change-feed item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeFeedItem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /changes/{change_id}:seen:
+    post:
+      tags: [Decisions & Changes]
+      operationId: markChangeSeen
+      summary: Mark one change-feed item seen (idempotent)
+      x-readiness: planned
+      x-owner-spec: "spec/ui-02 §2.8"
+      x-story: [review-changes]
+      x-addition: "ui-02 §2.5.4 #3"
+      parameters:
+        - $ref: "#/components/parameters/ChangeId"
+      responses:
+        "200":
+          description: Item, now seen
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeFeedItem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /changes/{change_id}:acknowledge:
+    post:
+      tags: [Decisions & Changes]
+      operationId: acknowledgeSafety
+      summary: Acknowledge a safety item (retires the safety banner; a record, not a decline)
+      description: Only for `kind = safety`; 409 `not_safety` otherwise. Acknowledging changes nothing in the plan and is idempotent.
+      x-readiness: planned
+      x-owner-spec: "spec/06 §6.4.3, §6.8"
+      x-story: [review-changes]
+      x-addition: "ui-02 §2.5.4 #4"
+      parameters:
+        - $ref: "#/components/parameters/ChangeId"
+      responses:
+        "200":
+          description: Item, now acknowledged
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeFeedItem" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`not_safety`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   /decisions/{decision_id}:
     get:
@@ -1508,16 +2252,22 @@ paths:
     get:
       tags: [Coach]
       operationId: getCoachMessages
-      summary: Conversation history
+      summary: Conversation history, newest first, paged backwards
+      description: >
+        Without a cursor, returns the newest page (newest first). `before`
+        pages backwards through older history; `since` returns messages newer
+        than a cursor (poll). Pass at most one of the two.
       x-readiness: planned
       x-owner-spec: "spec/08"
       x-story: [discuss-race-goal, explain-any-change]
+      x-addition: "ui-05 §5.9 #13"
       parameters:
         - $ref: "#/components/parameters/Since"
+        - { name: before, in: query, required: false, schema: { type: string }, description: "Opaque cursor from a prior page's prev_cursor." }
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: Page of messages
+          description: Page of messages, newest first
           content:
             application/json:
               schema:
@@ -1528,6 +2278,10 @@ paths:
                       items:
                         type: array
                         items: { $ref: "#/components/schemas/CoachMessage" }
+                      prev_cursor:
+                        type: string
+                        nullable: true
+                        description: Pass as `before` to fetch older messages; null at the start of the conversation.
     post:
       tags: [Coach]
       operationId: sendCoachMessage
@@ -1541,6 +2295,7 @@ paths:
       x-readiness: planned
       x-owner-spec: "spec/08 §8.4 (structured-input contract); spec/09 (records read)"
       x-story: [discuss-race-goal, modify-upcoming-workouts, subjective-feedback, explain-any-change]
+      x-addition: "ui-02 §2.5.4 #6"
       requestBody:
         required: true
         content:
@@ -1550,9 +2305,13 @@ paths:
               required: [text]
               properties:
                 text: { type: string, maxLength: 8000 }
+                context:
+                  allOf: [ { $ref: "#/components/schemas/CoachContext" } ]
+                  nullable: true
+                  description: The `?ctx=` seed of the screen the question was asked from (ui-02 §2.8).
       responses:
         "200":
-          description: Assistant reply (may reference decisions and/or a resulting ChangeSet)
+          description: Assistant reply (may reference decisions, a resulting ChangeSet, or a goal hand-off)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CoachMessage" }
@@ -2269,6 +3028,26 @@ components:
       in: path
       required: true
       schema: { type: integer }
+    ChangeId:
+      name: change_id
+      in: path
+      required: true
+      schema: { type: string }
+    Provider:
+      name: provider
+      in: path
+      required: true
+      schema: { type: string, enum: [apple, google] }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, format: uuid }
+      description: >
+        Client-generated per write, reused on offline replay (ui-03 §3.10). A
+        repeat with the same key within 7 days returns the original response
+        and applies nothing twice; the same key with a different body is 422
+        `idempotency_mismatch`.
 
   responses:
     Unauthorized:
@@ -2307,6 +3086,22 @@ components:
                       items: { oneOf: [ { type: string }, { type: integer } ] }
                     msg: { type: string }
                     type: { type: string }
+    Forbidden:
+      description: Not permitted
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    RateLimited:
+      description: "`rate_limited`; `Retry-After` header carries seconds."
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    SessionIssued:
+      description: >
+        Session issued. Web: the refresh token is set as an httpOnly, Secure,
+        SameSite cookie and omitted from the body. Native: `refresh_token` is
+        in the body.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Session" }
 
   schemas:
 
@@ -2323,6 +3118,20 @@ components:
             code: { type: string, example: not_found }
             message: { type: string }
             details: { type: object, additionalProperties: true }
+    DuplicateSessionError:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              type: object
+              properties:
+                code: { const: duplicate_session }
+                details:
+                  type: object
+                  required: [session_id]
+                  properties:
+                    session_id: { type: string }
 
     Page:
       type: object
@@ -2361,6 +3170,12 @@ components:
       properties:
         direction: { type: string, enum: [improving, stable, declining, unknown] }
         rate: { type: number, nullable: true, description: "Units per week; sign matches direction." }
+    CodedMessage:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string, description: "The engine's words." }
 
     # ---- System ---------------------------------------------------------
     HealthResponse:
@@ -2369,6 +3184,80 @@ components:
       properties:
         status: { type: string, enum: [ok] }
         version: { type: string }
+    # ---- Auth -----------------------------------------------------------
+    AuthConfig:
+      type: object
+      required: [mode, providers]
+      x-addition: "ui-06 §6.13 #2"
+      properties:
+        mode: { type: string, enum: [accounts, local] }
+        providers:
+          type: array
+          description: Empty in `local` mode.
+          items: { type: string, enum: [apple, google, email] }
+    Session:
+      type: object
+      required: [access_token, token_type, expires_at]
+      x-addition: "ui-06 §6.13 #1"
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, enum: [bearer] }
+        expires_at: { type: string, format: date-time }
+        refresh_token: { type: string, nullable: true, description: "Native responses only; web uses the httpOnly cookie." }
+        is_new_account: { type: boolean, default: false }
+    SignInMethod:
+      type: object
+      required: [id, kind]
+      x-addition: "ui-06 §6.13 #11"
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [apple, google, email] }
+        label: { type: string, nullable: true, description: "e.g. the email address, or Apple's relay address." }
+        linked_at: { type: string, format: date-time }
+    DataExport:
+      type: object
+      required: [id, status]
+      x-addition: "ui-06 §6.13 #11"
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [queued, running, ready, failed, expired] }
+        requested_at: { type: string, format: date-time }
+        download_url: { type: string, format: uri, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+    NotificationPreferences:
+      type: object
+      x-addition: "ui-06 §6.13 #12"
+      description: Fields are specified by spec/ui-12; this placeholder lets the account row read and write a contract. Keys are notification categories; values enable or disable them.
+      additionalProperties: { type: boolean }
+    PushDeviceInput:
+      type: object
+      required: [platform]
+      x-addition: "ui-03 §3.14 #1"
+      properties:
+        platform: { type: string, enum: [apns, fcm, web_push] }
+        token: { type: string, nullable: true, description: "APNs or FCM token." }
+        web_push_subscription:
+          type: object
+          nullable: true
+          description: The browser's PushSubscription JSON.
+          required: [endpoint, keys]
+          properties:
+            endpoint: { type: string, format: uri }
+            keys:
+              type: object
+              required: [p256dh, auth]
+              properties:
+                p256dh: { type: string }
+                auth: { type: string }
+        app_version: { type: string, nullable: true }
+      x-invariant: "`token` is required for apns/fcm; `web_push_subscription` for web_push."
+    PushDevice:
+      type: object
+      required: [id, platform]
+      properties:
+        id: { type: string }
+        platform: { type: string, enum: [apns, fcm, web_push] }
+        registered_at: { type: string, format: date-time }
 
     # ---- Sessions (canonical raw — EXACT to repo models.py / db.py) ------
     IngestResponse:
@@ -2674,21 +3563,47 @@ components:
         distance: { type: string, enum: [km, mi] }
         pace: { type: string, enum: [min_per_km, min_per_mi] }
         temperature: { type: string, enum: [c, f] }
+    KnownBest:
+      type: object
+      description: A recent race result or maximal time trial (spec/01 §1.3 `known_bests`) — a high-value anchor for critical speed and the endurance exponent.
+      required: [distance_m, time_s, date]
+      properties:
+        distance_m: { type: number, exclusiveMinimum: 0 }
+        time_s: { type: number, exclusiveMinimum: 0 }
+        date: { type: string, format: date }
+        conditions:
+          type: object
+          nullable: true
+          properties:
+            temperature_c: { type: number, nullable: true }
+            hilly: { type: boolean, nullable: true }
+            note: { type: string, nullable: true, maxLength: 200 }
 
     OnboardingInput:
       type: object
-      description: "Cold-start questionnaire (planned). Fields must match spec/04 §4.4 exactly at drafting."
+      description: >
+        Cold-start questionnaire, reconciled to spec/01 §1.3 and spec/04 §4.4.2.
+        `birth_date` or `age_years`, not both. `recent_weekly_km` and
+        `runs_per_week` are removed until the engine adopts a self-reported
+        volume seed (ui-06 §6.13 open item 2). `height_cm` is kept for BMI
+        (spec/04 §4.4.2) pending its addition to spec/01 §1.3 (open item 1).
+      x-addition: "ui-06 §6.13 #5"
       required: [consent_import_history]
+      not: { required: [birth_date, age_years] }
       properties:
+        units: { $ref: "#/components/schemas/UnitPrefs" }
         sex: { type: string, enum: [female, male, unspecified] }
         birth_date: { type: string, format: date }
-        height_cm: { type: number, nullable: true }
-        weight_kg: { type: number, nullable: true }
-        resting_hr_bpm: { type: number, nullable: true }
-        self_rated_activity: { type: integer, nullable: true, description: "Non-exercise activity index for the cold-start VO2max seed (spec/04 §4.4)." }
-        recent_weekly_km: { type: number, nullable: true }
-        runs_per_week: { type: integer, nullable: true }
-        consent_import_history: { type: boolean, description: "Consent to import historical Garmin data for the initial fit." }
+        age_years: { type: integer, minimum: 10, maximum: 100 }
+        height_cm: { type: number, minimum: 100, maximum: 250, nullable: true }
+        body_mass_kg: { type: number, minimum: 25, maximum: 250, nullable: true, description: "spec/01 §1.3 name (was weight_kg)." }
+        resting_hr_bpm: { type: number, minimum: 25, maximum: 120, nullable: true }
+        self_rated_activity: { type: integer, nullable: true, description: "A code from getActivityScale (spec/04 §4.4.2 activity_code)." }
+        known_bests:
+          type: array
+          maxItems: 10
+          items: { $ref: "#/components/schemas/KnownBest" }
+        consent_import_history: { type: boolean, description: "Consent to import historical Garmin data (Garmin only) for the initial fit." }
 
     # ---- Goal (getGoal, setGoal and previewGoal implemented; the proposals planned) ----
     GoalContract:
@@ -2719,6 +3634,13 @@ components:
       properties:
         race: { $ref: "#/components/schemas/GoalRaceInput" }
         target_time_s: { type: number, nullable: true, exclusiveMinimum: 0, description: "The athlete's goal finish time in seconds, a finite number above 0, or null; a goal time is stored and compared with the projection (`goal_time_gap`), never proposed." }
+    DeclaredGoal:
+      type: object
+      description: The athlete's declared goal in both forms, computed by the backend from whichever was supplied.
+      required: [finish_time_s, pace_s_per_km]
+      properties:
+        finish_time_s: { type: number }
+        pace_s_per_km: { type: number }
 
     GoalPreviewInput:
       type: object
@@ -2777,6 +3699,47 @@ components:
         date: { type: string, description: "The race day, `YYYY-MM-DD`." }
         distance_m: { type: number }
         name: { type: string, nullable: true }
+    CourseSummary:
+      type: object
+      description: A resolved course without its points.
+      required: [course_id, source, distance_m]
+      properties:
+        course_id: { type: string }
+        source:
+          type: object
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [file, session] }
+            file_name: { type: string, nullable: true }
+            session_id: { type: string, nullable: true }
+        distance_m: { type: number }
+        climb_m: { type: number }
+        descent_m: { type: number }
+        min_altitude_m: { type: number }
+        max_altitude_m: { type: number }
+        mean_altitude_m: { type: number }
+        interpolated_share: { type: number, minimum: 0, maximum: 1 }
+        warnings:
+          type: array
+          description: "e.g. distance_mismatch, no_elevation, sparse_points."
+          items: { $ref: "#/components/schemas/CodedMessage" }
+    CourseProfile:
+      x-addition: "ui-07 §7.11 #3"
+      allOf:
+        - $ref: "#/components/schemas/CourseSummary"
+        - type: object
+          required: [points]
+          properties:
+            points:
+              type: array
+              description: Resampled distance-indexed series (spec/01 §1.2.1).
+              items:
+                type: object
+                required: [distance_m, altitude_m]
+                properties:
+                  distance_m: { type: number }
+                  altitude_m: { type: number }
+                  interpolated: { type: boolean, default: false }
 
     PaceTarget:
       type: object
@@ -3140,31 +4103,109 @@ components:
 
     GapToGoal:
       type: object
-      description: Determinant-decomposed distance between current projection and goal (spec/04 §4.7).
+      description: Determinant-decomposed distance between the current projection and the declared goal (spec/05 §5.7.1; spec/04 §4.7).
+      x-addition: "ui-05 §5.9 #6; ui-07 §7.11 #4"
       properties:
+        total_s_per_km:
+          allOf: [ { $ref: "#/components/schemas/ConfidenceValue" } ]
+          nullable: true
+          description: >
+            Projected pace minus declared goal pace, s/km. Positive: the
+            projection is slower than the goal. Null when no goal is declared.
         summary: { type: string, nullable: true }
         components:
           type: array
           items:
             type: object
+            required: [determinant, contribution]
             properties:
-              determinant: { type: string }
-              contribution: { type: number, description: "Signed contribution to the pace gap." }
+              determinant:
+                type: string
+                enum: [critical_speed, vvo2max, running_economy, durability, riegel_exponent]
+                description: Trainable determinants only; course/environment modifiers are excluded (spec/05 §5.7.1).
+              contribution:
+                type: number
+                minimum: 0
+                description: >
+                  Addressable improvement, s/km: how much the projected race
+                  pace would improve if this determinant moved by a plausible
+                  training-driven increment while the others held (spec/05
+                  §5.7.1). One-sided (never negative). Contributions are not
+                  additive to total_s_per_km.
+    GoalPreview:
+      type: object
+      required: [target, replans]
+      x-addition: "ui-07 §7.11 #5"
+      properties:
+        target: { $ref: "#/components/schemas/PaceTarget" }
+        declared_goal:
+          allOf: [ { $ref: "#/components/schemas/DeclaredGoal" } ]
+          nullable: true
+        plan_outline:
+          type: object
+          nullable: true
+          properties:
+            weeks_to_race: { type: integer }
+            phases:
+              type: array
+              items:
+                type: object
+                required: [phase, weeks, start_date]
+                properties:
+                  phase: { type: string, enum: [base, build, peak, taper] }
+                  weeks: { type: integer }
+                  start_date: { type: string, format: date }
+            warnings:
+              type: array
+              description: "e.g. compressed_calendar (spec/05 §5.5.1)."
+              items: { $ref: "#/components/schemas/CodedMessage" }
+        replans:
+          type: boolean
+          description: Whether confirming this draft would trigger a re-periodization (spec/06 §6.3.4) or only a re-projection.
 
     GoalProposal:
       type: object
+      x-addition: "ui-07 §7.11 #7"
+      required: [id, status, origin, ordered_options, created_at]
       properties:
         id: { type: string }
-        reason: { type: string, description: "Why the engine proposes a change (drift / injury-infeasible)." }
+        status: { type: string, enum: [open, accepted, declined, superseded, withdrawn] }
+        close_reason: { type: string, nullable: true, description: "The engine's words, for `withdrawn`." }
+        origin: { type: string, enum: [projection_drift, injury_layoff, athlete_request] }
+        reason: { type: string, description: "Why the change is proposed." }
+        decision_id: { type: string, nullable: true, description: "The decision record that raised it; null for athlete requests." }
+        created_at: { type: string, format: date-time }
+        closed_at: { type: string, format: date-time, nullable: true }
+        superseded_by: { type: string, nullable: true, description: "The proposal or goal id that superseded it." }
+        current_projection: { $ref: "#/components/schemas/PaceTarget" }
         ordered_options:
           type: array
-          description: Fixed order — revised pace first, later date second; never a distance change.
+          minItems: 1
+          description: Render in this order.
+          x-invariant: >
+            For origin other than athlete_request: revised_pace precedes
+            later_date, and no option changes distance_m (spec/01 §1.4.6). An
+            athlete_request carries exactly one athlete_change option.
           items:
             type: object
+            required: [option_id, kind, projection]
             properties:
-              kind: { type: string, enum: [revised_pace, later_date] }
-              target: { $ref: "#/components/schemas/PaceTarget" }
+              option_id: { type: string }
+              kind: { type: string, enum: [revised_pace, later_date, athlete_change] }
               new_date: { type: string, format: date, nullable: true }
+              proposed_goal:
+                allOf: [ { $ref: "#/components/schemas/DeclaredGoal" } ]
+                nullable: true
+              projection: { $ref: "#/components/schemas/PaceTarget" }
+    GoalHistoryEntry:
+      type: object
+      x-addition: "ui-07 §7.11 #8"
+      required: [goal, replaced_by]
+      properties:
+        goal: { $ref: "#/components/schemas/GoalContract" }
+        superseded_at: { type: string, format: date-time, nullable: true, description: "Null for a completed contract." }
+        replaced_by: { type: string, enum: [wizard, proposal, race_completed] }
+        decision_id: { type: string, nullable: true }
 
     # ---- Plan / calendar (planned) --------------------------------------
     CalendarDay:
@@ -3188,11 +4229,15 @@ components:
 
     WorkoutRef:
       type: object
+      x-addition: "ui-05 §5.9 #11"
       properties:
         workout_id: { type: string }
         title: { type: string }
-        type: { type: string, description: "Workout typology label (spec/05)." }
+        type: { type: string, description: "Workout typology label (spec/05 §5.3)." }
         primary_determinant: { type: string, nullable: true }
+        planned_duration_s: { type: number, nullable: true }
+        planned_distance_m: { type: number, nullable: true }
+        step_summary: { type: string, nullable: true, description: "Engine-composed compact step summary for the calendar cell." }
 
     Compliance:
       type: object
@@ -3204,6 +4249,7 @@ components:
 
     LoadSeries:
       type: object
+      x-addition: "ui-05 §5.9 #7"
       properties:
         points:
           type: array
@@ -3211,6 +4257,8 @@ components:
             type: object
             properties:
               date: { type: string, format: date }
+              daily_load: { type: number, nullable: true, description: "The engine's unified daily load on the rTSS scale (spec/03 §3.4.2); 0 on a rest day, null when no data." }
+              distance_m: { type: number, nullable: true }
               ctl: { type: number, nullable: true }
               atl: { type: number, nullable: true }
               tsb: { type: number, nullable: true }
@@ -3218,29 +4266,116 @@ components:
                 type: object
                 nullable: true
                 additionalProperties: { type: number }
-                description: Multi-channel load (e.g. aerobic vs mechanical), spec/03 §3 / doc06 §9.
+                description: Multi-channel load (e.g. aerobic vs mechanical), spec/03 §3.
+        weeks:
+          type: array
+          description: Monday-start weeks overlapping the range.
+          items:
+            type: object
+            properties:
+              week_start: { type: string, format: date }
+              load: { type: number, nullable: true }
+              distance_m: { type: number, nullable: true }
+              sessions: { type: integer }
 
     Constraint:
+      description: >
+        The athlete-availability / constraints model (spec/08 §8.4.2),
+        discriminated on `kind`. Field detail may be refined by spec/ui-08;
+        this encoding replaces the hand-written Zod for the Adjust forms.
+      x-addition: "ui-03 §3.14 #4"
+      oneOf:
+        - $ref: "#/components/schemas/UnavailableDaysConstraint"
+        - $ref: "#/components/schemas/TimeBudgetConstraint"
+        - $ref: "#/components/schemas/TravelConstraint"
+        - $ref: "#/components/schemas/RecurringRuleConstraint"
+        - $ref: "#/components/schemas/AddRaceConstraint"
+        - $ref: "#/components/schemas/MoveSessionConstraint"
+      discriminator:
+        propertyName: kind
+        mapping:
+          unavailable_days: "#/components/schemas/UnavailableDaysConstraint"
+          time_budget: "#/components/schemas/TimeBudgetConstraint"
+          travel: "#/components/schemas/TravelConstraint"
+          recurring_rule: "#/components/schemas/RecurringRuleConstraint"
+          add_race: "#/components/schemas/AddRaceConstraint"
+          move_session: "#/components/schemas/MoveSessionConstraint"
+    DateWindow:
       type: object
-      required: [kind]
+      required: [from, to]
       properties:
-        kind:
-          type: string
-          enum: [unavailable_days, time_budget, travel, recurring_rule, add_race, move_session]
-        window:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+    UnavailableDaysConstraint:
+      type: object
+      required: [kind, dates]
+      properties:
+        kind: { const: unavailable_days }
+        dates: { type: array, minItems: 1, items: { type: string, format: date } }
+        note: { type: string, nullable: true, maxLength: 500 }
+    TimeBudgetConstraint:
+      type: object
+      required: [kind, window, budgets]
+      properties:
+        kind: { const: time_budget }
+        window: { $ref: "#/components/schemas/DateWindow" }
+        budgets:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [weekday, minutes]
+            properties:
+              weekday: { type: string, enum: [mon, tue, wed, thu, fri, sat, sun] }
+              minutes: { type: integer, minimum: 0 }
+    TravelConstraint:
+      type: object
+      required: [kind, window]
+      properties:
+        kind: { const: travel }
+        window: { $ref: "#/components/schemas/DateWindow" }
+        max_minutes_per_day: { type: integer, minimum: 0, nullable: true }
+        limits:
+          type: array
+          description: Equipment/terrain limits (spec/08 §8.4.1).
+          items: { type: string, enum: [treadmill_only, no_hills, no_track, flat_only] }
+        note: { type: string, nullable: true, maxLength: 500 }
+    RecurringRuleConstraint:
+      type: object
+      required: [kind, rule]
+      properties:
+        kind: { const: recurring_rule }
+        rule:
           type: object
-          nullable: true
+          required: [type, weekday]
           properties:
-            from: { type: string, format: date }
-            to: { type: string, format: date }
-        payload:
-          type: object
-          additionalProperties: true
-          description: Kind-specific detail (e.g. move_session → {workout_id, to_date}); firmed at §8 drafting.
+            type: { type: string, enum: [no_hard_session, no_running, long_run_day] }
+            weekday: { type: string, enum: [mon, tue, wed, thu, fri, sat, sun] }
+        from: { type: string, format: date, nullable: true }
+        until: { type: string, format: date, nullable: true }
+    AddRaceConstraint:
+      type: object
+      required: [kind, date, distance_m]
+      description: A tune-up or other non-goal race. A goal change is not a constraint — it goes through the goal contract.
+      properties:
+        kind: { const: add_race }
+        date: { type: string, format: date }
+        distance_m: { type: number, exclusiveMinimum: 0 }
+        name: { type: string, nullable: true }
+        priority: { type: string, enum: [b, c], default: c }
+    MoveSessionConstraint:
+      type: object
+      required: [kind, workout_id, to_date]
+      description: A request, not an edit — the weekly loop re-solves around it within its guardrails and may place the session elsewhere.
+      properties:
+        kind: { const: move_session }
+        workout_id: { type: string }
+        to_date: { type: string, format: date }
 
     ChangeSet:
       type: object
       description: What the engine changed in response to an input, and why (apply-and-notify + loop closure).
+      x-addition: "ui-05 §5.9 #5"
       properties:
         moved:
           type: array
@@ -3255,13 +4390,18 @@ components:
         decision_ids: { type: array, items: { type: string } }
         safety_instruction:
           $ref: "#/components/schemas/SafetyInstruction"
+        safety_change_id:
+          type: string
+          nullable: true
+          description: The change-feed id of the `safety` item this input raised, so the banner can be acknowledged; null when none.
 
     SafetyInstruction:
       type: object
       nullable: true
-      description: A stop/return-to-run/seek-assessment instruction, surfaced plainly, never softened (spec/08 §8.5).
+      description: A stop / return-to-run / seek-assessment instruction, surfaced plainly, never softened (spec/06 §6.4.3–§6.4.4; spec/08 §8.5).
+      x-addition: "ui-05 §5.9 #5"
       properties:
-        severity: { type: string, enum: [caution, stop, seek_assessment] }
+        severity: { type: string, enum: [caution, stop, seek_assessment, return_to_run] }
         message: { type: string }
 
     # ---- Workouts (planned) ---------------------------------------------
@@ -3288,21 +4428,41 @@ components:
 
     WorkoutStep:
       type: object
+      description: One segment (spec/05 §5.2.1). A `repeat` step carries its body in `children` and the count in `repeat_count`.
+      x-addition: "ui-05 §5.9 #10"
       properties:
         order: { type: integer }
-        kind: { type: string, enum: [warmup, work, recovery, cooldown, repeat] }
-        repeat_count: { type: integer, nullable: true }
+        kind: { type: string, enum: [warmup, work, recovery, rest, cooldown, repeat] }
+        repeat_count: { type: integer, nullable: true, minimum: 1 }
+        children:
+          type: array
+          description: Sub-steps of a `repeat` (rep + recovery; may nest one further level for sets-of-reps). Empty otherwise.
+          items: { $ref: "#/components/schemas/WorkoutStep" }
         duration_s: { type: number, nullable: true }
         distance_m: { type: number, nullable: true }
+        cue: { type: string, nullable: true }
         target:
           type: object
           nullable: true
-          description: Relative-anchored target — stored relative to the current state estimate so zones update automatically (spec/05).
+          description: Relative-anchored target — stored relative to the current state estimate so zones update automatically (spec/05 §5.2.2).
           properties:
             metric: { type: string, enum: [pace, hr, power, effort] }
-            anchor: { type: string, description: "e.g. threshold_pace, critical_speed." }
-            low: { type: number, nullable: true }
+            anchor: { type: string, enum: [threshold_pace, critical_speed, vvo2max, goal_race_pace, heart_rate, rpe] }
+            low: { type: number, nullable: true, description: "Relative value against the anchor." }
             high: { type: number, nullable: true }
+            resolved:
+              type: object
+              nullable: true
+              description: >
+                The engine-resolved absolute band at the current anchor value
+                (spec/05 §5.2.2 resolved_target). Transient: recomputed when the
+                anchor changes. The UI never resolves a relative target itself.
+              properties:
+                unit: { type: string, description: "s/km, bpm, W or rpe." }
+                low: { type: number }
+                high: { type: number }
+                as_of: { type: string, format: date }
+                confidence: { type: string, enum: [low, medium, high], nullable: true }
 
     # ---- Subjective (planned) -------------------------------------------
     SessionFeedback:
@@ -3325,6 +4485,35 @@ components:
         mood: { type: integer, minimum: 1, maximum: 5, nullable: true }
         sleep_duration_h: { type: number, nullable: true, description: "Hours slept; accepted and not stored." }
         illness_flag: { type: boolean, nullable: true, description: "Accepted and not stored." }
+    PainRegion:
+      type: string
+      description: >
+        Body region code `area.region`. The engine owns the mapping to tissue
+        type (spec/06 §6.4.2); the list below is the provisional one the
+        pain-report component ships (spec/ui-05 §5.9 #3).
+      x-provisional: "Pending the engine-owned vocabulary."
+      enum:
+        - foot.heel_underside
+        - foot.arch
+        - foot.forefoot
+        - foot.top
+        - ankle.achilles
+        - ankle.inner
+        - ankle.outer
+        - lower_leg.shin_front
+        - lower_leg.shin_inner
+        - lower_leg.calf
+        - knee.front
+        - knee.outer
+        - knee.inner
+        - knee.back
+        - upper_leg.front
+        - upper_leg.hamstring
+        - hip.outer
+        - hip.groin
+        - hip.buttock
+        - back.lower
+        - other.other
 
     WellnessDay:
       type: object
@@ -3407,13 +4596,22 @@ components:
 
     PainReport:
       type: object
-      description: Pain traffic-light (research/03 §3.5).
+      description: Pain traffic-light (research/03 §3.5; spec/06 §6.4.2).
+      x-addition: "ui-05 §5.9 #3, #4, #9"
       required: [location, intensity]
       properties:
-        location: { type: string, description: "Body location; implies tissue type for the verdict." }
+        location:
+          type: string
+          pattern: "^[a-z_]+\\.[a-z_]+\\.(left|right|both|centre)$"
+          description: "`<PainRegion>.<side>`, e.g. `ankle.achilles.left`. The region part must be a PainRegion value."
+        location_other_text: { type: string, nullable: true, maxLength: 200, description: "Required when the region is other.other." }
         intensity: { type: integer, minimum: 0, maximum: 10 }
         overnight_settle: { type: boolean, nullable: true }
-        weekly_trend: { type: string, enum: [improving, stable, worsening], nullable: true }
+        weekly_trend: { type: string, enum: [new, improving, stable, worsening, null], nullable: true }
+        focal_bony_tenderness:
+          type: boolean
+          nullable: true
+          description: "Pain on pressing one spot on the bone — a red trigger (spec/06 §6.4.2; research/03 §3.5). Null when not asked."
 
     # ---- State & metrics -------------------------------------------------
     StateModel:
@@ -4063,20 +5261,90 @@ components:
     # ---- Decisions & changes (planned) ----------------------------------
     DecisionRecord:
       type: object
-      description: "Owner spec/09. Every applied adaptation, its inputs, and the rule that fired."
+      description: >
+        A decision-log record, field for field per spec/09 §9.3.1 (`id` is
+        spec/09's `record_id`). `inputs` and `arbitration_rung` are mandatory —
+        a record without them is ill-formed (spec/09 §9.3.2). `action`,
+        `affected` and `explanation` are UI conveniences derived from the
+        record. The first cut's `timescale` is replaced by `loop`, and
+        `rule_fired` by `decision_type` + `arbitration_rung`.
+      x-addition: "ui-05 §5.9 #1, #2"
+      required: [id, emitted_at, decision_type, loop, trigger, inputs, arbitration_rung]
       properties:
         id: { type: string }
-        timestamp: { type: string }
-        timescale: { type: string, enum: [long_term, weekly, recent_workout, daily_readiness, intra_workout] }
+        emitted_at: { type: string, format: date-time }
+        local_date: { type: string, format: date }
+        effective_from: { type: string, format: date, nullable: true }
+        effective_to: { type: string, format: date, nullable: true }
+        decision_type:
+          type: string
+          enum: [readiness_gate, recent_workout_tweak, re_anchor, weekly_resolve, re_periodization, injury_risk_verdict, taper_action, recovery_week, goal_change_applied, hard_flag]
+        loop: { type: string, enum: [long_term, short_term, recent_workout, readiness, intra_workout, safety] }
         trigger: { type: string }
         inputs:
           type: array
+          items: { $ref: "#/components/schemas/DecisionInput" }
+        arbitration_rung:
+          type: object
+          required: [rung]
+          properties:
+            rung: { type: string, enum: [safety, readiness, short_term_guardrail, recent_reanchor, long_term_ambition] }
+            losing_signals:
+              type: array
+              description: What the winning rung beat, where a conflict was resolved (spec/06 §6.5.3).
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  rung: { type: string, enum: [safety, readiness, short_term_guardrail, recent_reanchor, long_term_ambition] }
+                  summary: { type: string }
+        guardrails_applied:
+          type: array
           items:
             type: object
+            required: [code]
             properties:
-              name: { type: string }
-              value: {}
-        rule_fired: { type: string, description: "The arbitration rung / rule id (spec/06 §6.5)." }
+              code: { type: string, enum: [ramp_rate_cap, weekly_volume_cap, monotony_cap, recovery_cadence, upregulation_damping, hrv_unavailable_widening] }
+              label: { type: string }
+              held_back: { type: boolean, description: "True when the guardrail held ambition back rather than bounding a signal-driven change." }
+        change:
+          type: object
+          nullable: true
+          description: The resulting plan/state diff (spec/09 §9.3.1 `change`). Null when nothing changed (e.g. a green gate).
+          properties:
+            items:
+              type: array
+              items:
+                type: object
+                required: [element_kind]
+                properties:
+                  element_kind: { type: string, enum: [session, sessions, week, determinant, plan] }
+                  element_ref: { type: string, nullable: true, description: "Workout id, week start, determinant name or plan version." }
+                  label: { type: string }
+                  before: { $ref: "#/components/schemas/DiffValue" }
+                  after: { $ref: "#/components/schemas/DiffValue" }
+            plan_version_from: { type: string, nullable: true }
+            plan_version_to: { type: string, nullable: true }
+        confidence_context:
+          type: object
+          properties:
+            determinants:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  confidence: { type: string, enum: [low, medium, high] }
+            damped: { type: boolean, description: "Whether low confidence damped the action (spec/06 §6.7)." }
+        athlete_owned_flag: { type: boolean, default: false }
+        athlete_owned_kind:
+          type: string
+          nullable: true
+          enum: [goal_proposal, safety_pathway, null]
+        state_model_version: { type: string, nullable: true }
+        plan_version: { type: string, nullable: true }
+        supersedes: { type: string, nullable: true, description: "The record this one reverses or replaces (spec/09 §9.3.5)." }
+        superseded_by: { type: string, nullable: true }
         action: { type: string }
         affected:
           type: object
@@ -4084,41 +5352,159 @@ components:
             dates: { type: array, items: { type: string, format: date } }
             workout_ids: { type: array, items: { type: string } }
         explanation: { type: string, description: "Plain-language rendering; numbers are the engine's, not invented." }
+    DecisionInput:
+      type: object
+      description: "spec/09's `{name, value, source_ref, confidence, quality_flag}` tuple. Exactly one of `value` (numeric) and `category` (categorical, e.g. an HRV verdict) is non-null."
+      required: [name, source_ref]
+      properties:
+        name: { type: string }
+        value:
+          allOf: [ { $ref: "#/components/schemas/ConfidenceValue" } ]
+          nullable: true
+        category: { type: string, nullable: true }
+        source_ref:
+          type: object
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [metric_snapshot, state_model_version, session, athlete_input, plan_version] }
+            id: { type: string, nullable: true }
+        confidence: { type: string, nullable: true, enum: [low, medium, high, null] }
+        quality_flag: { type: string, nullable: true }
+    DiffValue:
+      type: object
+      nullable: true
+      description: One side of a before → after diff; `text` is the engine's rendering, `value` the number where there is one.
+      properties:
+        text: { type: string }
+        value:
+          allOf: [ { $ref: "#/components/schemas/ConfidenceValue" } ]
+          nullable: true
 
     ChangeFeedItem:
       type: object
+      x-addition: "ui-02 §2.5.4 #2; ui-05 §5.9 #5"
+      required: [id, timestamp, kind, summary, seen]
       properties:
         id: { type: string }
         timestamp: { type: string }
         kind: { type: string, enum: [plan_change, goal_proposal, safety, data_quality, sync] }
         summary: { type: string }
         decision_id: { type: string, nullable: true }
+        target_id:
+          type: string
+          nullable: true
+          description: The `proposal_id` for `goal_proposal`; the `workout_id` for a one-workout `plan_change`; else null.
         seen: { type: boolean, default: false }
+        seen_at: { type: string, format: date-time, nullable: true }
+        safety_instruction:
+          allOf: [ { $ref: "#/components/schemas/SafetyInstruction" } ]
+          nullable: true
+          description: Present exactly when `kind` is `safety`.
+        acknowledged_at: { type: string, format: date-time, nullable: true, description: "Safety items only." }
+    # ---- Connections & sync (planned) -----------------------------------
+    Connection:
+      type: object
+      description: A vendor data connection (vendor-neutral). Garmin is a data connection only, never the login.
+      x-addition: "ui-06 §6.13 #8"
+      required: [vendor, status, capabilities]
+      properties:
+        vendor: { type: string, enum: [garmin] }
+        status: { type: string, enum: [not_connected, connected, needs_attention] }
+        attention_reason: { type: string, nullable: true, description: "Code when status is needs_attention, e.g. token_revoked, permission_removed." }
+        capabilities:
+          type: array
+          items:
+            type: object
+            required: [capability, state]
+            properties:
+              capability: { type: string, enum: [completed_activities, plan_push, resting_hrv, history] }
+              state: { type: string, enum: [granted, not_granted, not_offered] }
+        account_label: { type: string, nullable: true }
+        connected_at: { type: string, nullable: true }
+        history_import:
+          type: object
+          nullable: true
+          properties:
+            state: { type: string, enum: [not_started, running, complete, failed] }
+            imported_count: { type: integer }
+            total: { type: integer, nullable: true }
+            earliest_date: { type: string, format: date, nullable: true }
+            latest_date: { type: string, format: date, nullable: true }
+            error: { type: string, nullable: true }
+        devices_seen:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              last_seen_at: { type: string, format: date-time }
+              hr_source: { type: string, nullable: true, enum: [wrist, chest_strap, arm_band, unknown, null] }
+        retention_on_disconnect:
+          type: string
+          enum: [kept, deleted]
+          description: What happens to imported data on disconnect (vendor policy; ui-06 open item 4).
 
     # ---- Connections & sync (planned) -----------------------------------
     GarminConnection:
-      type: object
-      properties:
-        connected: { type: boolean }
-        scopes: { type: array, items: { type: string } }
-        connected_at: { type: string, nullable: true }
+      description: The Garmin instance of Connection. `connected` is kept for the first-cut readers.
+      allOf:
+        - $ref: "#/components/schemas/Connection"
+        - type: object
+          properties:
+            connected: { type: boolean, description: "Deprecated: status == connected." }
+            scopes: { type: array, items: { type: string } }
 
     SyncStatus:
       type: object
+      x-addition: "ui-06 §6.13 #9"
       properties:
         completed_last_synced_at: { type: string, nullable: true }
+        last_activity_received_at: { type: string, nullable: true }
         plan_last_pushed_at: { type: string, nullable: true }
-        pending: { type: boolean, default: false }
-        last_error: { type: string, nullable: true }
+        plan_pushed_through: { type: string, format: date, nullable: true, description: "Last date whose workouts are on the device." }
+        reconcile_in_progress: { type: boolean, default: false }
+        plan_push_in_progress: { type: boolean, default: false }
+        last_reconcile:
+          type: object
+          nullable: true
+          properties:
+            at: { type: string, format: date-time }
+            outcome: { type: string, enum: [ok, gaps_found, failed] }
+            sessions_added: { type: integer }
+        plan_push_failures:
+          type: array
+          items:
+            type: object
+            required: [workout_id, reason]
+            properties:
+              workout_id: { type: string }
+              reason: { type: string }
+        pending: { type: boolean, default: false, description: "Deprecated: reconcile_in_progress OR plan_push_in_progress." }
+        last_error:
+          allOf: [ { $ref: "#/components/schemas/CodedMessage" } ]
+          nullable: true
+    # ---- Coach (planned) ------------------------------------------------
+    CoachContext:
+      type: object
+      x-addition: "ui-02 §2.5.4 #6"
+      description: "The `?ctx=` seed: `decision:<id>`, `workout:<id>`, `day:<date>`, `change:<id>`, `state`, `goal` (ui-02 §2.8)."
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [decision, workout, day, change, state, goal] }
+        ref: { type: string, nullable: true, description: "The id or date; null for state and goal." }
 
     # ---- Coach (planned) ------------------------------------------------
     CoachMessage:
       type: object
+      x-addition: "ui-05 §5.9 #8; ui-07 §7.11 #10"
       properties:
         id: { type: string }
         role: { type: string, enum: [athlete, coach] }
         text: { type: string }
         created_at: { type: string }
+        context:
+          allOf: [ { $ref: "#/components/schemas/CoachContext" } ]
+          nullable: true
         parsed_input:
           type: object
           nullable: true
@@ -4132,6 +5518,19 @@ components:
         change_set:
           allOf: [ { $ref: "#/components/schemas/ChangeSet" } ]
           nullable: true
+        goal_handoff:
+          type: object
+          nullable: true
+          description: >
+            Drives the one action button in a coach reply. `proposal`: a
+            complete athlete-requested change, opened at
+            /setup/goal/proposals/:proposal_id. `wizard`: an incomplete one,
+            opened at /setup/goal/new/:step?from=current.
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [proposal, wizard] }
+            proposal_id: { type: string, nullable: true }
+            step: { type: string, nullable: true, enum: [race, course, conditions, projection, target, confirm, null] }
 
     # ---- Session features (F013, implemented) ---------------------------
     FeatureValue:

@@ -351,7 +351,7 @@ def test_every_me_component_matches_the_served_model_property_by_property() -> N
 def test_create_athlete_stays_planned_with_its_own_security() -> None:
     op = _contract()["paths"]["/athletes"]["post"]
     assert op["x-readiness"] == "planned"
-    assert op["security"] == []
+    assert "security" not in op  # ui-04's edit (S005 AC-2): authenticated, the global bearerAuth
     assert op["responses"]["201"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/Athlete"
     }

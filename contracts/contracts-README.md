@@ -35,6 +35,36 @@ Every operation carries three vendor extensions:
 | `x-owner-spec` | The engine spec section (or feature) that **owns** the underlying object; go there for field-level truth. |
 | `x-story` | The UI user story/stories the operation serves. |
 
+The UI project's contract passes add three more, on operations, schemas or single
+properties:
+
+| Extension | Meaning |
+|---|---|
+| `x-addition` | Which UI-section contract addition introduced the item (for example `ui-06 §6.13 #11`). |
+| `x-invariant` | A rule the schema alone cannot express. |
+| `x-provisional` | A value list the engine owners have not fixed yet. |
+
+### Last UI contract pass
+
+The UI project edits its own copy of this file and returns it. Each return is
+merged three-way, with the commit the copy was taken from as the common ancestor,
+so that backend changes made since are not read as UI edits. The last pass merged
+the UI's `ui-04-openapi.yaml` ("contract pass 2026-12-18"), copied from this file
+at commit `3ce5436` (2026-09-08, `0.1.0-draft`), into `0.8.0-draft` (S005,
+2026-12-19):
+
+- operations and schemas new in the UI copy were added as `planned`, their
+  `x-addition`, `x-story` and `x-owner-spec` kept;
+- planned operations and schemas only the UI copy changed were taken as the UI
+  wrote them;
+- on the operations and schemas both sides changed, the shape the engine serves
+  was kept, and the UI copy's extra properties were added as optional ones, each
+  under a `# Target-only (ui-04), not served yet.` comment.
+
+`contracts/ui_sync_check.py --base 3ce5436 --ui <the UI copy>` re-derives those
+classes and checks the merge. The next pass takes this merge's commit as its
+ancestor, once the merged file is handed back to the UI project as its new base.
+
 `implemented` today: `GET /health`, `/sessions` (`POST`, `GET /{id}`,
 `DELETE /{id}`), `GET /metrics/hrv` (F005, 2026-09-09),
 `GET /sessions/{id}/features` (F013, 2026-10-04: grade-adjusted pace, NGP and the
