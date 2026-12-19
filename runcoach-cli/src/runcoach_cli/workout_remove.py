@@ -27,7 +27,12 @@ def _label(day: date) -> str:
 
 
 class _Changed(Exception):
-    """The entry on disk is gone, or its state is no longer the one this remove last saved."""
+    """The entry on disk is gone, or its state is no longer the one this remove last saved;
+    ``current`` is the entry as found (``None`` when gone)."""
+
+    def __init__(self, current: SentEntry | None) -> None:
+        super().__init__()
+        self.current = current
 
 
 def _save(start: SentEntry, new: SentEntry | None) -> None:
@@ -37,7 +42,7 @@ def _save(start: SentEntry, new: SentEntry | None) -> None:
 
     def change(current: SentEntry | None) -> SentEntry | None:
         if current is None or current.workout_id != start.workout_id or current.state != start.state:
-            raise _Changed
+            raise _Changed(current)
         return new
 
     change_entry(start.workout_id, change)
@@ -49,6 +54,21 @@ def changed_line(entry: SentEntry, day: date) -> str:
         f"{entry.name} on {_label(day)} changed by another runcoach command; left as it is. Run "
         f"`runcoach workout remove {day.isoformat()}` again to remove it."
     )
+
+
+def _unscheduled_changed_line(entry: SentEntry, day: date, gone: bool, current: SentEntry | None) -> str:
+    """What remove prints when its entry changed under it after it took the workout off the calendar
+    and before it deleted it from the library."""
+    head = f"{entry.name} on {_label(day)} changed by another runcoach command after it was taken off the calendar"
+    if gone:
+        return f"{head}; it was already deleted in Connect, so nothing is left to remove."
+    library = f"it is still in the Garmin workout library (id {entry.workout_id})"
+    if current is None or current.state == "left_alone":
+        # Neither a dropped entry nor a left-alone one is found by `workout remove` again.
+        return (
+            f"{head}; {library}, and `runcoach workout remove` will not find it again: delete it in Connect."
+        )
+    return f"{head}; {library}. Run `runcoach workout remove {day.isoformat()}` again to finish."
 
 
 def remove(client: GarminWorkoutClient, day: date) -> tuple[bool, list[str]]:
@@ -94,6 +114,7 @@ def _remove(client: GarminWorkoutClient, entry: SentEntry, day: date, label: str
             )
             return False, [line]
 
+    unscheduled = False
     if entry.schedule_id is not None and entry.state != "remove_partial":
         try:
             client.unschedule(entry.schedule_id)
@@ -103,8 +124,14 @@ def _remove(client: GarminWorkoutClient, entry: SentEntry, day: date, label: str
             return False, [
                 f"Could not remove {entry.name} on {label}: {_printable(str(exc))}. Nothing was changed."
             ]
+        unscheduled = True
     partial = replace(entry, state="remove_partial", extra=dict(entry.extra))
-    _save(entry, partial)
+    try:
+        _save(entry, partial)
+    except _Changed as changed:
+        if not unscheduled:
+            raise
+        return False, [_unscheduled_changed_line(entry, day, gone, changed.current)]
 
     try:
         if not gone:

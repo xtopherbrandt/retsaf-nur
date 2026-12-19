@@ -258,6 +258,12 @@ def _unlink_if_text(path: Path, text: str) -> None:
             time.sleep(0.01)
 
 
+def _in_use(lock: Path) -> str:
+    return (
+        f"the send record at {record_path()} is in use by another runcoach command (lock {lock}); try again"
+    )
+
+
 def _clear_stale_breaker(breaker: Path) -> None:
     """Remove a breaker older than ``LOCK_STALE_S`` (its command crashed holding it), if unchanged."""
     judged = _read_or_none(breaker)
@@ -275,7 +281,9 @@ def _take_over_stale(lock: Path, judged: str, text: str | None = None) -> bool:
     ``judged`` is the lock's text as read when it was judged stale. Only the command holding the
     breaker (``O_EXCL``) may unlink a lock, and only while the lock's text still equals ``judged``:
     a lock another command took over or released meanwhile is left alone. A lock is never moved,
-    so a command that gets ``False`` keeps waiting and never leaves a lock nobody holds.
+    so a command that gets ``False`` keeps waiting and never leaves a lock nobody holds. On Windows
+    the unlink fails while another command has the lock open for its brief read; it is retried as a
+    release's is, and still refused it raises ``RecordError`` (the record is in use; try again).
     """
     breaker = lock.with_name(lock.name + ".breaker")
     mine = _lock_text()
@@ -286,9 +294,9 @@ def _take_over_stale(lock: Path, judged: str, text: str | None = None) -> bool:
         if _read_or_none(lock) != judged:
             return False
         try:
-            os.unlink(lock)
-        except FileNotFoundError:
-            pass
+            _unlink_if_text(lock, judged)
+        except PermissionError as exc:
+            raise RecordError(_in_use(lock)) from exc
         # A command creating the lock in this gap (not by takeover) wins the O_EXCL; we then wait.
         return _create_lock(lock, text)
     finally:
@@ -314,10 +322,7 @@ def _record_lock(wait_s: float) -> Iterator[None]:
         except FileNotFoundError:
             continue
         if time.monotonic() >= deadline:
-            raise RecordError(
-                f"the send record at {record_path()} is in use by another runcoach command "
-                f"(lock {lock}); try again"
-            )
+            raise RecordError(_in_use(lock))
         time.sleep(_LOCK_POLL_S)
     try:
         yield

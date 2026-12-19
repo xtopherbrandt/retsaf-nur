@@ -159,6 +159,63 @@ def test_remove_stops_when_its_entry_changed_during_its_garmin_calls(cli, fake_g
     assert list(record) == [1001] and record[1001].state == "left_alone", record
 
 
+_UNSCHEDULED = "runcoach Tempo 20:00 on Sat 19 Dec changed by another runcoach command after it was taken off the calendar; "
+_LIBRARY = "it is still in the Garmin workout library (id 1001)"
+
+
+@pytest.mark.parametrize(
+    ("other_write", "deleted_in_connect", "line"),
+    [
+        (
+            workouts_record.mark_left_alone,
+            False,
+            f"{_UNSCHEDULED}{_LIBRARY}, and `runcoach workout remove` will not find it again: delete it in Connect.",
+        ),
+        (
+            lambda _entry: None,
+            False,
+            f"{_UNSCHEDULED}{_LIBRARY}, and `runcoach workout remove` will not find it again: delete it in Connect.",
+        ),
+        (
+            lambda entry: replace(entry, state="remove_partial"),
+            False,
+            f"{_UNSCHEDULED}{_LIBRARY}. Run `runcoach workout remove 2026-12-19` again to finish.",
+        ),
+        (
+            lambda _entry: None,
+            True,
+            f"{_UNSCHEDULED}it was already deleted in Connect, so nothing is left to remove.",
+        ),
+    ],
+    ids=["marked_left_alone", "dropped", "another_remove_part_done", "dropped_and_deleted_in_connect"],
+)
+def test_remove_stopped_after_unscheduling_says_it_left_the_library_copy(
+    cli, fake_garmin_workouts, other_write, deleted_in_connect, line
+) -> None:
+    # F045 AC-11/AC-13: while remove unschedules 1001, another runcoach command changes its entry (a sync marks it
+    # left alone, another remove drops it or saves it part-done). Remove's save after the unschedule finds the
+    # change, so it makes no delete and says where the workout is: off the calendar, still in the library,
+    # and whether `workout remove` can reach it again (not once the entry is left alone or gone).
+    workouts_record.write_record({1001: commands._entry(1001, DAY, schedule_id=7001)})
+
+    class Racing(fake_garmin_workouts):
+        def unschedule(self, schedule_id: int) -> None:
+            super().unschedule(schedule_id)
+            change_entry(1001, other_write)
+
+    fake = Racing(
+        workouts=_stored_1001(), calendar=_calendar_1001(), missing={1001} if deleted_in_connect else set()
+    )
+
+    result, _opened = cli(["remove", DAY.isoformat()], fake=fake, input="y\n")
+
+    assert result.exit_code == 1, result.output
+    assert line in result.output.splitlines(), result.output
+    assert [name for name, _args in fake.calls] == ["get_workout", "unschedule"], fake.calls
+    found_again = workouts_record.on_day(read_record(), DAY)
+    assert (found_again is not None) == ("again to finish" in line), found_again
+
+
 # ---------------------------------------------------------------------------
 # send
 # ---------------------------------------------------------------------------
@@ -198,12 +255,13 @@ def test_send_keeps_a_resend_made_while_it_uploaded(cli, fake_garmin_workouts) -
 def walk(monkeypatch: pytest.MonkeyPatch, install_mock_client, fake_api, fake_garmin_workouts):
     """``walk(on_first_read)`` writes 501 and 502, runs ``runcoach sync`` once and returns
     ``(result, fake)``; ``on_first_read()`` runs inside the first ``get_workout`` of 501, before
-    Garmin's copy is served (another command's save while the walk reads)."""
+    Garmin's copy is served (another command's save while the walk reads). ``serve``, when given,
+    then edits that served copy (another command's Garmin write in the same moment)."""
     monkeypatch.setattr(sync, "_library_missing", lambda: False)
     monkeypatch.setattr(sync, "today", lambda: stops.TODAY)
     monkeypatch.setattr(sessions, "LOCAL_ZONE", timezone(timedelta(hours=-8)))
 
-    def setup(on_first_read):
+    def setup(on_first_read, serve=None):
         workouts_record.write_record(
             {
                 stops.FIRST: stops._entry(
@@ -217,10 +275,12 @@ def walk(monkeypatch: pytest.MonkeyPatch, install_mock_client, fake_api, fake_ga
         install_mock_client(stops.ShapeApi(fake_api()))
         fired: list[int] = []
 
-        def first_read(_served: dict[str, Any]) -> None:
+        def first_read(served: dict[str, Any]) -> None:
             if not fired:
                 fired.append(1)
                 on_first_read()
+                if serve is not None:
+                    serve(served)
 
         fake = fake_garmin_workouts(
             workouts={
@@ -295,6 +355,37 @@ def test_walk_makes_no_write_on_an_entry_softened_meanwhile(walk) -> None:
     assert stops._same(first.targets_mps, [stops.SENT]) and workouts_record.pending_targets(first) is None, (
         first
     )
+    assert _resent(read_record()[stops.SECOND])
+
+
+def test_a_second_sync_keeps_the_first_syncs_resend(walk) -> None:
+    # F046 AC-2/AC-4: sync A reads 501's entry; while A reads Garmin's copy, sync B re-sends 501 (the
+    # copy now holds the moved targets) and confirms them in the record. A's copy compare sees targets it
+    # did not send, but its left-alone save finds the entry no longer the one it read: A leaves 501 as B
+    # left it, prints no "changed in Connect", and goes on to re-send 502.
+    resent_at = "2026-12-17T06:00:00+00:00"
+    entry = stops._entry(stops.FIRST, stops.FIRST_SCHEDULE, stops.FIRST_DAY, stops.FIRST_WORK_S)
+    by_b = replace(
+        entry,
+        targets_mps=[stops.MOVED],
+        anchors_line=stops.NEW_ANCHORS,
+        extra={workouts_record.LAST_RESENT_KEY: resent_at},
+    )
+
+    def b_resends(served: dict[str, Any]) -> None:
+        (work,) = stops.oracle.work_steps(served)
+        work["targetValueOne"], work["targetValueTwo"] = stops.MOVED
+        served["description"] = stops.NEW_ANCHORS
+
+    result, fake = walk(lambda: change_entry(stops.FIRST, lambda _: by_b), serve=b_resends)
+
+    assert FIRST_LEFT in result.output.splitlines(), result.output
+    assert "changed in Connect" not in result.output, result.output
+    assert _updated_ids(fake) == [stops.SECOND], fake.calls
+    first = read_record()[stops.FIRST]
+    assert first == by_b, first
+    assert first.state == "sent" and workouts_record.pending_targets(first) is None, first
+    assert first.extra[workouts_record.LAST_RESENT_KEY] == resent_at, first
     assert _resent(read_record()[stops.SECOND])
 
 

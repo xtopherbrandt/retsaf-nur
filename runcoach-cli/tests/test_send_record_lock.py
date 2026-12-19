@@ -375,3 +375,43 @@ def test_a_released_lock_is_never_restored_as_an_orphan(monkeypatch: pytest.Monk
     assert a_ran and a_ran[0] != b_text[0]
     assert not lock.exists(), f"orphan lock left behind: {lock.read_text(encoding='utf-8')!r}"
     assert list(lock.parent.glob(LOCK_FILE_NAME + ".*")) == []
+
+
+@pytest.mark.parametrize("refusals", [2, None], ids=["refused_twice", "refused_throughout"])
+def test_a_takeover_unlink_refused_on_windows_is_retried_or_a_record_error(
+    monkeypatch: pytest.MonkeyPatch, refusals: int | None
+) -> None:
+    # On Windows a command reading the stale lock holds it open, and unlinking it raises
+    # PermissionError. The takeover retries for up to a second as a release does; when the unlink is
+    # still refused, the command gets the record's "in use; try again" RecordError (which remove and
+    # ready print), never a PermissionError traceback, and the breaker is not left behind.
+    write_record({1: _entry(1, "A")})
+    _write_lock(os.getpid(), age_s=workouts_record.LOCK_STALE_S + 30)
+    lock = _lock_path()
+    stale_text = lock.read_text(encoding="utf-8")
+    refused: list[str] = []
+    real_unlink = os.unlink
+
+    def held_open(path, *args, **kwargs):
+        if str(path) == str(lock) and (refusals is None or len(refused) < refusals):
+            refused.append(str(path))
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(workouts_record.os, "unlink", held_open)
+
+    if refusals is not None:
+        change_entry(1, lambda current: replace(current, name="taken after the reader let go"))
+        assert len(refused) == refusals
+        assert read_record()[1].name == "taken after the reader let go"
+        assert not lock.exists()
+    else:
+        with pytest.raises(RecordError) as raised:
+            change_entry(1, lambda current: replace(current, name="never written"))
+        assert len(refused) > 1, refused
+        assert str(raised.value) == (
+            f"the send record at {record_path()} is in use by another runcoach command (lock {lock}); try again"
+        )
+        assert read_record()[1].name == "A"
+        assert lock.read_text(encoding="utf-8") == stale_text
+    assert not lock.with_name(LOCK_FILE_NAME + ".breaker").exists()

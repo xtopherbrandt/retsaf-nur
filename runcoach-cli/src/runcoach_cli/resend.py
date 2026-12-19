@@ -12,7 +12,9 @@ another day in Connect has its recorded day moved with it (no Garmin write). An 
 ready`` softened is skipped as a non-``sent`` entry is: its recorded targets are still the uncut ones,
 so the walk would read the cut copy as edited in Connect. Each update, its read-back, any put-back
 and the save after them run under the send record's lock, after the entry is read again: an entry
-another runcoach command changed since the walk's pending save gets no Garmin write.
+another runcoach command changed since the walk's pending save gets no Garmin write. Every save of the
+walk (a drop, a day move, a left-alone mark, the pending targets) is compare-and-set against the
+walk's last-saved view of the entry, so a second sync that re-sent it meanwhile is kept as it left it.
 
 Today's targets come from the API's shape route with the recorded knobs (the CLI computes no pace),
 and "today" is the local day that route names.
@@ -194,19 +196,18 @@ class _Walk:
 
     # -- one entry ----------------------------------------------------------------------------
 
-    def save(
-        self, workout_id: int, entry: SentEntry | None, start: SentEntry, expect: SentEntry | None = None
-    ) -> None:
+    def save(self, workout_id: int, entry: SentEntry | None, start: SentEntry, *, expect: SentEntry) -> None:
         """Compare-and-set one entry: write ``entry`` (``None`` drops it) only while the entry on disk
-        still matches the walk's starting view ``start``: present, the same ``state``, and not
-        softened; and, when ``expect`` is given, equal to it. Otherwise what is on disk is kept
-        unchanged and ``_LeftAsItIs`` ends this entry, before any further Garmin call for it. Only
-        this entry is written; ``self.entries`` stays the walk's view and is never written whole."""
+        is still ``expect``, the walk's last-saved view of it (so present, in ``start``'s state and
+        not softened). Otherwise what is on disk is kept unchanged and ``_LeftAsItIs`` ends this
+        entry, before any further Garmin call for it: an entry another sync re-sent, or another
+        command changed, since the walk read it is never written over. Only this entry is written;
+        ``self.entries`` stays the walk's view and is never written whole."""
 
         def change(current: SentEntry | None) -> SentEntry | None:
             if current is None or current.state != start.state or is_softened(current):
                 raise _LeftAsItIs(_left_line(start))
-            if expect is not None and current != expect:
+            if current != expect:
                 raise _LeftAsItIs(_left_line(start))
             return entry
 
@@ -218,11 +219,11 @@ class _Walk:
 
     def read_copy(self, entry: SentEntry, label: str, start: SentEntry) -> dict[str, Any] | None:
         """Garmin's copy of the entry, or None when it was deleted in Connect (AC-5: the record
-        forgets it and the removed line is printed)."""
+        forgets it and the removed line is printed). ``entry`` is the walk's last-saved view."""
         try:
             return self.client.get_workout(entry.workout_id)
         except garmin.NotFound:
-            self.save(entry.workout_id, None, start)
+            self.save(entry.workout_id, None, start, expect=entry)
             self.lines.append(f"{label} was removed in Connect")
             return None
 
@@ -251,8 +252,9 @@ class _Walk:
         if day != entry.day:
             # AC-6: the record follows a drag in Connect (no Garmin write), so `workout send <day>`'s
             # one-per-day check and `workout remove <day>` act on the day the workout is on.
-            entry = replace(entry, day=day)
-            self.save(entry.workout_id, entry, start)
+            moved_entry = replace(entry, day=day)
+            self.save(entry.workout_id, moved_entry, start, expect=entry)
+            entry = moved_entry
         label = f"{entry.name} ({_day_text(day)})"
         # AC-6: a past workout, or one run today under its name, receives no call.
         if day < today:
@@ -289,8 +291,9 @@ class _Walk:
         name = str(copy.get("workoutName") or "")
         if not name.startswith("runcoach") or name != entry.name or state == "edited":
             # AC-4: a hand edit or a rename in Connect is never overwritten, now or later; a re-send
-            # would write the recorded name back over a renamed copy.
-            self.save(entry.workout_id, mark_left_alone(entry), start)
+            # would write the recorded name back over a renamed copy. Compare-and-set against the
+            # entry the walk compared: a copy another sync re-sent meanwhile is not an edit.
+            self.save(entry.workout_id, mark_left_alone(entry), start, expect=entry)
             self.lines.append(f"{label} changed in Connect; not updated")
             return
         # AC-1: within 1 mm/s of what was sent is not moved. A copy holding the pending targets (a
