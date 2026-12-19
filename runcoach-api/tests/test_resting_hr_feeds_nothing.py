@@ -5,11 +5,11 @@ F047 AC-4 below).
 ``daily_resting_hr`` holds a figure the watch computed. It may be stored and served by its own
 route without a ``research_00`` rule only while nothing reads it for a decision; the first feature
 that reads it brings the rule. The one decision that reads it is the morning readiness check
-(F047 AC-4, ``research_00`` REG-40): ``main.get_readiness`` reads the rows and
-``main._readiness_rhr_days`` picks one day figure per local day from them, both allowed statement
-by statement below. Besides them only the build-up report reads the rows, and nothing reads the
-report. This file is the test that goes red when anything else starts to. It has two halves,
-because each sees what the other cannot.
+(F047 AC-4, ``research_00`` REG-40): ``main._judge_readiness``, the body of ``GET /readiness``,
+reads the rows and ``main._readiness_rhr_days`` picks one day figure per local day from them, both
+allowed statement by statement below. Besides them only the build-up report reads the rows, and
+nothing reads the report. This file is the test that goes red when anything else starts to. It has
+two halves, because each sees what the other cannot.
 
 **Half one: the five reads.** A scratch store is given real content: two fixtures with run proof
 ``yes`` (``sample_run`` and ``strap_run_hrv``), one resting capture (``strap_hrv_capture``, an HRV
@@ -109,7 +109,7 @@ it, is never the allowed one. The build-up report's two reads are allowed this w
 ``db.read_buildup_inputs`` only at the statement that binds ``resting_hr`` from
 ``list_resting_hr``, and ``metrics/buildup_rows.py``'s ``_day_values`` only at the statement that
 appends each settled row's ``garmin_day_bpm``. The readiness check's two are allowed the same way
-(F047 AC-4): ``main.get_readiness`` only at the statement that binds ``rhr_rows`` from
+(F047 AC-4): ``main._judge_readiness`` only at the statement that binds ``rhr_rows`` from
 ``list_resting_hr``, and ``main._readiness_rhr_days`` only at its ``if`` headers (it has two, so
 they are judged together as ``<If> (again)``, holding the day column once) and at the ``return``
 that serves each chosen row's ``garmin_day_bpm``. Every other statement a rule marks in them is a
@@ -647,12 +647,12 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
     # the report's resting-HR windows at the one statement that binds ``resting_hr``.
     (DB, "read_buildup_inputs", "resting_hr = call list_resting_hr"): frozenset({CALL}),
     # The morning readiness check (F047 AC-4) reads Garmin's resting heart rate for its verdict on
-    # purpose: ``get_readiness`` at the one statement that binds ``rhr_rows`` from
+    # purpose: ``_judge_readiness`` at the one statement that binds ``rhr_rows`` from
     # ``list_resting_hr``, and ``_readiness_rhr_days`` at the two statements that name the day
     # column, the ``if`` that skips a row without it and the ``return`` that serves it. The function
     # has two ``if`` statements, so their headers are judged together as ``<If> (again)`` and
     # ``REFERENCES`` lets them hold the one day column between them.
-    (MAIN, "get_readiness", "rhr_rows = call list_resting_hr"): frozenset({CALL}),
+    (MAIN, "_judge_readiness", "rhr_rows = call list_resting_hr"): frozenset({CALL}),
     (MAIN, "_readiness_rhr_days", "<If> (again)"): frozenset({STRING}),
     (MAIN, "_readiness_rhr_days", "return <Tuple>"): frozenset({STRING}),
 }
@@ -664,7 +664,7 @@ ALLOWED: dict[tuple[str, str, str], frozenset[str]] = {
 REFERENCES: dict[tuple[str, str, str], tuple[str, ...]] = {
     (BUILDUP_ROWS, "_day_values", "call append"): ("call append",),
     (DB, "read_buildup_inputs", "resting_hr = call list_resting_hr"): ("call list_resting_hr",),
-    (MAIN, "get_readiness", "rhr_rows = call list_resting_hr"): ("call list_resting_hr",),
+    (MAIN, "_judge_readiness", "rhr_rows = call list_resting_hr"): ("call list_resting_hr",),
     (MAIN, "_readiness_rhr_days", "<If> (again)"): ("-",),
     (MAIN, "_readiness_rhr_days", "return <Tuple>"): ("call float",),
 }
@@ -1304,7 +1304,7 @@ def test_a_docstring_naming_the_table_is_not_a_finding(copy: Path) -> None:
 #: The one statement of ``read_buildup_inputs`` and of ``_day_values`` that may be marked.
 BUILDUP_READ = "resting_hr = call list_resting_hr"
 DAY_VALUES_READ = "call append"
-#: The one statement of ``get_readiness`` that may be marked, and the two of ``_readiness_rhr_days``.
+#: The one statement of ``_judge_readiness`` that may be marked, and the two of ``_readiness_rhr_days``.
 READINESS_READ = "rhr_rows = call list_resting_hr"
 READINESS_SKIP, READINESS_RETURN = "<If> (again)", "return <Tuple>"
 
@@ -1345,14 +1345,14 @@ READINESS_SKIP, READINESS_RETURN = "<If> (again)", "return <Tuple>"
         ),
         (
             MAIN,
-            "get_readiness",
+            "_judge_readiness",
             "rhr_rows = db.list_resting_hr(conn, day, day)",
             f"{READINESS_READ} (again)",
             CALL,
         ),
         (
             MAIN,
-            "get_readiness",
+            "_judge_readiness",
             "rows = db.list_resting_hr(conn, day, day)",
             "rows = call list_resting_hr",
             CALL,
@@ -1380,8 +1380,8 @@ READINESS_SKIP, READINESS_RETURN = "<If> (again)", "return <Tuple>"
         "sql-in-the-reader",
         "seven-day-column-in-the-row-builder",
         "same-label-in-the-row-builder",
-        "same-label-in-the-readiness-route",
-        "other-target-in-the-readiness-route",
+        "same-label-in-the-readiness-judge",
+        "other-target-in-the-readiness-judge",
         "seven-day-column-in-the-readiness-days",
         "third-if-in-the-readiness-days",
     ],
@@ -1389,7 +1389,7 @@ READINESS_SKIP, READINESS_RETURN = "<If> (again)", "return <Tuple>"
 def test_a_second_reader_beside_the_allowed_statement_is_red(
     copy: Path, file: str, function: str, statement: str, label: str, how: str
 ) -> None:
-    """``read_buildup_inputs`` and ``get_readiness`` may read the rows at one statement,
+    """``read_buildup_inputs`` and ``_judge_readiness`` may read the rows at one statement,
     ``_day_values`` may name the day column at one statement and ``_readiness_rhr_days`` at two. A
     second reader planted beside the allowed statement is a finding under its own label, and a copy
     of the allowed statement makes both ``(again)``, which is not the allowed label. In
@@ -1420,7 +1420,7 @@ def test_a_second_reader_beside_the_allowed_statement_is_red(
         ),
         (
             MAIN,
-            "get_readiness",
+            "_judge_readiness",
             "rhr_rows = db.list_resting_hr(conn,",
             'rhr_rows = db.list_resting_hr(conn, *db._stored_resting_hr(conn, "", 0),',
             READINESS_READ,
@@ -1438,7 +1438,7 @@ def test_a_second_reader_beside_the_allowed_statement_is_red(
     ids=[
         "private-row-read-inside-the-reader",
         "seven-day-column-inside-the-row-builder",
-        "private-row-read-inside-the-readiness-route",
+        "private-row-read-inside-the-readiness-judge",
         "seven-day-column-inside-the-readiness-days",
     ],
 )
