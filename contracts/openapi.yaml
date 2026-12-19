@@ -756,25 +756,11 @@ paths:
       tags: [Connections & Sync]
       operationId: initiateGarminConnect
       summary: Begin the Garmin OAuth authorization handoff
-      description: >
-        Returns the provider authorize URL the client redirects to. Token
-        exchange is server-side. On return the backend redirects to
-        `/setup/connections/garmin?status=<connected|denied|cancelled|error>&reason=<code>&from=<from>`
-        (on native, through the `runcoach://` scheme), preserving the `from`
-        value supplied here.
+      description: Returns the provider authorize URL the client redirects to. Token exchange is server-side.
       x-readiness: planned
-      x-owner-spec: "research/02 (Garmin Connect Developer OAuth)"
+      x-note: "Not implemented by `runcoach sync`, a CLI client of ingestSession."
+      x-owner-spec: "research/07 §4.3, §10 (Garmin Connect Developer OAuth)"
       x-story: [connect-garmin]
-      x-addition: "ui-06 §6.13 #8"
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                from: { type: string, nullable: true, enum: [onboarding, null], description: "Echoed on the return redirect." }
-                platform: { type: string, enum: [web, native], default: web }
       responses:
         "200":
           description: Authorize URL to redirect the athlete to
@@ -866,22 +852,19 @@ paths:
       operationId: pushPlanToDevice
       summary: Push the current plan's upcoming workouts to the Garmin device
       description: >
-        Uses the Garmin Training API workout create/schedule capability.
-        Normally automatic on plan change (apply-and-notify); this is the
-        manual "push now" control. 409 `no_plan` when there is no plan to push.
+        Uses the Garmin Training API workout create/schedule capability
+        (research/07 §10). Normally automatic on plan change (apply-and-notify);
+        this is the manual "push now" control.
       x-readiness: planned
-      x-owner-spec: "research/02; spec/05 §5.8"
+      x-note: "Not implemented. `runcoach workout send` sends one workout from the CLI through the unofficial garminconnect route `runcoach sync` uses; the Garmin Training API is open only to approved businesses."
+      x-owner-spec: "research/07 §4.8, §10"
       x-story: [sync-plan-to-garmin]
-      x-addition: "ui-06 §6.13 #9"
       responses:
         "202":
           description: Push accepted
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SyncStatus" }
-        "409":
-          description: "`no_plan` or `not_connected`."
-          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   # ------------------------------------------------------------------ Goal
   /goal:
@@ -2988,7 +2971,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: "Planned. Backend is single-athlete/no-auth today; alignment #2 adds this."
+      description: "Planned. Backend is single-athlete/no-auth today; alignment #2 adds this. Access tokens come from the Auth operations (Session)."
 
   parameters:
     SessionId:

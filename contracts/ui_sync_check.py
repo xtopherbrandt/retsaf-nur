@@ -2,15 +2,20 @@
 """Three-way sync check: ancestor openapi.yaml, the UI's file, and the merged openapi.yaml.
 
 Classifies every operation (path + method) and every components.schemas entry by comparing the
-ancestor (`git show <base>:contracts/openapi.yaml`), pre-merge HEAD (`git show <head-ref>:...`)
-and the UI file, with description/summary/example(s) and x-* keys stripped (S005 dossier
-section 2): same, ui-new, ui-only-edited, ours-only-changed, ours-only, both-changed.
+ancestor (`git show <base>:contracts/openapi.yaml`), pre-merge ours (`git show <head-ref>:...`)
+and the UI file (S005 dossier section 2): same, ui-new, ui-only-edited, ours-only-changed,
+ours-only, both-changed. The UI side and the same test compare with description/summary/
+example(s) and x-* keys stripped; an ours-side change is judged on the raw parsed item, so an
+x-* note or description ours added makes the item ours-changed.
+
+Without --head-ref, pre-merge ours is the newest commit at or before HEAD whose openapi.yaml
+holds none of the UI-new operations (HEAD itself before the merge is committed, the commit
+before the merge after it).
 
 Then checks the merged file (--ours):
   * ui-new and ui-only-edited items equal the UI's (ui-new operations carry x-readiness: planned);
-  * both-changed items keep HEAD's properties, required list, responses and description, with
-    UI-only properties allowed only as optional additions;
-  * every other item HEAD has (same, ours-only-changed, ours-only) equals HEAD's as parsed YAML.
+  * every other item ours has (same, ours-only-changed, ours-only, both-changed) equals
+    pre-merge ours's as parsed YAML: a served shape gains no UI property and loses no key.
 
 Exit 0 with the OK line, 1 naming every miss, 2 when a ref or file cannot be read.
 
@@ -39,6 +44,19 @@ def _git_yaml(ref: str) -> dict:
     if r.returncode != 0:
         raise Unreadable(f"cannot read {CONTRACT} at ref {ref!r}: {r.stderr.strip()}")
     return yaml.safe_load(r.stdout) or {}
+
+
+def _pre_merge_ref(base: dict, ui: dict) -> str:
+    """The newest commit at or before HEAD whose openapi.yaml holds none of the UI-new operations."""
+    new = set(_ops(ui)) - set(_ops(base))
+    r = subprocess.run(["git", "log", "--format=%H", "HEAD", "--", CONTRACT],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Unreadable(f"cannot walk the history of {CONTRACT}: {r.stderr.strip()}")
+    for ref in ["HEAD", *r.stdout.split()]:
+        if not new & set(_ops(_git_yaml(ref))):
+            return ref
+    raise Unreadable(f"no commit of {CONTRACT} before the UI merge; pass --head-ref")
 
 
 def _file_yaml(path: str) -> dict:
@@ -74,37 +92,16 @@ def classify(base, head, ui) -> str:
     sb, sh, su = (_strip(x) if x is not None else None for x in (base, head, ui))
     if sh == su:
         return "same"
-    if sh == sb:
+    if head == base:  # raw: an ours-side x-* note or description is an ours-side change
         return "ui-only-edited"
     if su == sb:
         return "ours-only-changed"
     return "both-changed"
 
 
-def _check_both(name, merged, head, ui, is_op) -> list[str]:
-    if merged is None:
-        return [f"{name}: both-changed item missing from the merged file"]
-    miss = []
-    keys = ("responses", "description") if is_op else ("required", "description")
-    for k in keys:
-        if merged.get(k) != head.get(k):
-            miss.append(f"{name}: {k} differs from HEAD's")
-    if not is_op:
-        mp, hp, up = (x.get("properties") or {} for x in (merged, head, ui))
-        for f, v in hp.items():
-            if mp.get(f) != v:
-                miss.append(f"{name}: property {f} differs from HEAD's")
-        for f in mp:
-            if f not in hp:
-                if f not in up or mp[f] != up[f]:
-                    miss.append(f"{name}: property {f} is neither HEAD's nor the UI's")
-                elif f in (merged.get("required") or []):
-                    miss.append(f"{name}: UI-only property {f} made required")
-    return miss
-
-
-def run(base_ref: str, head_ref: str, ui_path: str, ours_path: str) -> tuple[int, list[str]]:
-    base, head, ui, ours = _git_yaml(base_ref), _git_yaml(head_ref), _file_yaml(ui_path), _file_yaml(ours_path)
+def run(base_ref: str, head_ref: str | None, ui_path: str, ours_path: str) -> tuple[int, list[str]]:
+    base, ui, ours = _git_yaml(base_ref), _file_yaml(ui_path), _file_yaml(ours_path)
+    head = _git_yaml(head_ref or _pre_merge_ref(base, ui))
     counts = {c: [0, 0] for c in ("ui-new", "ui-only-edited", "both-changed")}
     miss: list[str] = []
     for idx, getter in enumerate((_ops, _schemas)):
@@ -132,9 +129,9 @@ def run(base_ref: str, head_ref: str, ui_path: str, ours_path: str) -> tuple[int
             elif c == "ui-only-edited":
                 if m != u:
                     miss.append(f"{label}: UI edit not taken")
-            elif c == "both-changed":
-                miss.extend(_check_both(label, m, h, u, is_op))
-            elif m != h:
+            elif m is None:
+                miss.append(f"{label}: served item ({c}) missing from the merged file")
+            elif m != h:  # AC-3: exact, no UI property added, no key lost or changed
                 miss.append(f"{label}: served shape ({c}) differs from HEAD's")
     a, t, k = counts["ui-new"], counts["ui-only-edited"], counts["both-changed"]
     summary = (f"{a[0]} ops / {a[1]} schemas added, {t[0]} ops / {t[1]} schemas taken, "
@@ -149,7 +146,8 @@ def main(argv=None) -> int:
     ap.add_argument("--base", required=True)
     ap.add_argument("--ui", required=True)
     ap.add_argument("--ours", default=CONTRACT)
-    ap.add_argument("--head-ref", default="HEAD")
+    ap.add_argument("--head-ref", default=None,
+                    help="pre-merge ours; default: the last commit before the UI merge")
     a = ap.parse_args(argv)
     try:
         code, lines = run(a.base, a.head_ref, a.ui, a.ours)

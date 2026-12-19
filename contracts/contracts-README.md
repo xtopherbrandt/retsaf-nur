@@ -58,8 +58,13 @@ at commit `3ce5436` (2026-09-08, `0.1.0-draft`), into `0.8.0-draft` (S005,
 - planned operations and schemas only the UI copy changed were taken as the UI
   wrote them;
 - on the operations and schemas both sides changed, the shape the engine serves
-  was kept, and the UI copy's extra properties were added as optional ones, each
-  under a `# Target-only (ui-04), not served yet.` comment.
+  was kept exactly as before the merge. The UI copy's extra properties on served
+  schemas were not added, because a served component stays exact to
+  `/openapi.json`; they are recorded with their ui-04 text as backlog (IDEA-314),
+  to be added in the change that makes the engine serve each one. Two planned
+  operations, `POST /connections/garmin` and `POST /sync/plan`, were also kept as
+  they were, because this file had edited their notes and descriptions since the
+  copy was taken and the UI copy had edited them too.
 
 `contracts/ui_sync_check.py --base 3ce5436 --ui <the UI copy>` re-derives those
 classes and checks the merge. The next pass takes this merge's commit as its

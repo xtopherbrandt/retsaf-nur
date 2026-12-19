@@ -11,7 +11,7 @@ paths:
   /oursonly:
     get: {x-readiness: implemented, responses: {'200': {description: ok}}}
   /both:
-    post: {x-readiness: implemented, description: head, responses: {'200': {description: ok}, '409': {description: clash}}}
+    post: {x-readiness: implemented, description: head, requestBody: {content: {application/json: {schema: {$ref: '#/components/schemas/Both'}}}}, responses: {'200': {description: ok}, '409': {description: clash}}}
 components:
   schemas:
     Same: {type: object, properties: {a: {type: string}}}
@@ -19,4 +19,4 @@ components:
     UiEdit: {type: object, properties: {a: {type: string}, b: {type: string}}}
     OursEdit: {type: object, properties: {a: {type: integer}}}
     OursOnly: {type: object, properties: {z: {type: string}}}
-    Both: {type: object, required: [a, h], properties: {a: {type: string}, h: {type: integer}, u: {type: boolean}}}
+    Both: {type: object, required: [a, h], properties: {a: {type: string}, h: {type: integer}}}

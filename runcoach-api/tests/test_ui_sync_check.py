@@ -70,6 +70,18 @@ def _both_lost_head_response(d):
     del d["paths"]["/both"]["post"]["responses"]["409"]
 
 
+def _both_gains_ui_prop(d):  # AC-3: a served schema gains no UI-only property
+    d["components"]["schemas"]["Both"]["properties"]["u"] = {"type": "boolean"}
+
+
+def _both_lost_request_body(d):
+    del d["paths"]["/both"]["post"]["requestBody"]
+
+
+def _both_type_changed(d):
+    d["components"]["schemas"]["Both"]["type"] = "array"
+
+
 # (case id, merged mutation or None, extra argv, expected exit, text expected in output)
 CASES = [
     ("ok", None, [], 0, OK_LINE),
@@ -79,6 +91,9 @@ CASES = [
     ("ui-new op not planned", _new_op_not_planned, [], 1, "GET /new"),
     ("ui-only edit not taken", _ui_edit_not_taken, [], 1, "UiEdit"),
     ("both-changed lost head response", _both_lost_head_response, [], 1, "POST /both"),
+    ("both-changed schema gains ui prop", _both_gains_ui_prop, [], 1, "Both"),
+    ("both-changed op lost request body", _both_lost_request_body, [], 1, "POST /both"),
+    ("both-changed schema type changed", _both_type_changed, [], 1, "Both"),
     ("bad base ref", None, ["--base", "no-such-ref"], 2, "no-such-ref"),
     ("unreadable ui file", None, ["--ui", "missing-ui.yaml"], 2, "missing-ui.yaml"),
 ]
@@ -98,6 +113,47 @@ def test_ui_sync_check_table(repo: Path, mutate, extra, code, text):  # @AC-9
     r = subprocess.run(
         [sys.executable, str(SCRIPT), *argv], cwd=repo, capture_output=True, text=True
     )
+    out = r.stdout + r.stderr
+    assert r.returncode == code, out
+    if code == 0:
+        assert r.stdout.strip() == text
+    else:
+        assert text in out, out
+
+
+def _run(repo: Path, *argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--base", "fork", "--ui", "ui.yaml", *argv],
+        cwd=repo, capture_output=True, text=True,
+    )
+
+
+def test_ui_sync_check_after_the_merge_commit(repo: Path):  # @AC-9
+    """With the merge committed and no --head-ref, ours is the last commit before the merge."""
+    shutil.copy(DATA / "merged.yaml", repo / "contracts" / "openapi.yaml")
+    _git(repo, "commit", "-qam", "merge")
+    r = _run(repo)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.strip() == OK_LINE
+
+
+@pytest.mark.parametrize("keep,code,text", [
+    ("head", 0, "ui-04 sync OK: 1 ops / 1 schemas added, 0 ops / 1 schemas taken, "
+                "2 ops / 1 schemas kept as served, 0 missing"),
+    ("ui", 1, "GET /uiedit"),
+], ids=["ours x-note kept", "ours x-note lost to the ui edit"])
+def test_ours_side_x_note_makes_both_changed(repo: Path, keep, code, text):  # @AC-4
+    """An x-* note only ours added still counts as an ours-side change."""
+    target = repo / "contracts" / "openapi.yaml"
+    head = yaml.safe_load(target.read_text())
+    head["paths"]["/uiedit"]["get"]["x-notes"] = "ours"
+    target.write_text(yaml.safe_dump(head, sort_keys=False))
+    _git(repo, "commit", "-qam", "ours note")
+    merged = yaml.safe_load((DATA / "merged.yaml").read_text())
+    if keep == "head":
+        merged["paths"]["/uiedit"]["get"] = head["paths"]["/uiedit"]["get"]
+    target.write_text(yaml.safe_dump(merged, sort_keys=False))
+    r = _run(repo)
     out = r.stdout + r.stderr
     assert r.returncode == code, out
     if code == 0:
