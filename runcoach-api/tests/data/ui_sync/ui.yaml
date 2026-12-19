@@ -1,0 +1,19 @@
+openapi: 3.1.0
+paths:
+  /same:
+    get: {x-readiness: implemented, responses: {'200': {description: ok}}}
+  /new:
+    get: {x-readiness: planned, responses: {'200': {description: fresh}}}
+  /uiedit:
+    get: {x-readiness: planned, responses: {'200': {description: ok}, '201': {description: made}}}
+  /oursedit:
+    get: {x-readiness: implemented, responses: {'200': {description: ok}}}
+  /both:
+    post: {x-readiness: planned, description: ui, responses: {'200': {description: ok}, '401': {description: who}}}
+components:
+  schemas:
+    Same: {type: object, properties: {a: {type: string}}}
+    New: {type: object, properties: {n: {type: string}}}
+    UiEdit: {type: object, properties: {a: {type: string}, b: {type: string}}}
+    OursEdit: {type: object, properties: {a: {type: string}}}
+    Both: {type: object, required: [a, u], properties: {a: {type: string}, u: {type: boolean}}}
