@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 2026-12-19 — Sprint 037: The UI's planned endpoints folded into the API contract
+
+S005: `contracts/openapi.yaml` now carries ui-04's 31 new operations and 27 schemas.
+
+- ui-04's edits to 7 planned operations and 15 schemas taken.
+- 7 built operations and 9 schemas kept exactly as served: no served behaviour changed
+  (`contracts/check_drift.py`: no drift).
+- New `contracts/ui_sync_check.py` proves the merge counts three ways (base, served, UI).
+- `contracts/ui-04-openapi.yaml` removed; 8 shape contradictions recorded as IDEA-304 to IDEA-311.
+
 ## 2026-12-18 — Sprint 036: Morning readiness check, and the send-record fixes
 
 ### How ready are you today: `runcoach ready`
