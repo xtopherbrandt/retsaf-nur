@@ -13,12 +13,14 @@ It exits 0 for every verdict.
 **It fetches first.** Before the first question it fetches from Garmin as `runcoach sync` does, so
 the verdict reads last night's HRV and this morning's resting HR. A fetch that fails prints `Could
 not fetch from Garmin` and why; the check then judges the stored data and dates each signal line,
-for example `(as of Wed 16 Dec)`.
+for example `(as of Wed 16 Dec)`. When the API itself cannot be reached it stops before the first
+question with `could not reach API at <url>. Is it running?` and exits 1.
 
 **Five questions, each skippable.** Fatigue, sleep, soreness, stress and mood on a 1-5 scale (1 =
 best); Enter skips an item and an answer outside 1-5 asks the same item again. The answers are
 stored for your local day; running it again that day asks again and replaces them, except that
-skipping all five keeps the earlier answers and prints `kept this morning's answers`.
+skipping all five keeps the earlier answers and prints `kept this morning's answers` (or `no
+answers stored for today` when the day has none).
 
 **Four signals, one line each.**
 
@@ -32,7 +34,7 @@ skipping all five keeps the earlier answers and prints `kept this morning's answ
 - `how you feel:` counts only once 28 days of the last 42 have an answer; until then it reads `how
   you feel: N of 28 days collected, not counted yet` and plays no part in the verdict. After that,
   each item is compared with your own last 42 days, and an item 1.5 z or more worse than usual
-  counts as worse.
+  counts as worse; a day with no answer reads `how you feel: not answered today`.
 
 **The verdict.** RED when the HRV side is degraded (HRV suppressed, or HRV unavailable with resting
 HR elevated) and 2 or more feel items are worse. AMBER when not red and HRV is suppressed, resting HR

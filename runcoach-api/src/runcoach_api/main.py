@@ -4554,6 +4554,7 @@ from runcoach_api.metrics.readiness_types import (
     RHR_WINDOW_DAYS,
     HrvSignal,
     RecoverySignal,
+    WorkoutKind,
 )
 from runcoach_api.schemas import (
     ReadinessFeel,
@@ -4625,13 +4626,39 @@ def get_readiness(
     Garmin resting HR per local day from ``daily_resting_hr``, the answers of the 42 days before and
     the run loads of the 4 days before. Recovery is judged at now for today and at the start of the
     judged local day otherwise, so a past day reads the same every time. Times are served in the
-    configured zone with their offset. Nothing is written.
+    configured zone with their offset. Nothing is written. A day whose read windows reach past the
+    calendar's first or last day is a 422 naming ``day``.
     """
     zone = ZoneInfo(db._load_config_cached().athlete_timezone)
     now = _utcnow()
     today = now.astimezone(zone).date()
     if day is None:
         day = today
+    try:
+        return _judge_readiness(day, workout, zone, now, today)
+    except (OverflowError, _ReadinessDayOutOfRange) as exc:
+        # The read windows are ``date`` arithmetic around ``day`` (back through the HRV history, on to
+        # the next day for runs); a day too close to either end of the calendar has no such window.
+        raise HTTPException(
+            422,
+            f"'day' ({day.isoformat()}) is too close to the calendar's first or last day to have "
+            "the readiness check's read windows",
+        ) from exc
+
+
+class _ReadinessDayOutOfRange(Exception):
+    """``GET /metrics/hrv`` refused the judged day as too close to the calendar's origin."""
+
+
+def _judge_readiness(
+    day: datetime.date,
+    workout: WorkoutKind,
+    zone: ZoneInfo,
+    now: datetime.datetime,
+    today: datetime.date,
+) -> ReadinessResponse:
+    """The body of ``GET /readiness`` for ``day``; ``OverflowError`` or ``_ReadinessDayOutOfRange``
+    when a read window leaves the calendar."""
     day_start = datetime.datetime.combine(day, datetime.time.min, tzinfo=zone)
     at = now if day == today else day_start
     runs_from = datetime.datetime.combine(
@@ -4639,7 +4666,13 @@ def get_readiness(
     )
     runs_until = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time.min, tzinfo=zone)
 
-    hrv = _readiness_hrv(day)  # AC-8: an unavailable verdict keeps its cause
+    try:
+        hrv = _readiness_hrv(day)  # AC-8: an unavailable verdict keeps its cause
+    except HTTPException as exc:
+        if exc.status_code != 422:
+            raise
+        # The HRV route's 422 for a day near the calendar's origin names its own parameters.
+        raise _ReadinessDayOutOfRange from exc
     conn = db.get_connection()
     try:
         rhr_rows = db.list_resting_hr(conn, day - datetime.timedelta(days=_READINESS_RHR_READ_DAYS), day)

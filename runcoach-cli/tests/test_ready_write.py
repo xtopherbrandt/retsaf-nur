@@ -229,6 +229,7 @@ def test_record_keeps_the_sent_knobs_and_holds_the_softened_ones(api, setup) -> 
     assert datetime.fromisoformat(saved.extra["softened_at"]).utcoffset() is not None
 
 
+# AC-9: the soften is reported; an entry another command removed meanwhile is not written back.
 def test_entry_gone_meanwhile_is_reported_and_nothing_more(api, setup, fake_garmin_workouts) -> None:
     class DropsEntry(fake_garmin_workouts):
         def update_workout(self, workout_id: int, body: dict[str, Any]) -> None:
@@ -299,6 +300,7 @@ def test_copy_edited_or_renamed_in_connect_gets_no_write(api, setup, change: str
     assert not workouts_record.is_softened(workouts_record.read_record()[WORKOUT_ID])
 
 
+# AC-9: a workout removed in Connect, or a shape the API cannot serve, gets no write.
 @pytest.mark.parametrize("why", ["removed", "404", "down", "unavailable"])
 def test_removed_or_unserved_gets_no_write(api, setup, why: str) -> None:
     fake, entry = setup(missing={WORKOUT_ID} if why == "removed" else set())

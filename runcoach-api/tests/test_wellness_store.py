@@ -125,7 +125,7 @@ def test_day_is_the_athletes_local_day(monkeypatch: pytest.MonkeyPatch, isolated
 
 
 def test_existing_store_gains_the_table_and_keeps_its_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A store last opened before the table existed gains it on start; nothing else changes.
+    # AC-1: a store last opened before the table existed gains it on start; nothing else changes.
     _clock(monkeypatch, datetime.datetime(2026, 12, 18, 7, 0, tzinfo=datetime.UTC))
     with TestClient(app) as client:
         made = client.post(

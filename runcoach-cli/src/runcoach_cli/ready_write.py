@@ -14,12 +14,10 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-import httpx
-
-from runcoach_cli import api_client
 from runcoach_cli.commands.sessions import _printable
 from runcoach_cli.garmin import GarminError, GarminWorkoutClient, NotFound
 from runcoach_cli.garmin_workout import difference, to_garmin, with_targets
+from runcoach_cli.resend import shape_reply
 from runcoach_cli.resend_rules import copy_state
 from runcoach_cli.soften import soften_copy, soften_knobs
 from runcoach_cli.workout_remove import _label, remove
@@ -33,28 +31,12 @@ from runcoach_cli.workouts_record import (
 )
 
 
-def _detail(resp: httpx.Response) -> str:
-    try:
-        detail = resp.json().get("detail")
-    except (ValueError, AttributeError):
-        detail = None
-    return str(detail) if detail is not None else resp.text[:200]
-
-
 def _shape(api_url: str, entry: SentEntry) -> tuple[dict[str, Any] | None, str | None]:
-    """The shape body at the recorded knobs, or ``(None, why)`` when the API cannot serve it."""
-    try:
-        resp = api_client.get_workout_shape(api_url, entry.shape, dict(entry.knobs))
-    except api_client.ApiUnreachableError:
-        return None, f"the API at {api_url} could not be reached"
-    if resp.status_code == 404:
-        return None, "the API has no workout shape route: update it"
-    if resp.status_code != 200:
-        return None, f"the API answered {resp.status_code}: {_detail(resp)}"
-    try:
-        body = resp.json()
-    except ValueError as exc:
-        return None, f"the API's shape reply could not be read ({exc})"
+    """The shape body at the recorded knobs, or ``(None, why)`` when the API cannot serve it; the
+    request and its failures are the re-send walk's (``resend.shape_reply``)."""
+    body, reason = shape_reply(api_url, entry)
+    if reason is not None:
+        return None, reason
     if not isinstance(body, dict):
         return None, "the API's shape reply could not be read (it is not an object)"
     if body.get("status") != "ok":

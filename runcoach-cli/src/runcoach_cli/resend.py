@@ -100,6 +100,24 @@ def _detail(resp: httpx.Response) -> str:
     return str(detail) if detail is not None else resp.text[:200]
 
 
+def shape_reply(api_url: str, entry: SentEntry) -> tuple[Any, str | None]:
+    """The parsed ``GET /workouts/shapes/{shape}`` reply at the entry's recorded knobs, or
+    ``(None, why)`` when the API cannot be reached, has no shape route, answers an error, or answers
+    something that is not JSON. Each caller checks the body for what it reads."""
+    try:
+        resp = api_client.get_workout_shape(api_url, entry.shape, dict(entry.knobs))
+    except api_client.ApiUnreachableError:
+        return None, f"the API at {api_url} could not be reached"
+    if resp.status_code == 404:
+        return None, "the API has no workout shape route: update it"
+    if resp.status_code != 200:
+        return None, f"the API answered {resp.status_code}: {_detail(resp)}"
+    try:
+        return resp.json(), None
+    except ValueError as exc:
+        return None, f"the API's shape reply could not be read ({exc})"
+
+
 def _window(today: date) -> tuple[date, date]:
     """The calendar window the walk reads: the first of this month, and the first of the month
     after next (exclusive)."""
@@ -126,23 +144,13 @@ class _Walk:
         """Today's shape body for the entry's knobs, or ``(None, reason)`` when the API cannot serve it."""
         key = (entry.shape, tuple(sorted(entry.knobs.items())))
         if key not in self.shapes:
-            try:
-                resp = api_client.get_workout_shape(self.api_url, entry.shape, dict(entry.knobs))
-            except api_client.ApiUnreachableError:
-                self.shapes[key] = (None, f"the API at {self.api_url} could not be reached")
-            else:
-                if resp.status_code == 404:
-                    self.shapes[key] = (None, "the API has no workout shape route: update it")
-                elif resp.status_code != 200:
-                    self.shapes[key] = (None, f"the API answered {resp.status_code}: {_detail(resp)}")
-                else:
-                    try:
-                        body = resp.json()
-                        date.fromisoformat(body["today"])
-                    except (ValueError, KeyError, TypeError) as exc:
-                        self.shapes[key] = (None, f"the API's shape reply could not be read ({exc})")
-                    else:
-                        self.shapes[key] = (body, None)
+            body, reason = shape_reply(self.api_url, entry)
+            if reason is None:
+                try:
+                    date.fromisoformat(body["today"])
+                except (ValueError, KeyError, TypeError) as exc:
+                    body, reason = None, f"the API's shape reply could not be read ({exc})"
+            self.shapes[key] = (body, reason)
         return self.shapes[key]
 
     def scheduled_day(self, entry: SentEntry, today: date) -> date | None:

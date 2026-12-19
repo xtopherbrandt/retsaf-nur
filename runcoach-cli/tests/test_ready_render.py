@@ -146,3 +146,12 @@ def test_ac8_hrv_line_names_the_cause() -> None:
     hrv = _lines(body)["hrv"]
     assert hrv.startswith("HRV: unavailable"), hrv
     assert "baseline_unestablished" in hrv, hrv
+
+
+def test_ac3_counted_feel_with_no_answer_today_is_not_as_usual() -> None:
+    # @AC-3: a counted feel signal with no answer today (its day is null) has nothing to compare, so
+    # the line says it was not answered rather than "as usual"; answered today, it reads as usual.
+    unanswered = _lines(_body(feel={"counted": True, "days_collected": 30, "worse_items": [], "day": None}))
+    assert unanswered["feel"] == "how you feel: not answered today", unanswered
+    answered = _lines(_body())
+    assert answered["feel"] == "how you feel: as usual", answered

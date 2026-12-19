@@ -30,20 +30,13 @@ from runcoach_cli import api_client, config, garmin, workouts_record
 from runcoach_cli.commands import sync
 from runcoach_cli.commands.profile import _fail
 from runcoach_cli.commands.sessions import _printable, _write_utf8
+from runcoach_cli.commands.workout import _ask
 from runcoach_cli.ready_render import advice, signal_lines, verdict_line
 from runcoach_cli.ready_write import remove_today, soften_today
 from runcoach_cli.soften import soften_knobs, softened_name, workout_is_hard
 
 ITEMS = ("fatigue", "sleep", "soreness", "stress", "mood")
 _DETAIL_CHARS = 300
-
-
-def _ask(question: str) -> bool:
-    """Print ``question`` and read one line; only ``y`` or ``Y`` is yes."""
-    typer.echo(f"{question} [y/N] ", nl=False)
-    answer = sys.stdin.readline()
-    typer.echo("")
-    return answer.strip() in ("y", "Y")
 
 
 def _ask_item(item: str) -> int | None:
@@ -81,7 +74,9 @@ def _fetch(api_url: str) -> tuple[garmin.GarminClient | None, str | None]:
     """AC-13: run what ``runcoach sync`` runs, through sync's functions; ``(client, failure)``.
 
     ``client`` is the client the fetch opened (``None`` when Garmin could not be opened);
-    ``failure`` is why the fetch did not finish, ``None`` when it did.
+    ``failure`` is why the fetch did not finish, ``None`` when it did. A fetch stopped because the
+    API cannot be reached ends the command with the CLI's "could not reach API" error (exit 1),
+    before any question: the answers could not be stored.
     """
     if sync._library_missing():
         reason = f"the Garmin library is not installed; install it with `{sync.INSTALL_COMMAND}`"
@@ -110,6 +105,9 @@ def _fetch(api_url: str) -> tuple[garmin.GarminClient | None, str | None]:
             _write_utf8("\n".join(sync.summary_lines(results, start)))
             stopped_on = getattr(exc, "stopped_on", None) or start
             sync._save_state(sync.next_state(previous, results, start, end, stopped_on))
+        if isinstance(exc, sync.SyncStop) and str(exc).startswith(f"could not reach API at {api_url}:"):
+            # Sync's own words for an API it could not reach (``sync._api_unreachable``).
+            raise _unreachable(api_url) from None
         message = str(exc) if isinstance(exc, sync.SyncStop) else _garmin_message(exc)
         return client, message
     _write_utf8("\n".join(sync.summary_lines(results, start)))
@@ -220,14 +218,17 @@ def ready(
     cfg = config.load_config()
     api_url = cfg.api_url
     if day is not None:
-        # AC-13: another day is judged only.
+        # AC-13: another day is judged only. Only YYYY-MM-DD: ``date.fromisoformat`` also reads
+        # 20261218 and 2026-W51-5.
         try:
-            date.fromisoformat(day)
+            if sync._SINCE_FORM.fullmatch(day) is None:
+                raise ValueError(day)
+            judged = date.fromisoformat(day)
         except ValueError:
             raise typer.BadParameter(
                 f"the date must be YYYY-MM-DD, not {day!r}", param_hint="'--day'"
             ) from None
-        _print_judgement(_judge(api_url, day, "unknown"), dated=False)
+        _print_judgement(_judge(api_url, judged.isoformat(), "unknown"), dated=False)
         return
 
     # AC-13: the morning fetch runs first; a failed fetch is reported and the stored data judged.
@@ -241,10 +242,12 @@ def ready(
         today = _post_answers(api_url, answers)
         first: dict[str, Any] | None = None
     else:
-        # AC-1 (R10): all five skipped: nothing is posted and the day's answers stay.
-        _write_utf8("kept this morning's answers")
+        # AC-1 (R10): all five skipped: nothing is posted and the day's answers stay. The judged
+        # body's feel signal carries the day only when that day holds an answer.
         first = _judge(api_url, None, "unknown")
         today = str(first["day"])
+        kept = first["feel"].get("day") == today
+        _write_utf8("kept this morning's answers" if kept else "no answers stored for today")
     local_day = date.fromisoformat(today)
 
     workout = "unknown"

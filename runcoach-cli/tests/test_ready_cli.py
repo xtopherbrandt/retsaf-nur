@@ -339,10 +339,11 @@ def offline(garmin_block: list[str]):
 
 @pytest.fixture
 def ready(monkeypatch: pytest.MonkeyPatch, install_mock_client, fake_api, fake_garmin_workouts):
-    """``ready(args, body=, fake=, input=, fetch_error=, open_error=)`` runs ``runcoach <args>``
-    (``ready`` when ``args`` is None) and returns a namespace: ``result``, ``api``, ``fake``,
-    ``fetch``, ``opened`` (clients opened) and ``log``. With no ``fake`` opening Garmin fails the
-    test; ``open_error`` is raised by ``open_client`` instead."""
+    """``ready(args, body=, fake=, input=, fetch_error=, open_error=, api_down=)`` runs ``runcoach
+    <args>`` (``ready`` when ``args`` is None) and returns a namespace: ``result``, ``api``,
+    ``fake``, ``fetch``, ``opened`` (clients opened) and ``log``. With no ``fake`` opening Garmin
+    fails the test; ``open_error`` is raised by ``open_client`` instead. With ``api_down`` every API
+    request is logged and refused with a connection error, as a stopped API refuses it."""
     monkeypatch.setattr(sync, "_library_missing", lambda: False)
     monkeypatch.setattr(sync, "today", lambda: TODAY)
 
@@ -354,12 +355,21 @@ def ready(monkeypatch: pytest.MonkeyPatch, install_mock_client, fake_api, fake_g
         input: str = FIVE_ANSWERS,
         fetch_error: Exception | None = None,
         open_error: Exception | None = None,
+        api_down: bool = False,
     ) -> SimpleNamespace:
         from runcoach_cli.main import app
 
         log: list[str] = []
         api = ReadyApi(fake_api(), log, body)
-        install_mock_client(api)
+        if api_down:
+
+            def refused(request: httpx.Request) -> httpx.Response:
+                log.append(f"api {request.method} {request.url.path}")
+                raise httpx.ConnectError("connection refused", request=request)
+
+            install_mock_client(refused)
+        else:
+            install_mock_client(api)
         fetch = Fetch(log, fetch_error)
         monkeypatch.setattr(sync, "fetch", fetch)
         opened: list[int] = []
@@ -488,6 +498,22 @@ def test_ac1_rerun_with_all_skipped_keeps_the_mornings_answers(ready, fake_garmi
     assert not any(line.startswith("api POST /wellness") for line in rerun.log), rerun.log
     assert "kept this morning's answers" in out, out
     assert rerun.api.readiness_requests, rerun.log
+    assert len(_verdict_lines(out)) == 1 and "Go as planned" in out, out
+
+
+def test_all_skipped_on_a_first_run_keeps_nothing(ready, fake_garmin_workouts) -> None:
+    # @AC-1: the first run of the day with all five skipped has no earlier answers to keep: nothing is
+    # posted, it says no answers are stored for today (never "kept this morning's answers"), and the
+    # verdict still prints. The served feel signal holds no answer for today (its day is null).
+    unanswered = _readiness(feel_day=None)
+    run = ready(body=unanswered, fake=fake_garmin_workouts(allow_writes=False), input=FIVE_SKIPS)
+    out = run.result.output
+    assert run.result.exit_code == 0, out
+    assert all(out.count(_prompt(item)) == 1 for item in ITEMS), out
+    assert run.api.wellness == [], run.api.wellness
+    assert "kept this morning's answers" not in out, out
+    assert "no answers stored for today" in out, out
+    assert run.api.readiness_requests, run.log
     assert len(_verdict_lines(out)) == 1 and "Go as planned" in out, out
 
 
@@ -732,6 +758,36 @@ def test_ac11_coach_workout_gets_advice_only(ready, fake_garmin_workouts) -> Non
             assert {name for name, _args in fake.calls} <= {"scheduled", "list_activities"}, fake.calls
 
 
+def test_recorded_workout_not_on_todays_calendar_gets_advice_only(ready, fake_garmin_workouts) -> None:
+    # @AC-11 (Negative Class; project-garmin-writes rule 1): an entry the send record holds for today
+    # is runcoach's to change only while its workout id is on today's calendar. Recorded for today
+    # but (a) absent from today's calendar, or (b) on tomorrow's date with a Garmin Coach workout
+    # today: on AMBER and RED the plain advice, no prompt, no write and no read of that workout.
+    coach = _coach("Tempo Run", 1767908234)
+    calendars = {
+        "absent": [],
+        "tomorrow": [_item(TEMPO_ID, "runcoach Tempo 20:00", TODAY + timedelta(days=1)), coach],
+    }
+    for body, advice in ((AMBER, AMBER_ADVICE), (RED, RED_ADVICE)):
+        for label, calendar in calendars.items():
+            workouts_record.write_record({TEMPO_ID: _tempo_entry()})
+            fake = fake_garmin_workouts(
+                workouts={TEMPO_ID: _stored_tempo()},
+                calendar=calendar,
+                protected={coach["workoutId"]},
+                allow_writes=False,
+            )
+            run = ready(body=body, fake=fake, input=FIVE_ANSWERS + "y\n")
+            out = run.result.output
+            case = (body["verdict"], label)
+            assert run.result.exit_code == 0, (case, out)
+            assert advice in out, (case, out)
+            assert "[y/N]" not in out, (case, out)
+            assert fake.writes == [], (case, fake.calls)
+            assert fake.named("get_workout") == [], (case, fake.calls)
+            assert _record() == {TEMPO_ID: _tempo_entry()}, case
+
+
 # ---------------------------------------------------------------------------
 # AC-12: Garmin unreachable
 # ---------------------------------------------------------------------------
@@ -853,6 +909,52 @@ def test_ac13_other_day_judges_only(ready, fake_garmin_workouts) -> None:
     assert len(_signal_lines(out)) == 4, out
     assert len(_verdict_lines(out)) == 1, out
     assert "[y/N]" not in out, out
+
+
+def test_day_option_takes_only_yyyy_mm_dd(ready) -> None:
+    # @AC-13: `--day` takes a day only as YYYY-MM-DD. The other forms `date.fromisoformat` reads
+    # (basic 20261210, ISO week 2026-W50-4) and a day the calendar lacks are the CLI's usage error
+    # naming --day (exit 2), with nothing sent to the API; a YYYY-MM-DD day is sent as that ISO date.
+    for value in ("20261210", "2026-W50-4", "2026-02-30", "2026-12-1"):
+        run = ready(["ready", "--day", value], body=AMBER, fake=None, input="")
+        out = run.result.output
+        assert run.result.exit_code == 2, (value, out)
+        assert "--day" in out and value in out, (value, out)
+        assert run.log == [] and run.fetch.calls == [] and run.opened == [], (value, run.log)
+
+    run = ready(["ready", "--day", "2026-12-10"], body=AMBER, fake=None, input="")
+    assert run.result.exit_code == 0, run.result.output
+    assert [r.get("day") for r in run.api.readiness_requests] == ["2026-12-10"], run.api.readiness_requests
+
+
+# ---------------------------------------------------------------------------
+# The API not running (the story's Paths: the CLI's usual "could not reach API", exit 1)
+# ---------------------------------------------------------------------------
+
+
+def test_api_down_stops_before_the_first_question(ready, fake_garmin_workouts) -> None:
+    # The API cannot be reached, from the fetch's first request or partway through the fetch: `ready`
+    # stops with the CLI's usual "could not reach API ... Is it running?" error, exit 1, before any
+    # question is asked, so no answer is typed and lost; it is not reported as a Garmin failure and
+    # nothing is judged.
+    down = ready(api_down=True, input=FIVE_ANSWERS)
+    out = down.result.output
+    assert down.result.exit_code == 1, out
+    assert "could not reach API at http://example.test" in out and "Is it running?" in out, out
+    assert "(1-5" not in out, out
+    assert "Could not fetch from Garmin" not in out, out
+    assert down.opened == [] and down.fetch.calls == [], down.log
+    assert down.log and all(e.startswith("api GET ") for e in down.log), down.log
+
+    stop = sync.SyncStop(sync._api_unreachable("http://example.test", TODAY))
+    midway = ready(fake=fake_garmin_workouts(allow_writes=False), fetch_error=stop, input=FIVE_ANSWERS)
+    out = midway.result.output
+    assert midway.result.exit_code == 1, out
+    assert "could not reach API at http://example.test" in out and "Is it running?" in out, out
+    assert "(1-5" not in out, out
+    assert "Could not fetch from Garmin" not in out, out
+    assert len(midway.fetch.calls) == 1, midway.log
+    assert midway.api.wellness == [] and midway.api.readiness_requests == [], midway.log
 
 
 # ---------------------------------------------------------------------------

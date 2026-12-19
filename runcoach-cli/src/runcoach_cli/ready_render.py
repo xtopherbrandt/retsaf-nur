@@ -76,10 +76,13 @@ def _recovery_line(recovery: dict[str, Any]) -> str:
     return f"{head}, recovering until {_short_day(until.date())} {until:%H:%M}"
 
 
-def _feel_line(feel: dict[str, Any]) -> str:
+def _feel_line(feel: dict[str, Any], judged: date) -> str:
     if not feel["counted"]:
         # AC-2: the feel signal is shown but not counted before 28 days hold an answer.
         return f"how you feel: {feel['days_collected']} of 28 days collected, not counted yet"
+    if _day(feel.get("day")) != judged:
+        # AC-3: with no answer on the judged day there is nothing to compare with the baseline.
+        return "how you feel: not answered today"
     worse = feel["worse_items"]
     if not worse:
         return "how you feel: as usual"
@@ -102,7 +105,7 @@ def signal_lines(body: dict[str, Any], dated: bool) -> list[str]:
         _dated(_hrv_line(body["hrv"]), _day(body["hrv"].get("day")), judged, dated),
         _dated(_resting_hr_line(rhr), rhr_day, judged, dated),
         _dated(_recovery_line(recovery), recovery_day, judged, dated),
-        _dated(_feel_line(body["feel"]), _day(body["feel"].get("day")), judged, dated),
+        _dated(_feel_line(body["feel"], judged), _day(body["feel"].get("day")), judged, dated),
     ]
 
 

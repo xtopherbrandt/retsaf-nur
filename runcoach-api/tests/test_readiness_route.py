@@ -690,3 +690,37 @@ def test_ac13_signal_days_are_the_readings_days(client, hrv) -> None:
     assert body["hrv"]["verdict"] == "hrv_normal" and body["hrv"]["day"] == yesterday.isoformat(), body["hrv"]
     assert body["resting_hr"]["state"] == "no_reading", body["resting_hr"]
     assert body["resting_hr"]["day"] == yesterday.isoformat(), body["resting_hr"]
+
+
+def test_a_past_day_is_judged_at_its_start(client, hrv, monkeypatch: pytest.MonkeyPatch) -> None:
+    # @AC-13: a day before today is judged as it stood at the start of that local day, so it reads the
+    # same every time. Judged on Thu 10 Sep: a load-70 run ended at 20:00 on Wed 9 Sep (recovering
+    # until 20:00 Fri) is pending; a load-75 run ended at 22:00 on the judged day itself had not
+    # happened yet at its start, so it is not the session reported. Asked again three hours later,
+    # the body is the same.
+    past = D - timedelta(days=1)
+    hrv("normal")
+    _calm()
+    _runs((36, 70.0), (10, 75.0))
+    earlier_end = NOW - timedelta(hours=36)
+    assert earlier_end.astimezone(ZONE).date() == past - timedelta(days=1)
+    assert (NOW - timedelta(hours=10)).astimezone(ZONE).date() == past
+
+    body = _ready(client, day=past)
+    recovery = body["recovery"]
+    assert (recovery["state"], recovery["load"], recovery["hours"]) == ("pending", 70.0, 48), recovery
+    assert _local(recovery["session_end"]) == earlier_end, recovery
+    assert "recovery_pending" in body["fired"], body
+
+    monkeypatch.setattr(main_module, "_utcnow", lambda: NOW + timedelta(hours=3))
+    assert _ready(client, day=past) == body
+
+
+def test_a_day_near_the_calendar_limit_is_a_422(client) -> None:
+    # A day whose read windows reach past the calendar's first or last day is the parameter's
+    # problem: a 422 naming 'day' (as GET /metrics/hrv names its parameters), not a 500.
+    for day in ("0001-01-01", "0001-03-01", "9999-12-31"):
+        resp = client.get("/readiness", params={"day": day, "workout": "unknown"})
+        assert resp.status_code == 422, (day, resp.status_code, resp.text)
+        detail = resp.json()["detail"]
+        assert isinstance(detail, str) and "'day'" in detail and day in detail, (day, detail)
